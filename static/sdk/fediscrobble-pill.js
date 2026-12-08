@@ -1,353 +1,515 @@
 /**
- * fediscrobble-pill v0.1.0 — Standalone Browser ESM SDK & <fediscrobble-pill> Web Component
- * MIT License — https://fediscrobble.snakepit.us
+ * fediscrobble-pill — Zero-dependency client SDK & <fediscrobble-pill> Web Component
+ * for displaying post-time ("Listening to...") and live Now Playing pills in
+ * Fediverse clients (Solarium, Elk, Phanpy, Mammut, etc.).
+ *
+ * MIT License — safe to vendor as a single file or install as a package.
  */
-
-const LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
+export const DEFAULT_FEDISCROBBLE_PREFERENCES = {
+    enabled: true,
+    showOnPosts: true,
+    originalPostsOnly: false,
+    showOnProfiles: true,
+    showArtwork: true,
+    requireVerified: false,
+    followingOnly: false
+};
+const FIELD_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
+/** Tighter hint used for bio text right before a link so generic "I love music" bios never false-positive. */
+const BIO_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*)\b/i;
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
-const HREF_ALL_RE = /href=["'](https?:\/\/[^"']+)["']/gi;
-const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/i;
+const ANCHOR_TAG_RE = /<a\b[^>]*\bhref=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/gi;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
-
+function normalizeHostEntry(entry) {
+    const trimmed = entry.trim().toLowerCase();
+    if (!trimmed)
+        return '';
+    try {
+        if (trimmed.includes('://')) {
+            return new URL(trimmed).host.toLowerCase();
+        }
+        return new URL(`https://${trimmed}`).host.toLowerCase();
+    }
+    catch {
+        return trimmed.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    }
+}
 function extractUrlFromFieldValue(rawValue) {
-	const hrefMatch = String(rawValue || '').match(HREF_RE);
-	if (hrefMatch && hrefMatch[1]) return hrefMatch[1];
-	const plainMatch = String(rawValue || '').match(PLAIN_URL_RE);
-	return plainMatch && plainMatch[1] ? plainMatch[1] : null;
+    const hrefMatch = rawValue.match(HREF_RE);
+    if (hrefMatch?.[1])
+        return hrefMatch[1];
+    const plainMatch = rawValue.match(/(https?:\/\/[^\s<"']+)/i);
+    return plainMatch?.[1] ?? null;
 }
-
-function extractAllUrls(html) {
-	const urls = [];
-	for (const match of String(html || '').matchAll(HREF_ALL_RE)) {
-		if (match[1]) urls.push(match[1]);
-	}
-	if (urls.length === 0) {
-		const plain = String(html || '').match(PLAIN_URL_RE);
-		if (plain && plain[1]) urls.push(plain[1]);
-	}
-	return urls;
+function stripTags(html) {
+    return html
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
-
+function extractBioLinkCandidates(html) {
+    const candidates = [];
+    for (const match of html.matchAll(ANCHOR_TAG_RE)) {
+        const url = match[1];
+        if (!url)
+            continue;
+        const idx = match.index ?? 0;
+        const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
+        candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
+    }
+    if (candidates.length === 0) {
+        for (const match of html.matchAll(PLAIN_URL_RE)) {
+            const url = match[1];
+            if (!url)
+                continue;
+            const idx = match.index ?? 0;
+            const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
+            candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
+        }
+    }
+    return candidates;
+}
+/**
+ * Determine whether a Fediverse status is eligible for a post-time listening pill
+ * given the viewer's preferences.
+ *
+ * Always returns `false` for direct messages (`visibility === 'direct'`) so private
+ * conversations never trigger external network requests.
+ */
+export function shouldShowPostListeningPill(status, prefs = DEFAULT_FEDISCROBBLE_PREFERENCES) {
+    if (!prefs.enabled || !prefs.showOnPosts)
+        return false;
+    if (status.visibility === 'direct')
+        return false;
+    if (prefs.originalPostsOnly) {
+        const isReply = Boolean(status.in_reply_to_id || status.in_reply_to_account_id);
+        const isQuote = Boolean(status.quote || status.quote_id);
+        if (isReply || isQuote)
+            return false;
+    }
+    return true;
+}
+/**
+ * Inspect Mastodon / GoToSocial `account.fields` (and optional `options.note` bio HTML)
+ * to discover a linked FediScrobble profile.
+ *
+ * Works purely from data clients already fetch — zero extra server endpoints required.
+ * Recognizes:
+ * - Profile metadata fields labeled with FediScrobble / Scrobble / Listening / Music (any custom domain)
+ * - Profile metadata fields or bio links pointing to a `fediscrobble.*` host or `knownHosts`
+ * - Bio links on arbitrary custom domains when immediately preceded by a `FediScrobble:` / `Scrobbling:` label
+ */
 export function discoverFediScrobbleProfile(fields, options = {}) {
-	const knownHostSet = new Set((options.knownHosts || []).map((h) => String(h).toLowerCase()));
-
-	if (Array.isArray(fields) && fields.length > 0) {
-		for (const field of fields) {
-			const verified = Boolean(field && field.verified_at);
-			if (options.requireVerified && !verified) continue;
-
-			const rawUrl = extractUrlFromFieldValue(field && field.value);
-			if (!rawUrl) continue;
-
-			let parsed;
-			try {
-				parsed = new URL(rawUrl);
-			} catch {
-				continue;
-			}
-			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
-
-			const pathMatch = parsed.pathname.match(USER_PATH_RE);
-			if (!pathMatch || !pathMatch[1]) continue;
-
-			const hostLower = parsed.host.toLowerCase();
-			const matchesHint =
-				LABEL_HINT_RE.test((field && field.name) || '') ||
-				HOST_HINT_RE.test(hostLower) ||
-				knownHostSet.has(hostLower);
-
-			if (!matchesHint) continue;
-
-			const handle = decodeURIComponent(pathMatch[1]);
-			return {
-				origin: parsed.origin,
-				handle,
-				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-				verified
-			};
-		}
-	}
-
-	if (!options.requireVerified && options.note) {
-		for (const rawUrl of extractAllUrls(options.note)) {
-			let parsed;
-			try {
-				parsed = new URL(rawUrl);
-			} catch {
-				continue;
-			}
-			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
-
-			const pathMatch = parsed.pathname.match(USER_PATH_RE);
-			if (!pathMatch || !pathMatch[1]) continue;
-
-			const hostLower = parsed.host.toLowerCase();
-			if (!HOST_HINT_RE.test(hostLower) && !knownHostSet.has(hostLower)) continue;
-
-			const handle = decodeURIComponent(pathMatch[1]);
-			return {
-				origin: parsed.origin,
-				handle,
-				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-				verified: false
-			};
-		}
-	}
-
-	return null;
+    const knownHostSet = new Set((options.knownHosts ?? []).map(normalizeHostEntry).filter((h) => h.length > 0));
+    if (fields && fields.length > 0) {
+        for (const field of fields) {
+            const verified = Boolean(field.verified_at);
+            if (options.requireVerified && !verified)
+                continue;
+            const rawUrl = extractUrlFromFieldValue(field.value || '');
+            if (!rawUrl)
+                continue;
+            let parsed;
+            try {
+                parsed = new URL(rawUrl);
+            }
+            catch {
+                continue;
+            }
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+                continue;
+            const pathMatch = parsed.pathname.match(USER_PATH_RE);
+            if (!pathMatch?.[1])
+                continue;
+            const hostLower = parsed.host.toLowerCase();
+            const matchesHint = FIELD_LABEL_HINT_RE.test(field.name || '') ||
+                HOST_HINT_RE.test(hostLower) ||
+                knownHostSet.has(hostLower);
+            if (!matchesHint)
+                continue;
+            const handle = decodeURIComponent(pathMatch[1]);
+            return {
+                origin: parsed.origin,
+                handle,
+                profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+                verified,
+                source: 'field'
+            };
+        }
+    }
+    // Fallback: check account.note (bio HTML) when rel="me" verification isn't required
+    if (!options.requireVerified && options.note) {
+        for (const candidate of extractBioLinkCandidates(options.note)) {
+            let parsed;
+            try {
+                parsed = new URL(candidate.url);
+            }
+            catch {
+                continue;
+            }
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+                continue;
+            const pathMatch = parsed.pathname.match(USER_PATH_RE);
+            if (!pathMatch?.[1])
+                continue;
+            const hostLower = parsed.host.toLowerCase();
+            const matchesHost = HOST_HINT_RE.test(hostLower) || knownHostSet.has(hostLower);
+            const matchesPrecedingLabel = BIO_LABEL_HINT_RE.test(candidate.precedingText);
+            if (!matchesHost && !matchesPrecedingLabel)
+                continue;
+            const handle = decodeURIComponent(pathMatch[1]);
+            return {
+                origin: parsed.origin,
+                handle,
+                profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+                verified: false,
+                source: 'bio'
+            };
+        }
+    }
+    return null;
 }
-
+/**
+ * Caching, auto-batching, resilient client for FediScrobble's CORS read API.
+ * Instantiate once per app (e.g., a singleton in Solarium/Elk/Phanpy) so timeline cards
+ * automatically coalesce into 1 HTTP request per author.
+ */
 export class FediScrobbleClient {
-	constructor(options = {}) {
-		this.fetchImpl = options.fetchImpl || ((...args) => globalThis.fetch(...args));
-		this.windowSeconds = options.windowSeconds ?? 300;
-		this.batchDelayMs = options.batchDelayMs ?? 25;
-		this.historicalCacheTtlMs = options.historicalCacheTtlMs ?? 60 * 60 * 1000;
-		this.liveCacheTtlMs = options.liveCacheTtlMs ?? 30 * 1000;
-		this.atCache = new Map();
-		this.nowPlayingCache = new Map();
-		this.wellKnownCache = new Map();
-		this.pendingBatches = new Map();
-	}
-
-	async isFediScrobbleOrigin(origin) {
-		const normalized = String(origin).replace(/\/+$/, '');
-		const cached = this.wellKnownCache.get(normalized);
-		if (cached && cached.expiresAt > Date.now()) return cached.value;
-		try {
-			const res = await this.fetchImpl(`${normalized}/.well-known/fediscrobble`);
-			if (!res.ok) {
-				this.wellKnownCache.set(normalized, { value: false, expiresAt: Date.now() + 5 * 60_000 });
-				return false;
-			}
-			const body = await res.json();
-			const ok = body && body.software === 'fediscrobble';
-			this.wellKnownCache.set(normalized, {
-				value: ok,
-				expiresAt: Date.now() + (ok ? 60 * 60_000 : 5 * 60_000)
-			});
-			return ok;
-		} catch {
-			return false;
-		}
-	}
-
-	async getNowPlaying(profile) {
-		const key = `${profile.origin}::${profile.handle}`;
-		const cached = this.nowPlayingCache.get(key);
-		if (cached && cached.expiresAt > Date.now()) return cached.value;
-
-		try {
-			const origin = profile.origin.replace(/\/+$/, '');
-			const url = `${origin}/api/v1/actors/${encodeURIComponent(profile.handle)}/now-playing`;
-			const res = await this.fetchImpl(url);
-			if (!res.ok) return null;
-			const data = await res.json();
-			const value =
-				data && data.playing && data.track && data.artist
-					? {
-							matched: true,
-							live: true,
-							track: data.track,
-							artist: data.artist,
-							album: data.album ?? null,
-							cover_url: data.cover_url ?? null,
-							listened_at: null,
-							delta_seconds: 0,
-							url: data.url || `${origin}/users/${encodeURIComponent(profile.handle)}`
-						}
-					: null;
-			this.nowPlayingCache.set(key, { value, expiresAt: Date.now() + this.liveCacheTtlMs });
-			return value;
-		} catch {
-			return null;
-		}
-	}
-
-	getListeningAt(profile, timestamp) {
-		const ts = timestamp instanceof Date ? timestamp.toISOString() : String(timestamp).trim();
-		const cacheKey = `${profile.origin}::${profile.handle}::${ts}`;
-		const cached = this.atCache.get(cacheKey);
-		if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
-
-		return new Promise((resolve) => {
-			const batchKey = `${profile.origin}::${profile.handle}`;
-			let batch = this.pendingBatches.get(batchKey);
-			if (!batch) {
-				const timer = setTimeout(() => {
-					void this.flushBatch(batchKey);
-				}, this.batchDelayMs);
-				batch = { profile, items: [], timer };
-				this.pendingBatches.set(batchKey, batch);
-			}
-			batch.items.push({ ts, resolve });
-		});
-	}
-
-	async getListeningBatch(profile, timestamps) {
-		const out = new Map();
-		const normalized = timestamps.map((t) => (t instanceof Date ? t.toISOString() : String(t).trim()));
-		const missing = [];
-
-		for (const ts of normalized) {
-			const cacheKey = `${profile.origin}::${profile.handle}::${ts}`;
-			const cached = this.atCache.get(cacheKey);
-			if (cached && cached.expiresAt > Date.now()) {
-				out.set(ts, cached.value);
-			} else if (!missing.includes(ts)) {
-				missing.push(ts);
-			}
-		}
-
-		if (missing.length === 0) return out;
-
-		const origin = profile.origin.replace(/\/+$/, '');
-		const profileUrl = `${origin}/users/${encodeURIComponent(profile.handle)}`;
-
-		for (let i = 0; i < missing.length; i += 50) {
-			const chunk = missing.slice(i, i + 50);
-			try {
-				const endpoint = `${origin}/api/v1/actors/${encodeURIComponent(profile.handle)}/at`;
-				let res;
-				if (chunk.length === 1) {
-					const qs = new URLSearchParams({ ts: chunk[0], window: String(this.windowSeconds) });
-					res = await this.fetchImpl(`${endpoint}?${qs.toString()}`);
-				} else {
-					res = await this.fetchImpl(endpoint, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({ timestamps: chunk, window: this.windowSeconds })
-					});
-				}
-				if (!res.ok) {
-					for (const ts of chunk) out.set(ts, null);
-					continue;
-				}
-				if (chunk.length === 1) {
-					const single = await res.json();
-					const val =
-						single && single.matched && single.track && single.artist
-							? { ...single, url: single.url || profileUrl }
-							: null;
-					this.cacheAt(profile, chunk[0], val);
-					out.set(chunk[0], val);
-				} else {
-					const batchBody = await res.json();
-					const baseUrl = (batchBody && batchBody.actor && batchBody.actor.url) || profileUrl;
-					for (const ts of chunk) {
-						const item = (batchBody && batchBody.results && batchBody.results[ts]) || null;
-						const val =
-							item && item.matched && item.track && item.artist
-								? { ...item, url: item.url || baseUrl }
-								: null;
-						this.cacheAt(profile, ts, val);
-						out.set(ts, val);
-					}
-				}
-			} catch {
-				for (const ts of chunk) out.set(ts, null);
-			}
-		}
-
-		return out;
-	}
-
-	cacheAt(profile, ts, value) {
-		const parsedMs = Date.parse(ts);
-		const isHistorical = !Number.isNaN(parsedMs) && Date.now() - parsedMs > 10 * 60 * 1000;
-		const ttl = isHistorical ? this.historicalCacheTtlMs : this.liveCacheTtlMs;
-		this.atCache.set(`${profile.origin}::${profile.handle}::${ts}`, {
-			value,
-			expiresAt: Date.now() + ttl
-		});
-	}
-
-	async flushBatch(batchKey) {
-		const batch = this.pendingBatches.get(batchKey);
-		if (!batch) return;
-		this.pendingBatches.delete(batchKey);
-		clearTimeout(batch.timer);
-
-		const uniqueTs = [...new Set(batch.items.map((item) => item.ts))];
-		const results = await this.getListeningBatch(batch.profile, uniqueTs);
-		for (const item of batch.items) {
-			item.resolve(results.get(item.ts) ?? null);
-		}
-	}
+    fetchImpl;
+    windowSeconds;
+    batchDelayMs;
+    historicalCacheTtlMs;
+    liveCacheTtlMs;
+    timeoutMs;
+    originBackoffMs;
+    atCache = new Map();
+    nowPlayingCache = new Map();
+    wellKnownCache = new Map();
+    originBackoffUntil = new Map();
+    pendingBatches = new Map();
+    constructor(options = {}) {
+        this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
+        this.windowSeconds = options.windowSeconds ?? 300;
+        this.batchDelayMs = options.batchDelayMs ?? 25;
+        this.historicalCacheTtlMs = options.historicalCacheTtlMs ?? 60 * 60 * 1000;
+        this.liveCacheTtlMs = options.liveCacheTtlMs ?? 30 * 1000;
+        this.timeoutMs = options.timeoutMs ?? 2500;
+        this.originBackoffMs = options.originBackoffMs ?? 60 * 1000;
+    }
+    /** Clear all in-memory caches and origin backoffs. */
+    clearCache() {
+        this.atCache.clear();
+        this.nowPlayingCache.clear();
+        this.wellKnownCache.clear();
+        this.originBackoffUntil.clear();
+    }
+    isBackedOff(origin) {
+        const until = this.originBackoffUntil.get(origin);
+        if (!until)
+            return false;
+        if (until <= Date.now()) {
+            this.originBackoffUntil.delete(origin);
+            return false;
+        }
+        return true;
+    }
+    recordOriginFailure(origin) {
+        if (this.originBackoffMs > 0) {
+            this.originBackoffUntil.set(origin, Date.now() + this.originBackoffMs);
+        }
+    }
+    async fetchWithTimeout(input, init) {
+        if (this.timeoutMs <= 0 || typeof AbortController === 'undefined') {
+            return this.fetchImpl(input, init);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+        try {
+            return await this.fetchImpl(input, { ...init, signal: controller.signal });
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
+    /** Verify an arbitrary origin speaks FediScrobble via `/.well-known/fediscrobble`. */
+    async isFediScrobbleOrigin(origin) {
+        const normalized = origin.replace(/\/+$/, '');
+        const cached = this.wellKnownCache.get(normalized);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.value;
+        }
+        if (this.isBackedOff(normalized))
+            return false;
+        try {
+            const res = await this.fetchWithTimeout(`${normalized}/.well-known/fediscrobble`);
+            if (!res.ok) {
+                if (res.status >= 500)
+                    this.recordOriginFailure(normalized);
+                this.wellKnownCache.set(normalized, { value: false, expiresAt: Date.now() + 5 * 60_000 });
+                return false;
+            }
+            const body = (await res.json());
+            const ok = body.software === 'fediscrobble';
+            this.wellKnownCache.set(normalized, {
+                value: ok,
+                expiresAt: Date.now() + (ok ? 60 * 60_000 : 5 * 60_000)
+            });
+            return ok;
+        }
+        catch {
+            this.recordOriginFailure(normalized);
+            return false;
+        }
+    }
+    /** Fetch live Now Playing status for a user profile header. */
+    async getNowPlaying(profile) {
+        const origin = profile.origin.replace(/\/+$/, '');
+        const key = `${origin}::${profile.handle}`;
+        const cached = this.nowPlayingCache.get(key);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.value;
+        }
+        if (this.isBackedOff(origin))
+            return null;
+        try {
+            const url = `${origin}/api/v1/actors/${encodeURIComponent(profile.handle)}/now-playing`;
+            const res = await this.fetchWithTimeout(url);
+            if (!res.ok) {
+                if (res.status >= 500)
+                    this.recordOriginFailure(origin);
+                return null;
+            }
+            const data = (await res.json());
+            const value = data.playing && data.track && data.artist
+                ? {
+                    matched: true,
+                    live: true,
+                    track: data.track,
+                    artist: data.artist,
+                    album: data.album ?? null,
+                    cover_url: data.cover_url ?? null,
+                    listened_at: null,
+                    delta_seconds: 0,
+                    url: data.url || `${origin}/users/${encodeURIComponent(profile.handle)}`
+                }
+                : null;
+            this.nowPlayingCache.set(key, { value, expiresAt: Date.now() + this.liveCacheTtlMs });
+            return value;
+        }
+        catch {
+            this.recordOriginFailure(origin);
+            return null;
+        }
+    }
+    /**
+     * Fetch what the author was listening to at `timestamp` (e.g., `status.created_at`).
+     * Concurrent calls for the same author are automatically coalesced into a single batch request.
+     */
+    getListeningAt(profile, timestamp) {
+        const origin = profile.origin.replace(/\/+$/, '');
+        const ts = timestamp instanceof Date ? timestamp.toISOString() : timestamp.trim();
+        const cacheKey = `${origin}::${profile.handle}::${ts}`;
+        const cached = this.atCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            return Promise.resolve(cached.value);
+        }
+        if (this.isBackedOff(origin)) {
+            return Promise.resolve(null);
+        }
+        return new Promise((resolve) => {
+            const batchKey = `${origin}::${profile.handle}`;
+            let batch = this.pendingBatches.get(batchKey);
+            if (!batch) {
+                const timer = setTimeout(() => {
+                    void this.flushBatch(batchKey);
+                }, this.batchDelayMs);
+                batch = { profile: { origin, handle: profile.handle }, items: [], timer };
+                this.pendingBatches.set(batchKey, batch);
+            }
+            batch.items.push({ ts, resolve });
+        });
+    }
+    /** Explicitly batch-fetch multiple post timestamps for a single author in one HTTP request. */
+    async getListeningBatch(profile, timestamps) {
+        const out = new Map();
+        const origin = profile.origin.replace(/\/+$/, '');
+        const normalized = timestamps.map((t) => (t instanceof Date ? t.toISOString() : t.trim()));
+        const missing = [];
+        for (const ts of normalized) {
+            const cacheKey = `${origin}::${profile.handle}::${ts}`;
+            const cached = this.atCache.get(cacheKey);
+            if (cached && cached.expiresAt > Date.now()) {
+                out.set(ts, cached.value);
+            }
+            else if (!missing.includes(ts)) {
+                missing.push(ts);
+            }
+        }
+        if (missing.length === 0)
+            return out;
+        if (this.isBackedOff(origin)) {
+            for (const ts of missing)
+                out.set(ts, null);
+            return out;
+        }
+        const profileUrl = `${origin}/users/${encodeURIComponent(profile.handle)}`;
+        for (let i = 0; i < missing.length; i += 50) {
+            const chunk = missing.slice(i, i + 50);
+            try {
+                const endpoint = `${origin}/api/v1/actors/${encodeURIComponent(profile.handle)}/at`;
+                let res;
+                if (chunk.length === 1) {
+                    const qs = new URLSearchParams({
+                        ts: chunk[0],
+                        window: String(this.windowSeconds)
+                    });
+                    res = await this.fetchWithTimeout(`${endpoint}?${qs.toString()}`);
+                }
+                else {
+                    res = await this.fetchWithTimeout(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ timestamps: chunk, window: this.windowSeconds })
+                    });
+                }
+                if (!res.ok) {
+                    if (res.status >= 500)
+                        this.recordOriginFailure(origin);
+                    for (const ts of chunk)
+                        out.set(ts, null);
+                    continue;
+                }
+                if (chunk.length === 1) {
+                    const single = (await res.json());
+                    const val = single.matched && single.track && single.artist
+                        ? { ...single, url: single.url || profileUrl }
+                        : null;
+                    this.cacheAt(origin, profile.handle, chunk[0], val);
+                    out.set(chunk[0], val);
+                }
+                else {
+                    const batchBody = (await res.json());
+                    const baseUrl = batchBody.actor?.url || profileUrl;
+                    for (const ts of chunk) {
+                        const item = batchBody.results?.[ts] ?? null;
+                        const val = item && item.matched && item.track && item.artist
+                            ? { ...item, url: item.url || baseUrl }
+                            : null;
+                        this.cacheAt(origin, profile.handle, ts, val);
+                        out.set(ts, val);
+                    }
+                }
+            }
+            catch {
+                this.recordOriginFailure(origin);
+                for (const ts of chunk)
+                    out.set(ts, null);
+            }
+        }
+        return out;
+    }
+    cacheAt(origin, handle, ts, value) {
+        const parsedMs = Date.parse(ts);
+        const isHistorical = !Number.isNaN(parsedMs) && Date.now() - parsedMs > 10 * 60 * 1000;
+        const ttl = isHistorical ? this.historicalCacheTtlMs : this.liveCacheTtlMs;
+        this.atCache.set(`${origin}::${handle}::${ts}`, {
+            value,
+            expiresAt: Date.now() + ttl
+        });
+    }
+    async flushBatch(batchKey) {
+        const batch = this.pendingBatches.get(batchKey);
+        if (!batch)
+            return;
+        this.pendingBatches.delete(batchKey);
+        clearTimeout(batch.timer);
+        const uniqueTs = [...new Set(batch.items.map((item) => item.ts))];
+        const results = await this.getListeningBatch(batch.profile, uniqueTs);
+        for (const item of batch.items) {
+            item.resolve(results.get(item.ts) ?? null);
+        }
+    }
 }
-
 const defaultClient = new FediScrobbleClient();
-
-export const fetchListeningAt = (profile, ts) => defaultClient.getListeningAt(profile, ts);
-export const fetchListeningBatch = (profile, list) => defaultClient.getListeningBatch(profile, list);
-export const fetchNowPlaying = (profile) => defaultClient.getNowPlaying(profile);
-
-function escapeHtml(str) {
-	return String(str)
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+export function fetchListeningAt(profile, timestamp) {
+    return defaultClient.getListeningAt(profile, timestamp);
 }
-
-export function registerFediScrobblePillElement(
-	tagName = 'fediscrobble-pill',
-	client = defaultClient
-) {
-	if (typeof customElements === 'undefined' || typeof HTMLElement === 'undefined') return;
-	if (customElements.get(tagName)) return;
-
-	class FediScrobblePillElement extends HTMLElement {
-		static get observedAttributes() {
-			return ['origin', 'handle', 'ts'];
-		}
-
-		constructor() {
-			super();
-			this.root = this.attachShadow({ mode: 'open' });
-			this.renderSeq = 0;
-			this.hidden = true;
-		}
-
-		connectedCallback() {
-			void this.refresh();
-		}
-
-		attributeChangedCallback() {
-			if (this.isConnected) void this.refresh();
-		}
-
-		async refresh() {
-			const seq = ++this.renderSeq;
-			const origin = (this.getAttribute('origin') || '').trim();
-			const handle = (this.getAttribute('handle') || '').trim();
-			const ts = (this.getAttribute('ts') || '').trim();
-
-			if (!origin || !handle) {
-				this.hidden = true;
-				return;
-			}
-
-			const track = ts
-				? await client.getListeningAt({ origin, handle }, ts)
-				: await client.getNowPlaying({ origin, handle });
-
-			if (seq !== this.renderSeq) return;
-			if (!track || !track.track || !track.artist) {
-				this.hidden = true;
-				this.root.innerHTML = '';
-				return;
-			}
-
-			this.hidden = false;
-			const label = `${track.artist} — ${track.track}`;
-			const coverHtml =
-				track.cover_url && /^https?:\/\//i.test(track.cover_url)
-					? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
-					: `<span class="note" aria-hidden="true">&#9835;</span>`;
-
-			this.root.innerHTML = `
+export function fetchListeningBatch(profile, timestamps) {
+    return defaultClient.getListeningBatch(profile, timestamps);
+}
+export function fetchNowPlaying(profile) {
+    return defaultClient.getNowPlaying(profile);
+}
+function escapeHtml(str) {
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+/**
+ * Registers the `<fediscrobble-pill>` Web Component.
+ *
+ * Attributes:
+ * - `origin`: FediScrobble origin (e.g. `https://fediscrobble.snakepit.us`)
+ * - `handle`: listener username or handle (e.g. `jason`)
+ * - `ts`: optional ISO 8601 post timestamp (omit to show live Now Playing)
+ * - `hide-artwork`: optional boolean attribute to skip remote cover images
+ */
+export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', client = defaultClient) {
+    if (typeof customElements === 'undefined' || typeof HTMLElement === 'undefined') {
+        return;
+    }
+    if (customElements.get(tagName)) {
+        return;
+    }
+    class FediScrobblePillElement extends HTMLElement {
+        static get observedAttributes() {
+            return ['origin', 'handle', 'ts', 'hide-artwork'];
+        }
+        root;
+        renderSeq = 0;
+        constructor() {
+            super();
+            this.root = this.attachShadow({ mode: 'open' });
+            this.hidden = true;
+        }
+        connectedCallback() {
+            void this.refresh();
+        }
+        attributeChangedCallback() {
+            if (this.isConnected) {
+                void this.refresh();
+            }
+        }
+        async refresh() {
+            const seq = ++this.renderSeq;
+            const origin = this.getAttribute('origin')?.trim();
+            const handle = this.getAttribute('handle')?.trim();
+            const ts = this.getAttribute('ts')?.trim();
+            const hideArtwork = this.hasAttribute('hide-artwork');
+            if (!origin || !handle) {
+                this.hidden = true;
+                return;
+            }
+            const track = ts
+                ? await client.getListeningAt({ origin, handle }, ts)
+                : await client.getNowPlaying({ origin, handle });
+            if (seq !== this.renderSeq)
+                return;
+            if (!track || !track.track || !track.artist) {
+                this.hidden = true;
+                this.root.innerHTML = '';
+                return;
+            }
+            this.hidden = false;
+            const label = `${track.artist} — ${track.track}`;
+            const coverHtml = !hideArtwork && track.cover_url && /^https?:\/\//i.test(track.cover_url)
+                ? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
+                : `<span class="note" aria-hidden="true">&#9835;</span>`;
+            this.root.innerHTML = `
 				<style>
 					:host { display: inline-block; max-width: 100%; font-family: system-ui, -apple-system, sans-serif; }
 					.pill {
@@ -369,24 +531,49 @@ export function registerFediScrobblePillElement(
 						border-color: var(--fs-pill-accent, #2dd4bf);
 						background: var(--fs-pill-bg-hover, rgba(20, 184, 166, 0.14));
 					}
-					.cover { width: 18px; height: 18px; border-radius: 9999px; object-fit: cover; flex-shrink: 0; }
-					.note {
-						display: inline-flex; align-items: center; justify-content: center;
-						width: 18px; height: 18px; border-radius: 9999px;
-						background: rgba(45, 212, 191, 0.18); color: var(--fs-pill-accent, #2dd4bf);
-						font-size: 11px; flex-shrink: 0;
+					@media (prefers-reduced-motion: reduce) {
+						.pill { transition: none; }
 					}
-					.text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+					.cover {
+						width: 18px;
+						height: 18px;
+						border-radius: 9999px;
+						object-fit: cover;
+						flex-shrink: 0;
+					}
+					.note {
+						display: inline-flex;
+						align-items: center;
+						justify-content: center;
+						width: 18px;
+						height: 18px;
+						border-radius: 9999px;
+						background: rgba(45, 212, 191, 0.18);
+						color: var(--fs-pill-accent, #2dd4bf);
+						font-size: 11px;
+						flex-shrink: 0;
+					}
+					.text {
+						overflow: hidden;
+						text-overflow: ellipsis;
+						white-space: nowrap;
+					}
 					.artist { font-weight: 600; }
 					.sep { opacity: 0.55; }
-					.live-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--fs-pill-accent, #2dd4bf); flex-shrink: 0; }
+					.live-dot {
+						width: 6px;
+						height: 6px;
+						border-radius: 9999px;
+						background: var(--fs-pill-accent, #2dd4bf);
+						flex-shrink: 0;
+					}
 				</style>
 				<a
 					class="pill"
 					href="${escapeHtml(track.url)}"
 					target="_blank"
 					rel="noopener noreferrer"
-					aria-label="Listening to ${escapeHtml(label)}"
+					aria-label="${track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"
 					title="${escapeHtml(track.album ? `${label} (${track.album})` : label)}"
 				>
 					${coverHtml}
@@ -398,8 +585,7 @@ export function registerFediScrobblePillElement(
 					</span>
 				</a>
 			`;
-		}
-	}
-
-	customElements.define(tagName, FediScrobblePillElement);
+        }
+    }
+    customElements.define(tagName, FediScrobblePillElement);
 }

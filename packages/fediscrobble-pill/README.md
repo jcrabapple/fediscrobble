@@ -4,40 +4,47 @@ Zero-dependency TypeScript/ESM client SDK and `<fediscrobble-pill>` Web Componen
 
 Designed for Fediverse clients like **Solarium**, **Elk**, **Phanpy**, **Mammut**, and personal blogs.
 
-## How It Works (Zero Server Forks)
+## Highlights (`v0.2.0`)
 
-1. A user adds their FediScrobble profile link (e.g. `https://fediscrobble.snakepit.us/users/jason`) to a Mastodon / GoToSocial profile metadata field (`rel="me"`).
-2. Your client calls `discoverFediScrobbleProfile(status.account.fields)` — using data already present on every Mastodon status payload.
-3. For each post, call `client.getListeningAt(profile, status.created_at)` (or render `<fediscrobble-pill>`). Concurrent calls for the same author on a timeline are **automatically coalesced into a single batched CORS request** (`POST /api/v1/actors/{handle}/at`) and cached in memory.
-4. If the author wasn't listening to music within ±5 minutes of that post (or their plays are `followers`-only), the pill stays hidden cleanly.
+- **Zero server forks**: Discovers a user's FediScrobble profile from standard Mastodon/GoToSocial `account.fields` (`rel="me"`) or labeled links in `account.note` (supports both `/users/{handle}` and `/@{handle}`, including arbitrary self-hosted custom domains).
+- **Timeline micro-batching**: Concurrent `getListeningAt()` calls across timeline cards coalesce automatically (25ms window) into 1 batched `POST /api/v1/actors/{handle}/at` per author (up to 50 timestamps/request).
+- **Built-in resilience**: 2.5s default `AbortController` timeout, 60s per-origin backoff if a self-hosted server is offline, and TTL caching (1h historical / 30s live).
+- **Privacy & preference helpers**: Built-in `shouldShowPostListeningPill()` skips direct messages (`visibility === 'direct'`) and supports `originalPostsOnly` (hide on replies & quote posts), `requireVerified`, and `hide-artwork`.
 
-## Quick Start (Web Component)
+## Quick Start (Headless / Custom UI)
 
 ```ts
-import { discoverFediScrobbleProfile, registerFediScrobblePillElement } from 'fediscrobble-pill';
+import {
+	FediScrobbleClient,
+	DEFAULT_FEDISCROBBLE_PREFERENCES,
+	discoverFediScrobbleProfile,
+	shouldShowPostListeningPill
+} from 'fediscrobble-pill';
 
-registerFediScrobblePillElement();
+const fediScrobble = new FediScrobbleClient({
+	windowSeconds: 300,
+	batchDelayMs: 25,
+	timeoutMs: 2500,
+	originBackoffMs: 60_000
+});
+
+const prefs = { ...DEFAULT_FEDISCROBBLE_PREFERENCES, originalPostsOnly: true };
+
+if (shouldShowPostListeningPill(status, prefs)) {
+	const profile = discoverFediScrobbleProfile(status.account.fields, {
+		note: status.account.note,
+		requireVerified: prefs.requireVerified
+	});
+	if (profile) {
+		const track = await fediScrobble.getListeningAt(profile, status.created_at);
+		if (track) {
+			console.log(`♫ ${track.artist} — ${track.track}`);
+		}
+	}
+}
 ```
 
-In your post component (Svelte / Solarium example):
-
-```svelte
-<script lang="ts">
-	import { discoverFediScrobbleProfile } from 'fediscrobble-pill';
-	let { status } = $props();
-	let scrobbleProfile = $derived(discoverFediScrobbleProfile(status.account.fields));
-</script>
-
-{#if scrobbleProfile}
-	<fediscrobble-pill
-		origin={scrobbleProfile.origin}
-		handle={scrobbleProfile.handle}
-		ts={status.created_at}
-	></fediscrobble-pill>
-{/if}
-```
-
-Or drop directly into any HTML page via ESM:
+## Quick Start (Shadow DOM Web Component)
 
 ```html
 <script type="module">
@@ -52,24 +59,12 @@ Or drop directly into any HTML page via ESM:
 	ts="2026-12-08T17:15:00Z"
 ></fediscrobble-pill>
 
-<!-- Live Now Playing profile pill (omit ts) -->
-<fediscrobble-pill origin="https://fediscrobble.snakepit.us" handle="jason"></fediscrobble-pill>
-```
-
-## Headless / Custom UI Usage
-
-```ts
-import { FediScrobbleClient, discoverFediScrobbleProfile } from 'fediscrobble-pill';
-
-const fediScrobble = new FediScrobbleClient({ windowSeconds: 300 });
-
-const profile = discoverFediScrobbleProfile(status.account.fields);
-if (profile) {
-	const track = await fediScrobble.getListeningAt(profile, status.created_at);
-	if (track) {
-		console.log(`♫ ${track.artist} — ${track.track}`);
-	}
-}
+<!-- Live Now Playing profile pill (omit ts; optional hide-artwork attribute) -->
+<fediscrobble-pill
+	origin="https://fediscrobble.snakepit.us"
+	handle="jason"
+	hide-artwork
+></fediscrobble-pill>
 ```
 
 ## Theming `<fediscrobble-pill>`
@@ -86,6 +81,10 @@ fediscrobble-pill {
 	--fs-pill-radius: 9999px;
 }
 ```
+
+## Full Client Integration & Privacy Guide
+
+See **[docs/fediverse-client-integration.md](../../docs/fediverse-client-integration.md)** for the complete protocol spec, recommended user settings, and native Swift/Kotlin reference clients.
 
 ## License
 

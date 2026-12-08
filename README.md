@@ -4,7 +4,7 @@
 
 Sign in with your existing Mastodon, GoToSocial, Sharkey, or Akkoma handle, scrobble from the music players you already use, share a live **Listening Room** and **Weekly Album Collages** with friends across instances, bridge plays with **ATProto (`fm.teal.feed.play`)**, and let Fediverse clients like **[Solarium](https://github.com/jcrabapple/solarium)** display a subtle _"Listening to..."_ pill on your posts and profile—all backed by a single SQLite database with zero Redis or Postgres required.
 
-> Live flagship instance: **[fediscrobble.snakepit.us](https://fediscrobble.snakepit.us)**
+> Live flagship instance: **[fediscrobble.snakepit.us](https://fediscrobble.snakepit.us)** · Developer Playground: **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**
 
 ---
 
@@ -18,12 +18,12 @@ flowchart LR
   API -->|Layer A: Listen + Audio| AP["ActivityPub Outbox & Music Relays<br/>(Fedify 2.x)"]
   API -->|Layer B: Weekly Collage & Share Spin| Fedi["Mastodon / GoToSocial Followers<br/>(Create Note + Image + Alt Text)"]
   API <-->|fm.teal.feed.play| AT["ATProto / Bluesky / teal.fm PDS"]
-  API -->|CORS JSON · SVG · SSE · /at?ts=...| Clients["Fediverse Clients<br/>Solarium · Elk · Phanpy · Mammut · Blogs"]
+  API -->|CORS JSON · SVG · SSE · /at?ts=...| Clients["Fediverse Clients<br/>Solarium · Elk · Phanpy · Ice Cubes · Tusky"]
 ```
 
 - **Layer A — Structured Scrobble Federation (`Listen` + `Audio`)**: Every scrobble is emitted as an ActivityStreams 2.0 `Listen` wrapping an `Audio` object (aligned with `fm.teal.feed.play` and MusicBrainz IDs), respecting per-user privacy scopes (`Public`, `Unlisted`, or `Followers-only`). Public plays fan out to followers and subscribed **Music Relays** to power the real-time **"Just Played"** ticker and weekly leaderboards without spamming microblog timelines.
 - **Layer B — Human-Friendly Fediverse Posts (`Create(Note)` + `Image`)**: Opt-in **Weekly 3×3 / 4×4 / 5×5 Album Collages** (rendered with Satori + Resvg and full generated alt text) and one-click **Share Spin** posts look great in standard Mastodon/GoToSocial feeds.
-- **Zero-Fork Client Integration**: Any Fediverse client can read a user's live status or what they were listening to _at the exact timestamp of a Mastodon post_ via CORS-enabled JSON endpoints and our MIT-licensed [`packages/fediscrobble-pill`](packages/fediscrobble-pill) kit.
+- **Zero-Fork Client Integration**: Any Fediverse client can read a user's live status or what they were listening to _at the exact timestamp of a Mastodon post_ via CORS-enabled JSON endpoints and our MIT-licensed [`packages/fediscrobble-pill`](packages/fediscrobble-pill) kit—with **zero noise in apps that don't support it**.
 
 ---
 
@@ -49,16 +49,21 @@ All incoming plays pass through **±120-second deduplication** and edition-suffi
 
 ### 3. Show listening pills on your Mastodon posts & profile
 
-Add your FediScrobble profile URL (`https://fediscrobble.snakepit.us/users/yourname`) as a profile metadata field on your Mastodon or GoToSocial account (e.g. label `Listening` or `FediScrobble`).
+Add your short FediScrobble profile URL (`https://fediscrobble.snakepit.us/@yourname` or `/users/yourname`) to either:
 
-Clients that support FediScrobble—starting with **Solarium**—automatically discover that link and display:
+- A **profile metadata field** on Mastodon / GoToSocial (e.g. label `FediScrobble` or `Listening` — automatically gets Mastodon's green `rel="me"` verified checkmark), **or**
+- Your **profile bio** (e.g. `FediScrobble: https://fediscrobble.snakepit.us/@yourname`).
 
-- A subtle **post-time listening pill** (`♫ Artist — Track`) on posts you made while listening to music.
+Clients that support FediScrobble—starting with **[Solarium](https://github.com/jcrabapple/solarium)**—automatically discover that link and display:
+
+- A subtle **post-time listening pill** (`♫ Artist — Track`) under posts you published while listening to music.
 - A live **Listening now** pill on your profile header while you're spinning a track.
+
+In apps that don't support FediScrobble, your posts stay 100% clean (no appended `#nowplaying` boilerplate) and your profile simply shows your normal clickable link.
 
 ### 4. Social features, privacy & data ownership
 
-- **Privacy scopes**: Choose **Public** (followers + Music Relay + leaderboards), **Unlisted** (profile + friends only), or **Followers-only** (private listening club—hidden from public APIs, badges, collages, and leaderboards).
+- **Privacy scopes**: Choose **Public** (followers + Music Relay + leaderboards), **Unlisted** (profile + friends only), or **Followers-only** (private listening club—strictly excluded from public APIs, pills, badges, collages, and leaderboards).
 - **Live Listening Room (`/friends`)**: See everyone you follow (ActivityPub or pulled Bluesky/teal.fm friends) who is spinning a track right now.
 - **Weekly Collages**: Preview/download `3×3`, `4×4`, or `5×5` PNG grids, post on demand, or opt in to automatic Sunday digests with full alt text.
 - **Taste Compatibility (`/compare`)**: Compare 30-day or all-time listening overlap with any local or federated listener—complete with shared obsessions and _"You might like from their rotation"_ picks.
@@ -114,43 +119,70 @@ Proxy `127.0.0.1:3042` over HTTPS using [deploy/Caddyfile.example](deploy/Caddyf
 
 ### Instance Discovery File
 
-FediScrobble serves `GET /.well-known/fediscrobble` with CORS `*`. Instance admins hosting FediScrobble on a sidecar subdomain can optionally mirror that 4-line JSON file at `https://yourinstance.social/.well-known/fediscrobble` so clients auto-discover the instance's paired scrobble server.
+FediScrobble serves `GET /.well-known/fediscrobble` with CORS `*`. Instance admins hosting FediScrobble on a sidecar subdomain can optionally mirror that JSON file at `https://yourinstance.social/.well-known/fediscrobble` so clients can also auto-discover the instance's paired scrobble server.
 
 ---
 
-## For Client & Frontend Developers
+## For App & Frontend Developers
 
-Adding live and post-time listening pills to a Fediverse client (**Solarium**, **Elk**, **Phanpy**, **Mammut**, **Ice Cubes**, **Tusky**, or a personal site) requires **zero server changes** and **zero authentication**.
+Adding live and post-time listening pills to any Fediverse client (**Solarium**, **Elk**, **Phanpy**, **Ice Cubes**, **Ivory**, **Tusky**, **Pachli**, **Moshidon**, or a personal blog) takes ~30 minutes, requires **zero Mastodon server changes**, and works across **any self-hosted FediScrobble domain**.
 
-### 1. Open-Source MIT Client Kit (`packages/fediscrobble-pill`)
+> Try it live and inspect responses at **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**.
 
-Use the zero-dependency package in [`packages/fediscrobble-pill`](packages/fediscrobble-pill) or import the hosted standalone browser ESM build directly from any FediScrobble server (`/sdk/fediscrobble-pill.js`):
+### 1. How Zero-Fork Discovery Works
+
+Clients already receive `account.fields` and `account.note` on every Mastodon/GoToSocial status and profile response. Discovery is 100% opt-in and never blindly probes random websites:
+
+1. **Profile metadata fields (`account.fields`)**: Matches `/users/{handle}` or `/@{handle}` on **any domain** when the field label mentions `FediScrobble`, `Scrobble`, `Listening`, `Now Playing`, or `Music` (or when the hostname contains `fediscrobble.`). Preserves Mastodon `rel="me"` verification (`field.verified_at != null`).
+2. **Profile bio (`account.note`) fallback** _(skipped if the user enables "Verified links only")_: Matches `/users/{handle}` or `/@{handle}` when either the hostname is `fediscrobble.*` / in `knownHosts`, **or** the link is immediately preceded by a `FediScrobble:` / `Scrobbling:` label (supporting arbitrary self-hosted custom domains like `music.example.org/@alice` without false-positiving on generic music mentions).
+3. **Graceful degradation everywhere else**: Because nothing is written into `status.content`, apps without FediScrobble support see completely normal posts and normal profile links.
+
+### 2. Drop-In MIT Client Kits (Web, iOS, Android)
+
+- **TypeScript / Web (`packages/fediscrobble-pill`, MIT, 0 deps)**: Vendor [`packages/fediscrobble-pill/index.ts`](packages/fediscrobble-pill/index.ts) as a single file (as **[Solarium](https://github.com/jcrabapple/solarium)** does), install as a package, or load the compiled browser ESM directly from any FediScrobble server (`/sdk/fediscrobble-pill.js`).
+- **Swift (iOS / macOS — Ice Cubes, Ivory, Mona)**: Copy-paste [`docs/examples/FediScrobbleClient.swift`](docs/examples/FediScrobbleClient.swift).
+- **Kotlin (Android — Tusky, Pachli, Moshidon)**: Copy-paste [`docs/examples/FediScrobbleClient.kt`](docs/examples/FediScrobbleClient.kt).
+
+#### Headless TypeScript Example (React / Vue / Svelte / Preact)
 
 ```ts
 import {
 	FediScrobbleClient,
+	DEFAULT_FEDISCROBBLE_PREFERENCES,
 	discoverFediScrobbleProfile,
-	registerFediScrobblePillElement
-} from './packages/fediscrobble-pill'; // or 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js'
+	shouldShowPostListeningPill
+} from './fediscrobble-pill'; // or 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js'
 
-// Option A: Drop-in Shadow DOM Web Component
-registerFediScrobblePillElement();
+// Create one app-wide singleton so timeline cards auto-batch into 1 POST per author
+const fediScrobble = new FediScrobbleClient({
+	windowSeconds: 300, // ±5 minutes around status.created_at
+	batchDelayMs: 25, // coalesces concurrent timeline cards automatically
+	timeoutMs: 2500, // never stalls timelines if a self-hosted server is slow
+	originBackoffMs: 60_000 // backs off unreachable origins for 60s
+});
 
-// Option B: Headless SDK with built-in TTL cache + 25ms timeline micro-batching
-const fediScrobble = new FediScrobbleClient();
-const profile = discoverFediScrobbleProfile(status.account.fields);
-if (profile) {
-	// Concurrent calls from every card on a timeline coalesce into 1 batched POST per author!
-	const track = await fediScrobble.getListeningAt(profile, status.created_at);
-	if (track) {
-		console.log(`♫ ${track.artist} — ${track.track}`);
+// Inside your StatusCard component:
+if (shouldShowPostListeningPill(status, userPrefs)) {
+	const profile = discoverFediScrobbleProfile(status.account.fields, {
+		note: status.account.note,
+		requireVerified: userPrefs.requireVerified
+	});
+
+	if (profile) {
+		const track = await fediScrobble.getListeningAt(profile, status.created_at);
+		// Render a compact pill if track !== null; otherwise render nothing silently
 	}
 }
 ```
 
-With the `<fediscrobble-pill>` Web Component:
+#### Zero-Build Web Component (`<fediscrobble-pill>`)
 
 ```html
+<script type="module">
+	import { registerFediScrobblePillElement } from 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js';
+	registerFediScrobblePillElement();
+</script>
+
 <!-- Post-time listening pill (auto-hides if nothing was playing within ±5m) -->
 <fediscrobble-pill
 	origin="https://fediscrobble.snakepit.us"
@@ -158,13 +190,34 @@ With the `<fediscrobble-pill>` Web Component:
 	ts="2026-12-08T17:15:00Z"
 ></fediscrobble-pill>
 
-<!-- Live profile Now Playing pill (omit ts) -->
+<!-- Live profile Now Playing pill (omit ts; add hide-artwork to skip remote images) -->
 <fediscrobble-pill origin="https://fediscrobble.snakepit.us" handle="jason"></fediscrobble-pill>
 ```
 
-### 2. CORS Read API Reference
+### 3. Recommended User Preferences & Privacy Controls
 
-All read endpoints return `Access-Control-Allow-Origin: *` and strictly exclude `followers`-only plays:
+Because listening pills fetch public JSON from each author's chosen FediScrobble server, **giving users clear controls is essential for Fediverse trust**. Solarium implements this exact preference set (also exported as `FediScrobbleUserPreferences` in `fediscrobble-pill`):
+
+| Setting                                                    | Purpose                                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **Enable FediScrobble listening pills** _(master toggle)_  | When off, guarantee **zero** FediScrobble network requests anywhere in the app.                                  |
+| **Show listening pills on posts**                          | Independent toggle for timeline & thread cards.                                                                  |
+| **Only show on new posts (hide on replies & quote posts)** | Keeps dense reply threads and quote chains uncluttered while keeping pills on original top-level posts.          |
+| **Show live "Listening now" on profiles**                  | Independent toggle for user profile headers.                                                                     |
+| **Show album cover artwork**                               | Lets users skip remote cover images (Deezer / Cover Art Archive) and render a local `♫` icon (data-saver / CSP). |
+| **Only show for accounts I follow (and myself)**           | Prevents unknown accounts in Local/Federated/Explore timelines from contacting untrusted third-party servers.    |
+| **Only trust verified profile links (`rel="me"`)**         | Restricts discovery strictly to Mastodon-verified metadata fields (`verified_at != null`), ignoring bio links.   |
+
+**Required safety guardrails for every client:**
+
+- **Never query Direct Messages**: Always skip `status.visibility === 'direct'` (`shouldShowPostListeningPill` enforces this automatically).
+- **Never forward viewer credentials or post text**: Only send `{ handle, timestamps[] }` to the author's FediScrobble origin.
+- **Always batch, timeout, and fail silently**: Use `POST /api/v1/actors/{handle}/at` (up to 50 timestamps/request), enforce a ~2.5s timeout + origin backoff, cache historical lookups for ≥ 1h, and render nothing on `matched: false` or network errors.
+- **Respect reduced motion & URL safety**: Disable live-dot animations when reduced motion is preferred, and validate `https:`/`http:` protocols before rendering links or artwork.
+
+### 4. CORS Read API Reference (`v1`)
+
+All read endpoints return `Access-Control-Allow-Origin: *`, strictly exclude `followers`-only plays, and follow an additive-only `v1` backwards-compatibility guarantee:
 
 | Endpoint                                                         | Purpose                                                                                      |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -179,7 +232,7 @@ All read endpoints return `Access-Control-Allow-Origin: *` and strictly exclude 
 | `GET /api/v1/stream/listens?replay=5`                            | Public Server-Sent Events (SSE) firehose for bots, radios, and visualizations                |
 | `GET /users/{username}/rotation`                                 | ActivityStreams 2.0 `OrderedCollection` of the user's Current Rotation crate                 |
 
-Read the full integration spec—including **TypeScript, Svelte, React, Kotlin, and Swift** starter snippets—in **[docs/fediverse-client-integration.md](docs/fediverse-client-integration.md)**.
+Read the complete protocol & privacy specification in **[docs/fediverse-client-integration.md](docs/fediverse-client-integration.md)**.
 
 ---
 
@@ -189,7 +242,7 @@ Read the full integration spec—including **TypeScript, Svelte, React, Kotlin, 
 - **ActivityPub**: Fedify 2.x (`@fedify/fedify`, `@fedify/vocab`, `@fedify/sveltekit`, `@fedify/sqlite`)
 - **Database**: SQLite WAL + Drizzle ORM (`better-sqlite3` + `node:sqlite`)
 - **Collages**: Satori + `@resvg/resvg-js` + bundled `@fontsource/inter`
-- **Testing**: Vitest (12 suites, 47 tests), `svelte-check`, ESLint, Prettier
+- **Testing**: Vitest (12 suites, 50 tests), `svelte-check`, ESLint, Prettier
 
 ```bash
 cp .env.example .env

@@ -1,24 +1,56 @@
 # Fediverse Client Integration Spec: Post-Time & Live Listening Pills
 
-This specification defines a lightweight, CORS-enabled, zero-fork protocol for Fediverse clients (**Solarium**, **Elk**, **Phanpy**, **Mammut**, **Ice Cubes**, **Tusky**, etc.) to display:
+This specification defines a lightweight, CORS-enabled, zero-fork protocol for Fediverse clients (**Solarium**, **Elk**, **Phanpy**, **Mammut**, **Ice Cubes**, **Ivory**, **Tusky**, **Pachli**, etc.) to display:
 
 1. **Post-Time Listening Pills** — a compact `♫ Artist — Track` pill attached to a Mastodon/GoToSocial post showing what the author was listening to _when they published that post_.
 2. **Profile Now Playing Pills** — a live listening indicator on a user's profile header.
 
-All endpoints are unauthenticated read-only `Access-Control-Allow-Origin: *` JSON endpoints that strictly exclude `followers`-only plays.
+All endpoints are unauthenticated, read-only, `Access-Control-Allow-Origin: *` JSON endpoints that strictly exclude `followers`-only plays.
+
+> **Interactive Playground**: Test live lookups, preview light/dark pills, and copy starter snippets at **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**.
 
 ---
 
-## 1. Zero-Server-Fork Discovery
+## 1. Graceful Degradation in Non-Supporting Apps
 
-Users link their FediScrobble profile in a standard Mastodon/GoToSocial profile metadata field (`account.fields`), e.g.:
+Listening pills are resolved **out-of-band** from standard Mastodon/GoToSocial account profiles — they are **never** appended as text, links, or `#nowplaying` hashtags into `status.content`.
 
-- **Label**: `FediScrobble` (or `Listening` / `Music` / `Scrobbles`)
-- **Value**: `https://fediscrobble.snakepit.us/users/jason`
+- **Posts in non-supporting apps** render completely unmodified (zero text clutter, zero broken embeds).
+- **Profiles in non-supporting apps** simply show the normal clickable link the user added to their profile metadata field (with a green `rel="me"` verification badge because FediScrobble renders `<link rel="me">`) or bio.
+- **Intentional music posts stay separate**: when a user _wants_ everyone across all apps to see a track or weekly chart, they use FediScrobble's opt-in **Share Spin** or **3×3 Collage** features.
 
-Clients already receive `account.fields` on every status and profile response. Extract the anchor URL matching `https://{origin}/users/{handle}` and optionally verify `field.verified_at != null` (`rel="me"`).
+---
 
-To verify an arbitrary custom domain runs FediScrobble, fetch:
+## 2. Zero-Server-Fork Profile Discovery
+
+Clients already receive `account.fields` and `account.note` on every Mastodon/GoToSocial status and profile payload — no extra server endpoints or Mastodon forks are required.
+
+### Supported Profile URLs
+
+Both canonical and short profile URLs are valid on every FediScrobble instance:
+
+- `https://{origin}/users/{handle}`
+- `https://{origin}/@{handle}`
+
+### Discovery Order (Safe, Zero Blind Probing)
+
+1. **Profile metadata fields (`account.fields`) — preferred (`source: "field"`)**
+   - Extract the anchor `href` (or plain URL) matching `/users/{handle}` or `/@{handle}`.
+   - Match when **any** of the following is true:
+     - Field label (`field.name`) matches `/\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i` (works for **any** custom self-hosted domain, e.g. `music.example.org/@alice`).
+     - Hostname matches `/(?:^|\.)fediscrobble\./i`.
+     - Hostname is in the client's optional `knownHosts` list.
+   - Preserve `verified = Boolean(field.verified_at)` (`rel="me"`). If the user enabled **"Only trust verified profile links"**, ignore fields where `verified_at` is null and skip bio fallback.
+2. **Profile bio (`account.note`) fallback (`source: "bio"`, only when `requireVerified` is `false`)**
+   - Extract links matching `/users/{handle}` or `/@{handle}` along with the ~60 characters of plain text immediately preceding the link.
+   - Match when **either**:
+     - Hostname matches `/(?:^|\.)fediscrobble\./i` or `knownHosts`, **OR**
+     - The immediately preceding bio text matches `/\b(fediscrobble|scrobbl\w*)\b/i` (e.g. `FediScrobble: https://music.example.org/@alice`).
+   - Do **not** match generic words like `"music"` in bios so unrelated links (e.g. `"I love music! Follow https://mastodon.social/@band"`) never false-positive.
+
+### Verifying an Arbitrary Custom Origin
+
+To confirm an arbitrary host speaks FediScrobble (optional, cache for 1 hour):
 
 ```http
 GET https://{origin}/.well-known/fediscrobble
@@ -41,9 +73,30 @@ GET https://{origin}/.well-known/fediscrobble
 
 ---
 
-## 2. Post-Time Lookup API (`/api/v1/actors/{handle}/at`)
+## 3. CORS Read API Contract (`v1`)
 
-### Single Post Lookup
+> **Stability promise**: The `v1` JSON keys below (`matched`, `live`, `playing`, `track`, `artist`, `album`, `cover_url`, `listened_at`, `delta_seconds`, `url`, `results`) are backwards-compatible and additive-only.
+
+### Live Profile Now Playing
+
+```http
+GET /api/v1/actors/{handle}/now-playing
+```
+
+Response (`200 OK`, `Cache-Control: public, max-age=30`):
+
+```json
+{
+	"playing": true,
+	"track": "a n 0 m a l y",
+	"artist": "STARSET",
+	"album": "SILOS",
+	"cover_url": "https://cdn-images.dzcdn.net/...",
+	"url": "https://fediscrobble.snakepit.us/users/jcrabapple"
+}
+```
+
+### Single Post-Time Lookup
 
 ```http
 GET /api/v1/actors/{handle}/at?ts=2026-12-08T17:15:00.000Z&window=300
@@ -78,7 +131,7 @@ Response (`200 OK`):
 
 If no public/unlisted play occurred within `±window`, `matched` is `false` and `track`/`artist` are `null`.
 
-### Batched Timeline Lookup (Recommended for Clients)
+### Batched Timeline Lookup (Recommended)
 
 Resolve up to **50 post timestamps per author in 1 request**:
 
@@ -126,50 +179,99 @@ Response (`200 OK`):
 
 ---
 
-## 3. Drop-In Starter Snippets
+## 4. Recommended User Preferences & Privacy Controls
 
-### TypeScript / Web (using MIT-licensed `packages/fediscrobble-pill`)
+Because listening pills make direct read requests to each author's linked FediScrobble server (exposing the viewer's IP to that host, similar to remote media or link previews), **every integrating client should expose clear user controls**.
 
-The zero-dependency package in `packages/fediscrobble-pill` (also served standalone at `/sdk/fediscrobble-pill.js`) handles field discovery, in-memory TTL caching, 25ms timeline micro-batching, and a Shadow DOM `<fediscrobble-pill>` Web Component.
+Here is the recommended preference set (implemented as the reference standard in **[Solarium](https://github.com/jcrabapple/solarium)** and exported as `FediScrobbleUserPreferences` in `fediscrobble-pill`):
+
+| Preference Key      | Label                                                      | Recommended Default | Why It Matters                                                                                                                  |
+| ------------------- | ---------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | **Enable FediScrobble listening pills**                    | App's choice\*      | Master kill switch. When `false`, guarantee **zero** FediScrobble network requests anywhere in the app.                         |
+| `showOnPosts`       | **Show listening pills on posts**                          | `true`              | Lets users keep live profile Now Playing while keeping timelines minimal.                                                       |
+| `originalPostsOnly` | **Only show on new posts (hide on replies & quote posts)** | `false`             | Keeps busy reply threads and quote chains ultra-clean while still showing pills on top-level original posts.                    |
+| `showOnProfiles`    | **Show live "Listening now" on profiles**                  | `true`              | Independent toggle for profile headers.                                                                                         |
+| `showArtwork`       | **Show album cover artwork**                               | `true`              | Lets users skip remote album cover image loads (Deezer / Cover Art Archive) and fall back to a local `♫` icon (data-saver/CSP). |
+| `followingOnly`     | **Only show for accounts I follow (and myself)**           | `false`             | Prevents random accounts in Local/Federated/Explore timelines from contacting unknown third-party FediScrobble domains.         |
+| `requireVerified`   | **Only trust verified profile links (`rel="me"`)**         | `false`             | Ignores bio links and unverified profile fields so spoofed links are never queried.                                             |
+
+_\*Defaulting `enabled` to `true` maximizes discoverability (used by Solarium with a prominent Settings toggle and privacy note); privacy-strict clients may prefer defaulting `enabled` to `false` with an opt-in banner when viewing a profile that links FediScrobble._
+
+### Non-Negotiable Privacy & UX Guardrails
+
+1. **Never query Direct Messages**: Always skip `status.visibility === 'direct'` (built into `shouldShowPostListeningPill()`).
+2. **Never send viewer credentials or post text**: Only send the author's handle and post timestamps (`created_at`) to the author's own FediScrobble origin. Never forward Mastodon OAuth tokens or cookies.
+3. **Never degrade timeline performance**:
+   - Batch timestamps per author (`POST /api/v1/actors/{handle}/at`).
+   - Enforce a short network timeout (`2500ms`) and per-origin backoff (`60s`) when a self-hosted server is offline.
+   - Cache historical lookups (`> 10m` old) for ≥ 1 hour and live `now-playing` for 30 seconds.
+   - Fail silently (`matched: false`, timeout, or network error renders nothing — no broken icons or error banners).
+4. **Respect Accessibility & CSP**:
+   - Respect `prefers-reduced-motion` / in-app reduced-motion preferences.
+   - Validate `cover_url` and `url` protocols (`https:` / `http:` only) before rendering.
+   - If your app runs a strict Content Security Policy (`connect-src` / `img-src`), either allow dynamic HTTPS origins when `enabled` is on or proxy requests through your client's backend and respect `showArtwork = false`.
+
+---
+
+## 5. Reference Implementations & Starter Kits
+
+### Web / TypeScript (`packages/fediscrobble-pill`, MIT, 0 dependencies)
+
+Use `packages/fediscrobble-pill/index.ts` (vendor as a single file or install as a workspace package) or load the compiled browser ESM directly from any FediScrobble server (`/sdk/fediscrobble-pill.js`):
 
 ```ts
 import {
 	FediScrobbleClient,
 	discoverFediScrobbleProfile,
-	registerFediScrobblePillElement
+	shouldShowPostListeningPill,
+	DEFAULT_FEDISCROBBLE_PREFERENCES
 } from 'fediscrobble-pill';
 
-registerFediScrobblePillElement();
+const fediScrobble = new FediScrobbleClient({
+	windowSeconds: 300,
+	batchDelayMs: 25,
+	timeoutMs: 2500,
+	originBackoffMs: 60_000
+});
 
-const client = new FediScrobbleClient();
-const profile = discoverFediScrobbleProfile(status.account.fields);
-if (profile) {
-	const track = await client.getListeningAt(profile, status.created_at);
+// Inside your StatusCard component:
+if (shouldShowPostListeningPill(status, userPrefs)) {
+	const profile = discoverFediScrobbleProfile(status.account.fields, {
+		note: status.account.note,
+		requireVerified: userPrefs.requireVerified
+	});
+	if (profile) {
+		const track = await fediScrobble.getListeningAt(profile, status.created_at);
+		// Render compact pill (hide silently when track === null)
+	}
 }
 ```
 
-### Kotlin (Android — Mammut / Tusky / Pachli)
+### Drop-in Shadow DOM Web Component
 
-```kotlin
-val url = "$origin/api/v1/actors/$handle/at?ts=${URLEncoder.encode(status.createdAt, "UTF-8")}"
-val res = httpClient.newCall(Request.Builder().url(url).build()).execute()
-// Parse { matched, track, artist, album, cover_url, url }
+```html
+<script type="module">
+	import { registerFediScrobblePillElement } from 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js';
+	registerFediScrobblePillElement();
+</script>
+
+<!-- Post-time pill -->
+<fediscrobble-pill
+	origin="https://fediscrobble.snakepit.us"
+	handle="jason"
+	ts="2026-12-08T17:15:00Z"
+></fediscrobble-pill>
+
+<!-- Live profile pill without remote cover art -->
+<fediscrobble-pill
+	origin="https://fediscrobble.snakepit.us"
+	handle="jason"
+	hide-artwork
+></fediscrobble-pill>
 ```
 
-### Swift (iOS / macOS — Ice Cubes / Ivory)
+### Native Mobile Reference Clients (MIT, copy-paste ready)
 
-```swift
-var comps = URLComponents(string: "\(origin)/api/v1/actors/\(handle)/at")!
-comps.queryItems = [URLQueryItem(name: "ts", value: status.createdAt)]
-let (data, _) = try await URLSession.shared.data(from: comps.url!)
-// Decode ListeningAtResponse { matched, track, artist, album, coverUrl, url }
-```
-
----
-
-## 4. Privacy & Caching Guidelines for Clients
-
-- Only query authors who explicitly linked a FediScrobble profile in `account.fields` (opt-in by design).
-- Always batch timestamps per author when rendering a timeline (use `FediScrobbleClient`, which batches automatically).
-- Cache historical `ts` lookups (`> 10m` old) for at least 1 hour; cache live `now-playing` lookups for 30 seconds.
-- Hide the pill silently on `matched: false` or network errors so timelines never show broken UI.
+- **Swift (iOS / macOS — Ice Cubes, Ivory, Mona)**: [`docs/examples/FediScrobbleClient.swift`](examples/FediScrobbleClient.swift)
+- **Kotlin (Android — Tusky, Pachli, Moshidon)**: [`docs/examples/FediScrobbleClient.kt`](examples/FediScrobbleClient.kt)
+- **React Production Reference (Solarium)**: See `src/components/ListeningPill.tsx` and `src/components/SettingsView.tsx` in [jcrabapple/solarium](https://github.com/jcrabapple/solarium).

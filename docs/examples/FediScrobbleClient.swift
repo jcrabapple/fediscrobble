@@ -1,0 +1,348 @@
+// FediScrobbleClient.swift
+// Zero-dependency Swift Concurrency reference client for FediScrobble post-time & live listening pills.
+// MIT License — copy directly into iOS / macOS Fediverse clients (Ice Cubes, Ivory, Mona, etc.).
+
+import Foundation
+
+public struct FediScrobbleField: Sendable {
+    public let name: String
+    public let value: String
+    public let verifiedAt: String?
+
+    public init(name: String, value: String, verifiedAt: String? = nil) {
+        self.name = name
+        self.value = value
+        self.verifiedAt = verifiedAt
+    }
+}
+
+public struct FediScrobbleProfile: Sendable, Hashable {
+    public let origin: URL
+    public let handle: String
+    public let profileURL: URL
+    public let verified: Bool
+    public let source: String // "field" or "bio"
+}
+
+public struct FediScrobblePreferences: Sendable {
+    public var enabled: Bool = true
+    public var showOnPosts: Bool = true
+    public var originalPostsOnly: Bool = false
+    public var showOnProfiles: Bool = true
+    public var showArtwork: Bool = true
+    public var requireVerified: Bool = false
+    public var followingOnly: Bool = false
+
+    public init() {}
+}
+
+public struct ListeningTrack: Codable, Sendable {
+    public let matched: Bool
+    public let live: Bool
+    public let track: String?
+    public let artist: String?
+    public let album: String?
+    public let coverURL: String?
+    public let listenedAt: String?
+    public let deltaSeconds: Int?
+    public let url: String?
+
+    enum CodingKeys: String, CodingKey {
+        case matched, live, track, artist, album, url
+        case coverURL = "cover_url"
+        case listenedAt = "listened_at"
+        case deltaSeconds = "delta_seconds"
+    }
+}
+
+private struct NowPlayingResponse: Codable {
+    let playing: Bool?
+    let track: String?
+    let artist: String?
+    let album: String?
+    let coverURL: String?
+    let url: String?
+
+    enum CodingKeys: String, CodingKey {
+        case playing, track, artist, album, url
+        case coverURL = "cover_url"
+    }
+}
+
+private struct BatchRequest: Encodable {
+    let timestamps: [String]
+    let window: Int
+}
+
+private struct BatchResponse: Decodable {
+    struct ActorInfo: Decodable { let url: String? }
+    let actor: ActorInfo?
+    let results: [String: ListeningTrack?]
+}
+
+public enum FediScrobbleDiscovery {
+    private static let fieldHintRegex = try! NSRegularExpression(
+        pattern: #"\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let bioHintRegex = try! NSRegularExpression(
+        pattern: #"\b(fediscrobble|scrobbl\w*)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let hostHintRegex = try! NSRegularExpression(
+        pattern: #"(?:^|\.)fediscrobble\."#,
+        options: [.caseInsensitive]
+    )
+    private static let hrefRegex = try! NSRegularExpression(
+        pattern: #"href=["'](https?://[^"']+)["']"#,
+        options: [.caseInsensitive]
+    )
+    private static let userPathRegex = try! NSRegularExpression(
+        pattern: #"^/(?:users/|@)([^/?#]+)/?$"#
+    )
+
+    public static func shouldShowPostPill(
+        visibility: String,
+        inReplyToID: String?,
+        hasQuote: Bool,
+        prefs: FediScrobblePreferences
+    ) -> Bool {
+        guard prefs.enabled && prefs.showOnPosts else { return false }
+        if visibility == "direct" { return false }
+        if prefs.originalPostsOnly && (inReplyToID != nil || hasQuote) { return false }
+        return true
+    }
+
+    public static func discover(
+        fields: [FediScrobbleField],
+        bioHTML: String? = nil,
+        requireVerified: Bool = false,
+        knownHosts: Set<String> = []
+    ) -> FediScrobbleProfile? {
+        let normalizedKnown = Set(knownHosts.map { $0.lowercased() })
+
+        for field in fields {
+            let verified = (field.verifiedAt?.isEmpty == false)
+            if requireVerified && !verified { continue }
+            guard let rawURL = firstURL(in: field.value),
+                  let comps = parseProfileURL(rawURL) else { continue }
+
+            let matches = matches(fieldHintRegex, in: field.name)
+                || matches(hostHintRegex, in: comps.host)
+                || normalizedKnown.contains(comps.host)
+            guard matches else { continue }
+
+            return FediScrobbleProfile(
+                origin: comps.origin,
+                handle: comps.handle,
+                profileURL: comps.profileURL,
+                verified: verified,
+                source: "field"
+            )
+        }
+
+        if !requireVerified, let bio = bioHTML, !bio.isEmpty {
+            let nsBio = bio as NSString
+            let allMatches = hrefRegex.matches(in: bio, range: NSRange(location: 0, length: nsBio.length))
+            for match in allMatches {
+                guard match.numberOfRanges > 1 else { continue }
+                let rawURL = nsBio.substring(with: match.range(at: 1))
+                guard let comps = parseProfileURL(rawURL) else { continue }
+
+                let prefixStart = max(0, match.range.location - 120)
+                let prefixRaw = nsBio.substring(with: NSRange(location: prefixStart, length: match.range.location - prefixStart))
+                let prefixPlain = prefixRaw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+
+                let matchesHost = matches(hostHintRegex, in: comps.host) || normalizedKnown.contains(comps.host)
+                let matchesBioLabel = matches(bioHintRegex, in: prefixPlain)
+                guard matchesHost || matchesBioLabel else { continue }
+
+                return FediScrobbleProfile(
+                    origin: comps.origin,
+                    handle: comps.handle,
+                    profileURL: comps.profileURL,
+                    verified: false,
+                    source: "bio"
+                )
+            }
+        }
+
+        return nil
+    }
+
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func firstURL(in html: String) -> String? {
+        let ns = html as NSString
+        if let m = hrefRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+           m.numberOfRanges > 1 {
+            return ns.substring(with: m.range(at: 1))
+        }
+        return html.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("http")
+            ? html.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+    }
+
+    private static func parseProfileURL(_ raw: String) -> (origin: URL, host: String, handle: String, profileURL: URL)? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+              let host = url.host?.lowercased() else { return nil }
+
+        let path = url.path
+        let nsPath = path as NSString
+        guard let m = userPathRegex.firstMatch(in: path, range: NSRange(location: 0, length: nsPath.length)),
+              m.numberOfRanges > 1 else { return nil }
+
+        let handle = nsPath.substring(with: m.range(at: 1)).removingPercentEncoding ?? nsPath.substring(with: m.range(at: 1))
+        var originComps = URLComponents()
+        originComps.scheme = scheme
+        originComps.host = url.host
+        originComps.port = url.port
+        guard let origin = originComps.url else { return nil }
+        let profileURL = origin.appendingPathComponent("users").appendingPathComponent(handle)
+        return (origin, host, handle, profileURL)
+    }
+}
+
+public actor FediScrobbleClient {
+    private struct CacheEntry {
+        let track: ListeningTrack?
+        let expiresAt: Date
+    }
+
+    private let session: URLSession
+    private let windowSeconds: Int
+    private let originBackoffSeconds: TimeInterval
+    private var atCache: [String: CacheEntry] = [:]
+    private var nowPlayingCache: [String: CacheEntry] = [:]
+    private var originBackoffUntil: [String: Date] = [:]
+
+    public init(timeoutSeconds: TimeInterval = 2.5, windowSeconds: Int = 300, originBackoffSeconds: TimeInterval = 60) {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeoutSeconds
+        config.timeoutIntervalForResource = timeoutSeconds + 1
+        self.session = URLSession(configuration: config)
+        self.windowSeconds = windowSeconds
+        self.originBackoffSeconds = originBackoffSeconds
+    }
+
+    public func clearCache() {
+        atCache.removeAll()
+        nowPlayingCache.removeAll()
+        originBackoffUntil.removeAll()
+    }
+
+    public func nowPlaying(for profile: FediScrobbleProfile) async -> ListeningTrack? {
+        let originKey = profile.origin.absoluteString
+        let cacheKey = "\(originKey)::\(profile.handle)"
+        if let hit = nowPlayingCache[cacheKey], hit.expiresAt > Date() {
+            return hit.track
+        }
+        if isBackedOff(originKey) { return nil }
+
+        let url = profile.origin
+            .appendingPathComponent("api/v1/actors")
+            .appendingPathComponent(profile.handle)
+            .appendingPathComponent("now-playing")
+
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            if http.statusCode >= 500 { recordFailure(originKey); return nil }
+            guard http.statusCode == 200 else { return nil }
+
+            let decoded = try JSONDecoder().decode(NowPlayingResponse.self, from: data)
+            let result: ListeningTrack? =
+                (decoded.playing == true && decoded.track != nil && decoded.artist != nil)
+                ? ListeningTrack(
+                    matched: true,
+                    live: true,
+                    track: decoded.track,
+                    artist: decoded.artist,
+                    album: decoded.album,
+                    coverURL: decoded.coverURL,
+                    listenedAt: nil,
+                    deltaSeconds: 0,
+                    url: decoded.url ?? profile.profileURL.absoluteString
+                )
+                : nil
+            nowPlayingCache[cacheKey] = CacheEntry(track: result, expiresAt: Date().addingTimeInterval(30))
+            return result
+        } catch {
+            recordFailure(originKey)
+            return nil
+        }
+    }
+
+    /// Batch-fetch up to 50 post timestamps for a single author in 1 POST request.
+    public func listeningBatch(
+        for profile: FediScrobbleProfile,
+        timestamps: [String]
+    ) async -> [String: ListeningTrack?] {
+        let originKey = profile.origin.absoluteString
+        var output: [String: ListeningTrack?] = [:]
+        var missing: [String] = []
+        let now = Date()
+
+        for ts in timestamps {
+            let key = "\(originKey)::\(profile.handle)::\(ts)"
+            if let hit = atCache[key], hit.expiresAt > now {
+                output[ts] = hit.track
+            } else if !missing.contains(ts) {
+                missing.append(ts)
+            }
+        }
+        guard !missing.isEmpty, !isBackedOff(originKey) else { return output }
+
+        let endpoint = profile.origin
+            .appendingPathComponent("api/v1/actors")
+            .appendingPathComponent(profile.handle)
+            .appendingPathComponent("at")
+
+        for chunkStart in stride(from: 0, to: missing.count, by: 50) {
+            let chunk = Array(missing[chunkStart..<min(chunkStart + 50, missing.count)])
+            var req = URLRequest(url: endpoint)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONEncoder().encode(BatchRequest(timestamps: chunk, window: windowSeconds))
+
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode >= 500 { recordFailure(originKey); break }
+                guard http.statusCode == 200 else { continue }
+
+                let decoded = try JSONDecoder().decode(BatchResponse.self, from: data)
+                for ts in chunk {
+                    let item = decoded.results[ts] ?? nil
+                    let valid = (item?.matched == true && item?.track != nil && item?.artist != nil) ? item : nil
+                    atCache["\(originKey)::\(profile.handle)::\(ts)"] = CacheEntry(
+                        track: valid,
+                        expiresAt: Date().addingTimeInterval(3600)
+                    )
+                    output[ts] = valid
+                }
+            } catch {
+                recordFailure(originKey)
+                break
+            }
+        }
+        return output
+    }
+
+    private func isBackedOff(_ origin: String) -> Bool {
+        guard let until = originBackoffUntil[origin] else { return false }
+        if until <= Date() {
+            originBackoffUntil.removeValue(forKey: origin)
+            return false
+        }
+        return true
+    }
+
+    private func recordFailure(_ origin: String) {
+        originBackoffUntil[origin] = Date().addingTimeInterval(originBackoffSeconds)
+    }
+}

@@ -65,6 +65,12 @@
 		</div>
 		<div class="flex items-center gap-3">
 			<a
+				href={resolve('/developers')}
+				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+			>
+				Developers
+			</a>
+			<a
 				href={resolve('/compare')}
 				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
 			>

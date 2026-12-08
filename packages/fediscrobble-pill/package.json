@@ -1,6 +1,6 @@
 {
 	"name": "fediscrobble-pill",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Zero-dependency client SDK & <fediscrobble-pill> Web Component for displaying post-time and live listening pills in Fediverse clients (Solarium, Elk, Phanpy, Mammut, etc.)",
 	"license": "MIT",
 	"type": "module",

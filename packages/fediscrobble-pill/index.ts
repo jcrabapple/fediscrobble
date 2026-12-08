@@ -17,6 +17,7 @@ export interface DiscoveredFediScrobbleProfile {
 	handle: string;
 	profileUrl: string;
 	verified: boolean;
+	source: 'field' | 'bio';
 }
 
 export interface ListeningTrack {
@@ -34,10 +35,45 @@ export interface ListeningTrack {
 export interface DiscoverOptions {
 	/** Require Mastodon rel="me" verification (`verified_at` present). Default: false */
 	requireVerified?: boolean;
-	/** Additional hostnames known to run FediScrobble (matched even if field label is generic). */
+	/** Additional hostnames or origins known to run FediScrobble (matched even without a label hint). */
 	knownHosts?: string[];
 	/** Optional Mastodon/GoToSocial `account.note` (bio HTML) fallback when no metadata field matches. */
 	note?: string | null;
+}
+
+export interface FediScrobbleUserPreferences {
+	/** Master toggle. When false, zero FediScrobble requests are made. Default: true */
+	enabled: boolean;
+	/** Show post-time listening pills on timeline/thread statuses. Default: true */
+	showOnPosts: boolean;
+	/** When true, only show post pills on original top-level posts (hide on replies and quote posts). Default: false */
+	originalPostsOnly: boolean;
+	/** Show live "Listening now" pill on user profiles. Default: true */
+	showOnProfiles: boolean;
+	/** Render remote album cover artwork (when false, falls back to a local icon). Default: true */
+	showArtwork: boolean;
+	/** Only trust Mastodon rel="me" verified metadata fields (ignores bios & unverified fields). Default: false */
+	requireVerified: boolean;
+	/** Only query FediScrobble servers for the current user and accounts they follow. Default: false */
+	followingOnly: boolean;
+}
+
+export const DEFAULT_FEDISCROBBLE_PREFERENCES: FediScrobbleUserPreferences = {
+	enabled: true,
+	showOnPosts: true,
+	originalPostsOnly: false,
+	showOnProfiles: true,
+	showArtwork: true,
+	requireVerified: false,
+	followingOnly: false
+};
+
+export interface StatusEligibilityInput {
+	visibility?: string | null;
+	in_reply_to_id?: string | null;
+	in_reply_to_account_id?: string | null;
+	quote?: unknown;
+	quote_id?: string | null;
 }
 
 export interface ClientOptions {
@@ -50,44 +86,115 @@ export interface ClientOptions {
 	historicalCacheTtlMs?: number;
 	/** TTL for recent/live lookups in ms. Default: 30s */
 	liveCacheTtlMs?: number;
+	/** Per-request network timeout in ms so offline servers never stall timelines. Default: 2500 */
+	timeoutMs?: number;
+	/** Backoff window in ms after a network/timeout/5xx failure for an origin. Default: 60s */
+	originBackoffMs?: number;
 }
 
-const LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
+const FIELD_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
+/** Tighter hint used for bio text right before a link so generic "I love music" bios never false-positive. */
+const BIO_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*)\b/i;
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
-const HREF_ALL_RE = /href=["'](https?:\/\/[^"']+)["']/gi;
-const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/i;
+const ANCHOR_TAG_RE = /<a\b[^>]*\bhref=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/gi;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
+
+function normalizeHostEntry(entry: string): string {
+	const trimmed = entry.trim().toLowerCase();
+	if (!trimmed) return '';
+	try {
+		if (trimmed.includes('://')) {
+			return new URL(trimmed).host.toLowerCase();
+		}
+		return new URL(`https://${trimmed}`).host.toLowerCase();
+	} catch {
+		return trimmed.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+	}
+}
 
 function extractUrlFromFieldValue(rawValue: string): string | null {
 	const hrefMatch = rawValue.match(HREF_RE);
 	if (hrefMatch?.[1]) return hrefMatch[1];
-	const plainMatch = rawValue.match(PLAIN_URL_RE);
+	const plainMatch = rawValue.match(/(https?:\/\/[^\s<"']+)/i);
 	return plainMatch?.[1] ?? null;
 }
 
-function extractAllUrls(html: string): string[] {
-	const urls: string[] = [];
-	for (const match of html.matchAll(HREF_ALL_RE)) {
-		if (match[1]) urls.push(match[1]);
+function stripTags(html: string): string {
+	return html
+		.replace(/<[^>]+>/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+interface BioLinkCandidate {
+	url: string;
+	precedingText: string;
+}
+
+function extractBioLinkCandidates(html: string): BioLinkCandidate[] {
+	const candidates: BioLinkCandidate[] = [];
+	for (const match of html.matchAll(ANCHOR_TAG_RE)) {
+		const url = match[1];
+		if (!url) continue;
+		const idx = match.index ?? 0;
+		const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
+		candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
 	}
-	if (urls.length === 0) {
-		const plain = html.match(PLAIN_URL_RE);
-		if (plain?.[1]) urls.push(plain[1]);
+	if (candidates.length === 0) {
+		for (const match of html.matchAll(PLAIN_URL_RE)) {
+			const url = match[1];
+			if (!url) continue;
+			const idx = match.index ?? 0;
+			const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
+			candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
+		}
 	}
-	return urls;
+	return candidates;
+}
+
+/**
+ * Determine whether a Fediverse status is eligible for a post-time listening pill
+ * given the viewer's preferences.
+ *
+ * Always returns `false` for direct messages (`visibility === 'direct'`) so private
+ * conversations never trigger external network requests.
+ */
+export function shouldShowPostListeningPill(
+	status: StatusEligibilityInput,
+	prefs: Pick<
+		FediScrobbleUserPreferences,
+		'enabled' | 'showOnPosts' | 'originalPostsOnly'
+	> = DEFAULT_FEDISCROBBLE_PREFERENCES
+): boolean {
+	if (!prefs.enabled || !prefs.showOnPosts) return false;
+	if (status.visibility === 'direct') return false;
+	if (prefs.originalPostsOnly) {
+		const isReply = Boolean(status.in_reply_to_id || status.in_reply_to_account_id);
+		const isQuote = Boolean(status.quote || status.quote_id);
+		if (isReply || isQuote) return false;
+	}
+	return true;
 }
 
 /**
  * Inspect Mastodon / GoToSocial `account.fields` (and optional `options.note` bio HTML)
  * to discover a linked FediScrobble profile.
+ *
  * Works purely from data clients already fetch — zero extra server endpoints required.
+ * Recognizes:
+ * - Profile metadata fields labeled with FediScrobble / Scrobble / Listening / Music (any custom domain)
+ * - Profile metadata fields or bio links pointing to a `fediscrobble.*` host or `knownHosts`
+ * - Bio links on arbitrary custom domains when immediately preceded by a `FediScrobble:` / `Scrobbling:` label
  */
 export function discoverFediScrobbleProfile(
 	fields: readonly MastodonAccountField[] | null | undefined,
 	options: DiscoverOptions = {}
 ): DiscoveredFediScrobbleProfile | null {
-	const knownHostSet = new Set((options.knownHosts ?? []).map((h) => h.toLowerCase()));
+	const knownHostSet = new Set(
+		(options.knownHosts ?? []).map(normalizeHostEntry).filter((h) => h.length > 0)
+	);
 
 	if (fields && fields.length > 0) {
 		for (const field of fields) {
@@ -110,7 +217,7 @@ export function discoverFediScrobbleProfile(
 
 			const hostLower = parsed.host.toLowerCase();
 			const matchesHint =
-				LABEL_HINT_RE.test(field.name || '') ||
+				FIELD_LABEL_HINT_RE.test(field.name || '') ||
 				HOST_HINT_RE.test(hostLower) ||
 				knownHostSet.has(hostLower);
 
@@ -121,17 +228,18 @@ export function discoverFediScrobbleProfile(
 				origin: parsed.origin,
 				handle,
 				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-				verified
+				verified,
+				source: 'field'
 			};
 		}
 	}
 
-	// Fallback: check account.note (bio HTML) for a FediScrobble profile link or @user@fediscrobble.* mention
+	// Fallback: check account.note (bio HTML) when rel="me" verification isn't required
 	if (!options.requireVerified && options.note) {
-		for (const rawUrl of extractAllUrls(options.note)) {
+		for (const candidate of extractBioLinkCandidates(options.note)) {
 			let parsed: URL;
 			try {
-				parsed = new URL(rawUrl);
+				parsed = new URL(candidate.url);
 			} catch {
 				continue;
 			}
@@ -141,14 +249,17 @@ export function discoverFediScrobbleProfile(
 			if (!pathMatch?.[1]) continue;
 
 			const hostLower = parsed.host.toLowerCase();
-			if (!HOST_HINT_RE.test(hostLower) && !knownHostSet.has(hostLower)) continue;
+			const matchesHost = HOST_HINT_RE.test(hostLower) || knownHostSet.has(hostLower);
+			const matchesPrecedingLabel = BIO_LABEL_HINT_RE.test(candidate.precedingText);
+			if (!matchesHost && !matchesPrecedingLabel) continue;
 
 			const handle = decodeURIComponent(pathMatch[1]);
 			return {
 				origin: parsed.origin,
 				handle,
 				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-				verified: false
+				verified: false,
+				source: 'bio'
 			};
 		}
 	}
@@ -167,7 +278,7 @@ interface PendingBatchItem {
 }
 
 /**
- * Caching, auto-batching client for FediScrobble's CORS read API.
+ * Caching, auto-batching, resilient client for FediScrobble's CORS read API.
  * Instantiate once per app (e.g., a singleton in Solarium/Elk/Phanpy) so timeline cards
  * automatically coalesce into 1 HTTP request per author.
  */
@@ -177,10 +288,13 @@ export class FediScrobbleClient {
 	private readonly batchDelayMs: number;
 	private readonly historicalCacheTtlMs: number;
 	private readonly liveCacheTtlMs: number;
+	private readonly timeoutMs: number;
+	private readonly originBackoffMs: number;
 
 	private readonly atCache = new Map<string, CacheEntry<ListeningTrack | null>>();
 	private readonly nowPlayingCache = new Map<string, CacheEntry<ListeningTrack | null>>();
 	private readonly wellKnownCache = new Map<string, CacheEntry<boolean>>();
+	private readonly originBackoffUntil = new Map<string, number>();
 	private readonly pendingBatches = new Map<
 		string,
 		{
@@ -196,6 +310,45 @@ export class FediScrobbleClient {
 		this.batchDelayMs = options.batchDelayMs ?? 25;
 		this.historicalCacheTtlMs = options.historicalCacheTtlMs ?? 60 * 60 * 1000;
 		this.liveCacheTtlMs = options.liveCacheTtlMs ?? 30 * 1000;
+		this.timeoutMs = options.timeoutMs ?? 2500;
+		this.originBackoffMs = options.originBackoffMs ?? 60 * 1000;
+	}
+
+	/** Clear all in-memory caches and origin backoffs. */
+	clearCache() {
+		this.atCache.clear();
+		this.nowPlayingCache.clear();
+		this.wellKnownCache.clear();
+		this.originBackoffUntil.clear();
+	}
+
+	private isBackedOff(origin: string): boolean {
+		const until = this.originBackoffUntil.get(origin);
+		if (!until) return false;
+		if (until <= Date.now()) {
+			this.originBackoffUntil.delete(origin);
+			return false;
+		}
+		return true;
+	}
+
+	private recordOriginFailure(origin: string) {
+		if (this.originBackoffMs > 0) {
+			this.originBackoffUntil.set(origin, Date.now() + this.originBackoffMs);
+		}
+	}
+
+	private async fetchWithTimeout(input: string, init?: RequestInit): Promise<Response> {
+		if (this.timeoutMs <= 0 || typeof AbortController === 'undefined') {
+			return this.fetchImpl(input, init);
+		}
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+		try {
+			return await this.fetchImpl(input, { ...init, signal: controller.signal });
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	/** Verify an arbitrary origin speaks FediScrobble via `/.well-known/fediscrobble`. */
@@ -205,9 +358,12 @@ export class FediScrobbleClient {
 		if (cached && cached.expiresAt > Date.now()) {
 			return cached.value;
 		}
+		if (this.isBackedOff(normalized)) return false;
+
 		try {
-			const res = await this.fetchImpl(`${normalized}/.well-known/fediscrobble`);
+			const res = await this.fetchWithTimeout(`${normalized}/.well-known/fediscrobble`);
 			if (!res.ok) {
+				if (res.status >= 500) this.recordOriginFailure(normalized);
 				this.wellKnownCache.set(normalized, { value: false, expiresAt: Date.now() + 5 * 60_000 });
 				return false;
 			}
@@ -219,6 +375,7 @@ export class FediScrobbleClient {
 			});
 			return ok;
 		} catch {
+			this.recordOriginFailure(normalized);
 			return false;
 		}
 	}
@@ -227,16 +384,21 @@ export class FediScrobbleClient {
 	async getNowPlaying(
 		profile: Pick<DiscoveredFediScrobbleProfile, 'origin' | 'handle'>
 	): Promise<ListeningTrack | null> {
-		const key = `${profile.origin}::${profile.handle}`;
+		const origin = profile.origin.replace(/\/+$/, '');
+		const key = `${origin}::${profile.handle}`;
 		const cached = this.nowPlayingCache.get(key);
 		if (cached && cached.expiresAt > Date.now()) {
 			return cached.value;
 		}
+		if (this.isBackedOff(origin)) return null;
 
 		try {
-			const url = `${profile.origin.replace(/\/+$/, '')}/api/v1/actors/${encodeURIComponent(profile.handle)}/now-playing`;
-			const res = await this.fetchImpl(url);
-			if (!res.ok) return null;
+			const url = `${origin}/api/v1/actors/${encodeURIComponent(profile.handle)}/now-playing`;
+			const res = await this.fetchWithTimeout(url);
+			if (!res.ok) {
+				if (res.status >= 500) this.recordOriginFailure(origin);
+				return null;
+			}
 			const data = (await res.json()) as {
 				playing?: boolean;
 				track?: string | null;
@@ -256,15 +418,14 @@ export class FediScrobbleClient {
 							cover_url: data.cover_url ?? null,
 							listened_at: null,
 							delta_seconds: 0,
-							url:
-								data.url ||
-								`${profile.origin.replace(/\/+$/, '')}/users/${encodeURIComponent(profile.handle)}`
+							url: data.url || `${origin}/users/${encodeURIComponent(profile.handle)}`
 						}
 					: null;
 
 			this.nowPlayingCache.set(key, { value, expiresAt: Date.now() + this.liveCacheTtlMs });
 			return value;
 		} catch {
+			this.recordOriginFailure(origin);
 			return null;
 		}
 	}
@@ -277,21 +438,25 @@ export class FediScrobbleClient {
 		profile: Pick<DiscoveredFediScrobbleProfile, 'origin' | 'handle'>,
 		timestamp: string | Date
 	): Promise<ListeningTrack | null> {
+		const origin = profile.origin.replace(/\/+$/, '');
 		const ts = timestamp instanceof Date ? timestamp.toISOString() : timestamp.trim();
-		const cacheKey = `${profile.origin}::${profile.handle}::${ts}`;
+		const cacheKey = `${origin}::${profile.handle}::${ts}`;
 		const cached = this.atCache.get(cacheKey);
 		if (cached && cached.expiresAt > Date.now()) {
 			return Promise.resolve(cached.value);
 		}
+		if (this.isBackedOff(origin)) {
+			return Promise.resolve(null);
+		}
 
 		return new Promise((resolve) => {
-			const batchKey = `${profile.origin}::${profile.handle}`;
+			const batchKey = `${origin}::${profile.handle}`;
 			let batch = this.pendingBatches.get(batchKey);
 			if (!batch) {
 				const timer = setTimeout(() => {
 					void this.flushBatch(batchKey);
 				}, this.batchDelayMs);
-				batch = { profile, items: [], timer };
+				batch = { profile: { origin, handle: profile.handle }, items: [], timer };
 				this.pendingBatches.set(batchKey, batch);
 			}
 			batch.items.push({ ts, resolve });
@@ -304,11 +469,12 @@ export class FediScrobbleClient {
 		timestamps: readonly (string | Date)[]
 	): Promise<Map<string, ListeningTrack | null>> {
 		const out = new Map<string, ListeningTrack | null>();
+		const origin = profile.origin.replace(/\/+$/, '');
 		const normalized = timestamps.map((t) => (t instanceof Date ? t.toISOString() : t.trim()));
 		const missing: string[] = [];
 
 		for (const ts of normalized) {
-			const cacheKey = `${profile.origin}::${profile.handle}::${ts}`;
+			const cacheKey = `${origin}::${profile.handle}::${ts}`;
 			const cached = this.atCache.get(cacheKey);
 			if (cached && cached.expiresAt > Date.now()) {
 				out.set(ts, cached.value);
@@ -318,8 +484,11 @@ export class FediScrobbleClient {
 		}
 
 		if (missing.length === 0) return out;
+		if (this.isBackedOff(origin)) {
+			for (const ts of missing) out.set(ts, null);
+			return out;
+		}
 
-		const origin = profile.origin.replace(/\/+$/, '');
 		const profileUrl = `${origin}/users/${encodeURIComponent(profile.handle)}`;
 
 		for (let i = 0; i < missing.length; i += 50) {
@@ -332,9 +501,9 @@ export class FediScrobbleClient {
 						ts: chunk[0],
 						window: String(this.windowSeconds)
 					});
-					res = await this.fetchImpl(`${endpoint}?${qs.toString()}`);
+					res = await this.fetchWithTimeout(`${endpoint}?${qs.toString()}`);
 				} else {
-					res = await this.fetchImpl(endpoint, {
+					res = await this.fetchWithTimeout(endpoint, {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
 						body: JSON.stringify({ timestamps: chunk, window: this.windowSeconds })
@@ -342,6 +511,7 @@ export class FediScrobbleClient {
 				}
 
 				if (!res.ok) {
+					if (res.status >= 500) this.recordOriginFailure(origin);
 					for (const ts of chunk) out.set(ts, null);
 					continue;
 				}
@@ -352,7 +522,7 @@ export class FediScrobbleClient {
 						single.matched && single.track && single.artist
 							? { ...single, url: single.url || profileUrl }
 							: null;
-					this.cacheAt(profile, chunk[0], val);
+					this.cacheAt(origin, profile.handle, chunk[0], val);
 					out.set(chunk[0], val);
 				} else {
 					const batchBody = (await res.json()) as {
@@ -366,11 +536,12 @@ export class FediScrobbleClient {
 							item && item.matched && item.track && item.artist
 								? { ...item, url: item.url || baseUrl }
 								: null;
-						this.cacheAt(profile, ts, val);
+						this.cacheAt(origin, profile.handle, ts, val);
 						out.set(ts, val);
 					}
 				}
 			} catch {
+				this.recordOriginFailure(origin);
 				for (const ts of chunk) out.set(ts, null);
 			}
 		}
@@ -378,15 +549,11 @@ export class FediScrobbleClient {
 		return out;
 	}
 
-	private cacheAt(
-		profile: Pick<DiscoveredFediScrobbleProfile, 'origin' | 'handle'>,
-		ts: string,
-		value: ListeningTrack | null
-	) {
+	private cacheAt(origin: string, handle: string, ts: string, value: ListeningTrack | null) {
 		const parsedMs = Date.parse(ts);
 		const isHistorical = !Number.isNaN(parsedMs) && Date.now() - parsedMs > 10 * 60 * 1000;
 		const ttl = isHistorical ? this.historicalCacheTtlMs : this.liveCacheTtlMs;
-		this.atCache.set(`${profile.origin}::${profile.handle}::${ts}`, {
+		this.atCache.set(`${origin}::${handle}::${ts}`, {
 			value,
 			expiresAt: Date.now() + ttl
 		});
@@ -444,6 +611,7 @@ function escapeHtml(str: string): string {
  * - `origin`: FediScrobble origin (e.g. `https://fediscrobble.snakepit.us`)
  * - `handle`: listener username or handle (e.g. `jason`)
  * - `ts`: optional ISO 8601 post timestamp (omit to show live Now Playing)
+ * - `hide-artwork`: optional boolean attribute to skip remote cover images
  */
 export function registerFediScrobblePillElement(
 	tagName = 'fediscrobble-pill',
@@ -458,7 +626,7 @@ export function registerFediScrobblePillElement(
 
 	class FediScrobblePillElement extends HTMLElement {
 		static get observedAttributes() {
-			return ['origin', 'handle', 'ts'];
+			return ['origin', 'handle', 'ts', 'hide-artwork'];
 		}
 
 		private readonly root: ShadowRoot;
@@ -485,6 +653,7 @@ export function registerFediScrobblePillElement(
 			const origin = this.getAttribute('origin')?.trim();
 			const handle = this.getAttribute('handle')?.trim();
 			const ts = this.getAttribute('ts')?.trim();
+			const hideArtwork = this.hasAttribute('hide-artwork');
 
 			if (!origin || !handle) {
 				this.hidden = true;
@@ -506,7 +675,7 @@ export function registerFediScrobblePillElement(
 			this.hidden = false;
 			const label = `${track.artist} — ${track.track}`;
 			const coverHtml =
-				track.cover_url && /^https?:\/\//i.test(track.cover_url)
+				!hideArtwork && track.cover_url && /^https?:\/\//i.test(track.cover_url)
 					? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
 					: `<span class="note" aria-hidden="true">&#9835;</span>`;
 
@@ -531,6 +700,9 @@ export function registerFediScrobblePillElement(
 					.pill:hover {
 						border-color: var(--fs-pill-accent, #2dd4bf);
 						background: var(--fs-pill-bg-hover, rgba(20, 184, 166, 0.14));
+					}
+					@media (prefers-reduced-motion: reduce) {
+						.pill { transition: none; }
 					}
 					.cover {
 						width: 18px;
@@ -571,7 +743,7 @@ export function registerFediScrobblePillElement(
 					href="${escapeHtml(track.url)}"
 					target="_blank"
 					rel="noopener noreferrer"
-					aria-label="Listening to ${escapeHtml(label)}"
+					aria-label="${track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"
 					title="${escapeHtml(track.album ? `${label} (${track.album})` : label)}"
 				>
 					${coverHtml}

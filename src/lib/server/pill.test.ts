@@ -8,7 +8,8 @@ import {
 } from '../../routes/api/v1/actors/[handle]/at/+server';
 import {
 	FediScrobbleClient,
-	discoverFediScrobbleProfile
+	discoverFediScrobbleProfile,
+	shouldShowPostListeningPill
 } from '../../../packages/fediscrobble-pill/index';
 
 let pillActorId: string;
@@ -162,7 +163,8 @@ describe('fediscrobble-pill open-source client SDK', () => {
 			origin: 'https://fediscrobble.snakepit.us',
 			handle: 'jason',
 			profileUrl: 'https://fediscrobble.snakepit.us/users/jason',
-			verified: true
+			verified: true,
+			source: 'field'
 		});
 
 		const shortProfile = discoverFediScrobbleProfile([
@@ -173,11 +175,39 @@ describe('fediscrobble-pill open-source client SDK', () => {
 			}
 		]);
 		expect(shortProfile?.handle).toBe('jason');
+		expect(shortProfile?.source).toBe('field');
 
 		const bioProfile = discoverFediScrobbleProfile([], {
 			note: '<p>Scrobbling at <a href="https://fediscrobble.snakepit.us/@jcrabapple">@jcrabapple</a></p>'
 		});
 		expect(bioProfile?.handle).toBe('jcrabapple');
+		expect(bioProfile?.source).toBe('bio');
+
+		// Arbitrary self-hosted custom domain in bio preceded by a FediScrobble/scrobble label
+		const customBioProfile = discoverFediScrobbleProfile([], {
+			note: '<p>FediScrobble: <a href="https://music.example.org/@alice">music.example.org/@alice</a></p>'
+		});
+		expect(customBioProfile).toEqual({
+			origin: 'https://music.example.org',
+			handle: 'alice',
+			profileUrl: 'https://music.example.org/users/alice',
+			verified: false,
+			source: 'bio'
+		});
+
+		// Generic "music" mention in bio must NOT false-positive on Mastodon links
+		const genericBio = discoverFediScrobbleProfile([], {
+			note: '<p>Huge music fan! Follow <a href="https://mastodon.social/@band">@band</a></p>'
+		});
+		expect(genericBio).toBeNull();
+
+		// knownHosts accepts full origins as well as bare hostnames
+		const knownOriginBio = discoverFediScrobbleProfile([], {
+			note: '<p><a href="https://tunes.example.net/@bob">@bob</a></p>',
+			knownHosts: ['https://tunes.example.net']
+		});
+		expect(knownOriginBio?.origin).toBe('https://tunes.example.net');
+		expect(knownOriginBio?.handle).toBe('bob');
 
 		expect(
 			discoverFediScrobbleProfile(
@@ -185,6 +215,83 @@ describe('fediscrobble-pill open-source client SDK', () => {
 				{ requireVerified: true }
 			)
 		).toBeNull();
+	});
+
+	it('gates post-time pill eligibility for DMs, replies, and quote posts', () => {
+		const original = {
+			visibility: 'public',
+			in_reply_to_id: null,
+			in_reply_to_account_id: null,
+			quote: null
+		};
+		const reply = {
+			visibility: 'public',
+			in_reply_to_id: '123',
+			in_reply_to_account_id: '456',
+			quote: null
+		};
+		const quotePost = {
+			visibility: 'public',
+			in_reply_to_id: null,
+			in_reply_to_account_id: null,
+			quote: { state: 'accepted' }
+		};
+		const dm = {
+			visibility: 'direct',
+			in_reply_to_id: null,
+			in_reply_to_account_id: null,
+			quote: null
+		};
+
+		// Default: original, reply, and quote allowed; direct messages always skipped
+		expect(shouldShowPostListeningPill(original)).toBe(true);
+		expect(shouldShowPostListeningPill(reply)).toBe(true);
+		expect(shouldShowPostListeningPill(quotePost)).toBe(true);
+		expect(shouldShowPostListeningPill(dm)).toBe(false);
+
+		// originalPostsOnly: hides replies and quote posts
+		const origOnlyPrefs = { enabled: true, showOnPosts: true, originalPostsOnly: true };
+		expect(shouldShowPostListeningPill(original, origOnlyPrefs)).toBe(true);
+		expect(shouldShowPostListeningPill(reply, origOnlyPrefs)).toBe(false);
+		expect(shouldShowPostListeningPill(quotePost, origOnlyPrefs)).toBe(false);
+
+		// Master disabled or showOnPosts disabled
+		expect(
+			shouldShowPostListeningPill(original, {
+				enabled: false,
+				showOnPosts: true,
+				originalPostsOnly: false
+			})
+		).toBe(false);
+		expect(
+			shouldShowPostListeningPill(original, {
+				enabled: true,
+				showOnPosts: false,
+				originalPostsOnly: false
+			})
+		).toBe(false);
+	});
+
+	it('backs off temporarily when a self-hosted FediScrobble origin is unreachable', async () => {
+		const failingFetch = vi.fn<typeof fetch>(() => Promise.reject(new Error('ECONNREFUSED')));
+		const client = new FediScrobbleClient({
+			fetchImpl: failingFetch,
+			batchDelayMs: 5,
+			originBackoffMs: 60_000
+		});
+		const profile = { origin: 'https://offline.example.test', handle: 'nobody' };
+
+		expect(await client.getNowPlaying(profile)).toBeNull();
+		expect(failingFetch).toHaveBeenCalledTimes(1);
+
+		// Subsequent calls short-circuit immediately during backoff
+		expect(await client.getNowPlaying(profile)).toBeNull();
+		expect(await client.getListeningAt(profile, '2026-12-08T15:00:00Z')).toBeNull();
+		expect(failingFetch).toHaveBeenCalledTimes(1);
+
+		client.clearCache();
+		expect(await client.getNowPlaying(profile)).toBeNull();
+		expect(failingFetch).toHaveBeenCalledTimes(2);
 	});
 
 	it('coalesces concurrent timeline lookups into one batched POST request and caches results', async () => {
