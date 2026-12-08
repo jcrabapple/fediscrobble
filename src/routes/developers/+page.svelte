@@ -432,7 +432,7 @@ if (allowed) {
 				>
 					<div class="text-xs font-semibold">Post Card (Listening at Post Time)</div>
 					<p class="mt-1.5 text-sm">Just shipped a new release!</p>
-					<div class="mt-2.5">
+					<div class="mt-3.5">
 						{#if atTrack?.matched && atTrack.track && atTrack.artist}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<a
@@ -458,6 +458,7 @@ if (allowed) {
 									</span>
 								{/if}
 								<span class="truncate">
+									<span class="opacity-70">Listening to: </span>
 									<strong class="font-semibold">{atTrack.artist}</strong>
 									<span class="opacity-60"> — </span>
 									<span>{atTrack.track}</span>

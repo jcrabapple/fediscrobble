@@ -765,6 +765,8 @@ export function registerFediScrobblePillElement(
 						text-overflow: ellipsis;
 						white-space: nowrap;
 					}
+					.prefix { opacity: 0.72; font-weight: 500; }
+					.live-prefix { color: var(--fs-pill-accent, #2dd4bf); font-weight: 600; }
 					.artist { font-weight: 600; }
 					.sep { opacity: 0.55; }
 					.live-dot {
@@ -784,8 +786,9 @@ export function registerFediScrobblePillElement(
 					title="${escapeHtml(track.album ? `${label} (${track.album})` : label)}"
 				>
 					${coverHtml}
-					${track.live ? '<span class="live-dot" aria-hidden="true"></span>' : ''}
+					${!ts && track.live ? '<span class="live-dot" aria-hidden="true"></span>' : ''}
 					<span class="text">
+						${ts ? '<span class="prefix">Listening to: </span>' : '<span class="live-prefix">Listening now · </span>'}
 						<span class="artist">${escapeHtml(track.artist)}</span>
 						<span class="sep"> — </span>
 						<span class="track">${escapeHtml(track.track)}</span>
