@@ -105,6 +105,21 @@ export async function getGlobalDiscovery() {
 		.orderBy(desc(sql`count(*)`))
 		.limit(10);
 
+	const topAlbums = await db
+		.select({
+			releaseId: releases.id,
+			albumName: releases.albumName,
+			artistName: releases.artistName,
+			coverUrl: releases.coverUrl,
+			playCount: sql<number>`count(*)`.as('play_count')
+		})
+		.from(scrobbles)
+		.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+		.where(and(weeklyClause, sql`trim(${releases.albumName}) != ''`))
+		.groupBy(releases.id)
+		.orderBy(desc(sql`count(*)`))
+		.limit(6);
+
 	return {
 		justPlayed,
 		weeklySummary: {
@@ -113,7 +128,8 @@ export async function getGlobalDiscovery() {
 		},
 		topListeners,
 		topArtists,
-		topTracks
+		topTracks,
+		topAlbums
 	};
 }
 

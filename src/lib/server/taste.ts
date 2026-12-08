@@ -451,14 +451,14 @@ export async function getActorMilestonesAndStreaks(
 		badges.push({
 			id: 'album-100',
 			title: 'Album Centurion',
-			detail: `${topAlbumRow.artistName} — ${topAlbumRow.albumName} (${topAlbumPlays} plays)`,
+			detail: `${topAlbumRow.artistName} · ${topAlbumRow.albumName} (${topAlbumPlays} plays)`,
 			category: 'album'
 		});
 	} else if (topAlbumRow && topAlbumPlays >= 25) {
 		badges.push({
 			id: 'album-25',
 			title: 'Heavy Rotation',
-			detail: `${topAlbumRow.artistName} — ${topAlbumRow.albumName} (${topAlbumPlays} plays)`,
+			detail: `${topAlbumRow.artistName} · ${topAlbumRow.albumName} (${topAlbumPlays} plays)`,
 			category: 'album'
 		});
 	}

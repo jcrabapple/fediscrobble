@@ -239,6 +239,7 @@ export async function recordScrobble(
 			artistName,
 			albumName,
 			normalizedTrackKey,
+			recordingMbid: input.recordingMbid ?? null,
 			durationMs: input.durationMs ?? null,
 			visibility,
 			source: input.source ?? 'listenbrainz',

@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { LB_CORS_HEADERS, lbCorsPreflight, makeSyntheticMsid } from '#lib/server/listenbrainz';
 import {
 	extractAuthToken,
 	findAccountByScrobbleToken,
@@ -8,6 +9,8 @@ import {
 } from '#lib/server/scrobble';
 
 export const trailingSlash = 'ignore';
+
+export const OPTIONS: RequestHandler = () => lbCorsPreflight();
 
 const MAX_IMPORT_BATCH = 1000;
 
@@ -62,43 +65,58 @@ function parseListenedAtEpoch(raw: unknown): Date | null {
 export const POST: RequestHandler = async ({ request, url }) => {
 	const token = extractAuthToken(request, url);
 	if (!token) {
-		return json({ code: 401, error: 'Missing authorization token.' }, { status: 401 });
+		return json(
+			{ code: 401, error: 'Missing authorization token.' },
+			{ status: 401, headers: LB_CORS_HEADERS }
+		);
 	}
 
 	const match = await findAccountByScrobbleToken(token);
 	if (!match) {
-		return json({ code: 401, error: 'Invalid authorization token.' }, { status: 401 });
+		return json(
+			{ code: 401, error: 'Invalid authorization token.' },
+			{ status: 401, headers: LB_CORS_HEADERS }
+		);
 	}
 
 	let body: SubmitListensBody;
 	try {
 		body = (await request.json()) as SubmitListensBody;
 	} catch {
-		return json({ code: 400, error: 'Invalid JSON body.' }, { status: 400 });
+		return json(
+			{ code: 400, error: 'Invalid JSON body.' },
+			{ status: 400, headers: LB_CORS_HEADERS }
+		);
 	}
 
 	const listenType = body.listen_type;
 	const payload = body.payload;
 
 	if (!listenType || !['single', 'playing_now', 'import'].includes(listenType)) {
-		return json({ code: 400, error: 'Invalid listen_type.' }, { status: 400 });
+		return json(
+			{ code: 400, error: 'Invalid listen_type.' },
+			{ status: 400, headers: LB_CORS_HEADERS }
+		);
 	}
 
 	if (!Array.isArray(payload) || payload.length === 0) {
-		return json({ code: 400, error: 'Payload must be a non-empty array.' }, { status: 400 });
+		return json(
+			{ code: 400, error: 'Payload must be a non-empty array.' },
+			{ status: 400, headers: LB_CORS_HEADERS }
+		);
 	}
 
 	if ((listenType === 'single' || listenType === 'playing_now') && payload.length !== 1) {
 		return json(
 			{ code: 400, error: `${listenType} requires exactly 1 item in payload.` },
-			{ status: 400 }
+			{ status: 400, headers: LB_CORS_HEADERS }
 		);
 	}
 
 	if (payload.length > MAX_IMPORT_BATCH) {
 		return json(
 			{ code: 400, error: `Payload exceeds maximum batch size (${MAX_IMPORT_BATCH}).` },
-			{ status: 400 }
+			{ status: 400, headers: LB_CORS_HEADERS }
 		);
 	}
 
@@ -115,7 +133,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		) {
 			return json(
 				{ code: 400, error: 'track_metadata.artist_name and track_name are required.' },
-				{ status: 400 }
+				{ status: 400, headers: LB_CORS_HEADERS }
 			);
 		}
 		await updateNowPlaying(match.actor.id, {
@@ -129,7 +147,13 @@ export const POST: RequestHandler = async ({ request, url }) => {
 					: null,
 			visibility: defaultVisibility
 		});
-		return json({ status: 'ok' });
+		return json(
+			{
+				status: 'ok',
+				recording_msid: makeSyntheticMsid(meta.artist_name, meta.track_name)
+			},
+			{ headers: LB_CORS_HEADERS }
+		);
 	}
 
 	// Pre-validate entire batch before mutating DB
@@ -157,12 +181,15 @@ export const POST: RequestHandler = async ({ request, url }) => {
 					code: 400,
 					error: 'Each payload item requires track_metadata.artist_name and track_name.'
 				},
-				{ status: 400 }
+				{ status: 400, headers: LB_CORS_HEADERS }
 			);
 		}
 		const listenedAt = parseListenedAtEpoch(item.listened_at);
 		if (!listenedAt) {
-			return json({ code: 400, error: 'Invalid listened_at timestamp.' }, { status: 400 });
+			return json(
+				{ code: 400, error: 'Invalid listened_at timestamp.' },
+				{ status: 400, headers: LB_CORS_HEADERS }
+			);
 		}
 		validatedItems.push({
 			artistName: meta.artist_name,
@@ -188,6 +215,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 
 	let accepted = 0;
 	let skipped = 0;
+	let lastScrobbleId: string | null = null;
 	const isImport = listenType === 'import';
 
 	for (const item of validatedItems) {
@@ -198,6 +226,9 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			skipStream: isImport
 		});
 
+		if (result.scrobbleId) {
+			lastScrobbleId = result.scrobbleId;
+		}
 		if (result.status === 'recorded') {
 			accepted += 1;
 		} else {
@@ -205,5 +236,13 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		}
 	}
 
-	return json({ status: 'ok', accepted, skipped });
+	return json(
+		{
+			status: 'ok',
+			accepted,
+			skipped,
+			recording_msid: lastScrobbleId
+		},
+		{ headers: LB_CORS_HEADERS }
+	);
 };

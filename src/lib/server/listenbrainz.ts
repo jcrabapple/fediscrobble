@@ -1,0 +1,1003 @@
+import { createHash } from 'node:crypto';
+import { and, asc, desc, eq, gte, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import { db } from './db';
+import {
+	actors,
+	apFollows,
+	localAccounts,
+	nowPlaying,
+	releases,
+	scrobbles,
+	trackFeedback
+} from './db/schema';
+import { normalizeTrackKey } from './metadata';
+import { resolvePublicActor } from './public-api';
+import { extractAuthToken, findAccountByScrobbleToken } from './scrobble';
+import { isAcceptedFollower } from './social';
+
+export const LB_CORS_HEADERS: Record<string, string> = {
+	'Access-Control-Allow-Origin': '*',
+	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+	'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+};
+
+export function lbCorsPreflight(): Response {
+	return new Response(null, { status: 204, headers: LB_CORS_HEADERS });
+}
+
+export function makeSyntheticMsid(artistName: string, trackName: string): string {
+	const hex = createHash('sha256')
+		.update(`fediscrobble:msid:${normalizeTrackKey(artistName, trackName)}`)
+		.digest('hex');
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export type ListenBrainzRange =
+	| 'this_week'
+	| 'week'
+	| 'this_month'
+	| 'month'
+	| 'quarter'
+	| 'half_yearly'
+	| 'this_year'
+	| 'year'
+	| 'all_time';
+
+const VALID_RANGES = new Set<ListenBrainzRange>([
+	'this_week',
+	'week',
+	'this_month',
+	'month',
+	'quarter',
+	'half_yearly',
+	'this_year',
+	'year',
+	'all_time'
+]);
+
+export function normalizeLbRange(raw: string | null | undefined): ListenBrainzRange {
+	const cleaned = (raw || '').trim().toLowerCase() as ListenBrainzRange;
+	return VALID_RANGES.has(cleaned) ? cleaned : 'all_time';
+}
+
+export function computeLbRangeBounds(
+	range: ListenBrainzRange,
+	now = new Date()
+): { fromDate: Date; toDate: Date; fromSec: number; toSec: number } {
+	const toMs = now.getTime();
+	const y = now.getUTCFullYear();
+	const m = now.getUTCMonth();
+	let fromMs: number;
+
+	switch (range) {
+		case 'this_week': {
+			// Monday 00:00 UTC of current week
+			const day = now.getUTCDay();
+			const diffToMon = (day + 6) % 7;
+			fromMs = Date.UTC(y, m, now.getUTCDate() - diffToMon, 0, 0, 0);
+			break;
+		}
+		case 'week':
+			fromMs = toMs - 7 * 86_400_000;
+			break;
+		case 'this_month':
+			fromMs = Date.UTC(y, m, 1, 0, 0, 0);
+			break;
+		case 'month':
+			fromMs = toMs - 30 * 86_400_000;
+			break;
+		case 'quarter':
+			fromMs = toMs - 90 * 86_400_000;
+			break;
+		case 'half_yearly':
+			fromMs = toMs - 180 * 86_400_000;
+			break;
+		case 'this_year':
+			fromMs = Date.UTC(y, 0, 1, 0, 0, 0);
+			break;
+		case 'year':
+			fromMs = toMs - 365 * 86_400_000;
+			break;
+		case 'all_time':
+		default:
+			// ListenBrainz minimum valid listen epoch (2002-10-01 UTC)
+			fromMs = 1_033_430_400_000;
+			break;
+	}
+
+	return {
+		fromDate: new Date(fromMs),
+		toDate: now,
+		fromSec: Math.floor(fromMs / 1000),
+		toSec: Math.floor(toMs / 1000)
+	};
+}
+
+export async function resolveLbTargetAndVisibilities(
+	rawUsername: string,
+	request: Request,
+	url: URL
+): Promise<{
+	actor: typeof actors.$inferSelect;
+	username: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+} | null> {
+	const target = await resolvePublicActor(rawUsername);
+	if (!target) return null;
+
+	const token = extractAuthToken(request, url);
+	let includeFollowers = false;
+	if (token) {
+		const caller = await findAccountByScrobbleToken(token);
+		if (caller) {
+			includeFollowers =
+				caller.actor.id === target.actor.id ||
+				(await isAcceptedFollower(caller.actor.id, target.actor.id));
+		}
+	}
+
+	return {
+		actor: target.actor,
+		username: target.username || target.actor.handle.replace(/^@/, ''),
+		visibilities: includeFollowers ? ['public', 'unlisted', 'followers'] : ['public', 'unlisted']
+	};
+}
+
+export async function getLbUserListens(params: {
+	actorId: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+	count: number;
+	maxTs?: number | null;
+	minTs?: number | null;
+}) {
+	const limit = Math.min(100, Math.max(1, params.count || 25));
+	const baseVis = and(
+		eq(scrobbles.actorId, params.actorId),
+		inArray(scrobbles.visibility, params.visibilities)
+	);
+
+	const conditions = [baseVis];
+	if (typeof params.maxTs === 'number' && Number.isFinite(params.maxTs) && params.maxTs > 0) {
+		// ListenBrainz max_ts is exclusive (< max_ts seconds)
+		conditions.push(lte(scrobbles.listenedAt, new Date(params.maxTs * 1000 - 1)));
+	}
+	if (typeof params.minTs === 'number' && Number.isFinite(params.minTs) && params.minTs > 0) {
+		// ListenBrainz min_ts is exclusive (> min_ts seconds)
+		conditions.push(gte(scrobbles.listenedAt, new Date((params.minTs + 1) * 1000)));
+	}
+
+	const [rows, bounds] = await Promise.all([
+		db
+			.select({
+				id: scrobbles.id,
+				trackName: scrobbles.trackName,
+				artistName: scrobbles.artistName,
+				albumName: scrobbles.albumName,
+				durationMs: scrobbles.durationMs,
+				source: scrobbles.source,
+				listenedAt: scrobbles.listenedAt,
+				recordingMbid: scrobbles.recordingMbid,
+				releaseMbid: releases.mbid
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(and(...conditions))
+			.orderBy(desc(scrobbles.listenedAt))
+			.limit(limit),
+		db
+			.select({
+				latest: sql<number | null>`max(${scrobbles.listenedAt})`,
+				oldest: sql<number | null>`min(${scrobbles.listenedAt})`
+			})
+			.from(scrobbles)
+			.where(baseVis)
+			.then((r) => r[0] ?? { latest: null, oldest: null })
+	]);
+
+	const listens = rows.map((row) => {
+		const tsSec = Math.floor(row.listenedAt.getTime() / 1000);
+		const releaseName = row.albumName.trim() || null;
+		const releaseMbid = row.releaseMbid ?? null;
+		const recordingMbid = row.recordingMbid ?? null;
+
+		return {
+			inserted_at: tsSec,
+			listened_at: tsSec,
+			recording_msid: row.id,
+			playing_now: null,
+			track_metadata: {
+				artist_name: row.artistName,
+				release_name: releaseName,
+				track_name: row.trackName,
+				additional_info: {
+					duration_ms: row.durationMs ?? null,
+					artist_mbids: null,
+					recording_mbid: recordingMbid,
+					recording_msid: row.id,
+					release_mbid: releaseMbid,
+					submission_client: row.source || 'FediScrobble',
+					submission_client_version: null
+				},
+				mbid_mapping:
+					releaseMbid || recordingMbid
+						? {
+								artist_mbids: null,
+								recording_mbid: recordingMbid,
+								release_mbid: releaseMbid
+							}
+						: null
+			}
+		};
+	});
+
+	const toSecOrNull = (val: number | Date | null | undefined): number | null => {
+		if (val === null || val === undefined) return null;
+		const ms = val instanceof Date ? val.getTime() : Number(val);
+		if (!Number.isFinite(ms) || ms <= 0) return null;
+		return ms > 1e11 ? Math.floor(ms / 1000) : Math.floor(ms);
+	};
+
+	return {
+		payload: {
+			count: listens.length,
+			latest_listen_ts: toSecOrNull(bounds.latest),
+			oldest_listen_ts: toSecOrNull(bounds.oldest),
+			listens
+		}
+	};
+}
+
+export async function getLbPlayingNow(params: {
+	actorId: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+}) {
+	const [current] = await db
+		.select()
+		.from(nowPlaying)
+		.where(
+			and(
+				eq(nowPlaying.actorId, params.actorId),
+				gte(nowPlaying.expiresAt, new Date()),
+				inArray(nowPlaying.visibility, params.visibilities)
+			)
+		)
+		.limit(1);
+
+	if (!current) {
+		return {
+			payload: {
+				count: 0,
+				playing_now: true,
+				latest_listen_ts: null,
+				oldest_listen_ts: null,
+				listens: []
+			}
+		};
+	}
+
+	let releaseMbid: string | null = null;
+	if (current.albumName.trim()) {
+		const [rel] = await db
+			.select({ mbid: releases.mbid })
+			.from(releases)
+			.where(
+				and(
+					sql`lower(${releases.artistName}) = lower(${current.artistName})`,
+					sql`lower(${releases.albumName}) = lower(${current.albumName})`
+				)
+			)
+			.limit(1);
+		releaseMbid = rel?.mbid ?? null;
+	}
+
+	const syntheticMsid = makeSyntheticMsid(current.artistName, current.trackName);
+
+	return {
+		payload: {
+			count: 1,
+			playing_now: true,
+			latest_listen_ts: null,
+			oldest_listen_ts: null,
+			listens: [
+				{
+					inserted_at: null,
+					listened_at: null,
+					recording_msid: syntheticMsid,
+					playing_now: true,
+					track_metadata: {
+						artist_name: current.artistName,
+						release_name: current.albumName.trim() || null,
+						track_name: current.trackName,
+						additional_info: {
+							duration_ms: null,
+							artist_mbids: null,
+							recording_mbid: null,
+							recording_msid: syntheticMsid,
+							release_mbid: releaseMbid,
+							submission_client: 'FediScrobble',
+							submission_client_version: null
+						},
+						mbid_mapping: releaseMbid
+							? {
+									artist_mbids: null,
+									recording_mbid: null,
+									release_mbid: releaseMbid
+								}
+							: null
+					}
+				}
+			]
+		}
+	};
+}
+
+export async function getLbListenCount(params: {
+	actorId: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+}) {
+	const [row] = await db
+		.select({ c: sql<number>`count(*)` })
+		.from(scrobbles)
+		.where(
+			and(eq(scrobbles.actorId, params.actorId), inArray(scrobbles.visibility, params.visibilities))
+		);
+
+	return {
+		payload: {
+			count: Number(row?.c ?? 0)
+		}
+	};
+}
+
+export async function getLbFollowing(actorId: string, username: string) {
+	const rows = await db
+		.select({
+			targetActor: actors,
+			localUsername: localAccounts.username
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+		.leftJoin(localAccounts, eq(localAccounts.actorId, actors.id))
+		.where(and(eq(apFollows.followerActorId, actorId), eq(apFollows.state, 'accepted')))
+		.orderBy(asc(apFollows.createdAt));
+
+	const following = rows
+		.map((r) => (r.localUsername ? r.localUsername : r.targetActor.handle.replace(/^@/, '')))
+		.sort((a, b) => a.localeCompare(b));
+
+	return {
+		user: username,
+		following
+	};
+}
+
+export async function getLbStatsEntries(params: {
+	actorId: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+	type: 'artists' | 'releases' | 'recordings';
+	range: ListenBrainzRange;
+	count: number;
+	offset: number;
+}) {
+	const limit = Math.min(100, Math.max(1, params.count || 25));
+	const offset = Math.max(0, params.offset || 0);
+	const bounds = computeLbRangeBounds(params.range);
+	const nowSec = bounds.toSec;
+
+	const baseConditions = [
+		eq(scrobbles.actorId, params.actorId),
+		inArray(scrobbles.visibility, params.visibilities)
+	];
+	if (params.range !== 'all_time') {
+		baseConditions.push(gte(scrobbles.listenedAt, bounds.fromDate));
+	}
+
+	if (params.type === 'artists') {
+		const whereClause = and(...baseConditions);
+		const [rows, totalRow] = await Promise.all([
+			db
+				.select({
+					artistName: scrobbles.artistName,
+					listenCount: sql<number>`count(*)`.as('listen_count')
+				})
+				.from(scrobbles)
+				.where(whereClause)
+				.groupBy(scrobbles.artistName)
+				.orderBy(desc(sql`count(*)`))
+				.limit(limit)
+				.offset(offset),
+			db
+				.select({ total: sql<number>`count(distinct ${scrobbles.artistName})` })
+				.from(scrobbles)
+				.where(whereClause)
+				.then((r) => r[0]?.total ?? 0)
+		]);
+
+		const entries = rows.map((r) => ({
+			artist_mbids: null,
+			artist_name: r.artistName,
+			recording_mbid: null,
+			release_mbid: null,
+			release_name: null,
+			track_name: null,
+			listen_count: Number(r.listenCount)
+		}));
+
+		return {
+			payload: {
+				artists: entries,
+				releases: null,
+				recordings: null,
+				count: entries.length,
+				from_ts: bounds.fromSec,
+				last_updated: nowSec,
+				offset,
+				range: params.range,
+				to_ts: bounds.toSec,
+				total_artist_count: Number(totalRow),
+				total_release_count: null,
+				total_recording_count: null
+			}
+		};
+	}
+
+	if (params.type === 'releases') {
+		const whereClause = and(
+			...baseConditions,
+			ne(releases.albumName, ''),
+			sql`trim(${releases.albumName}) != ''`
+		);
+		const [rows, totalRow] = await Promise.all([
+			db
+				.select({
+					artistName: releases.artistName,
+					albumName: releases.albumName,
+					releaseMbid: releases.mbid,
+					listenCount: sql<number>`count(*)`.as('listen_count')
+				})
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(whereClause)
+				.groupBy(releases.id)
+				.orderBy(desc(sql`count(*)`))
+				.limit(limit)
+				.offset(offset),
+			db
+				.select({ total: sql<number>`count(distinct ${releases.id})` })
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(whereClause)
+				.then((r) => r[0]?.total ?? 0)
+		]);
+
+		const entries = rows.map((r) => ({
+			artist_mbids: null,
+			artist_name: r.artistName,
+			recording_mbid: null,
+			release_mbid: r.releaseMbid ?? null,
+			release_name: r.albumName.trim(),
+			track_name: null,
+			listen_count: Number(r.listenCount)
+		}));
+
+		return {
+			payload: {
+				artists: null,
+				releases: entries,
+				recordings: null,
+				count: entries.length,
+				from_ts: bounds.fromSec,
+				last_updated: nowSec,
+				offset,
+				range: params.range,
+				to_ts: bounds.toSec,
+				total_artist_count: null,
+				total_release_count: Number(totalRow),
+				total_recording_count: null
+			}
+		};
+	}
+
+	// recordings (tracks)
+	const whereClause = and(...baseConditions);
+	const [rows, totalRow] = await Promise.all([
+		db
+			.select({
+				artistName: scrobbles.artistName,
+				trackName: scrobbles.trackName,
+				albumName: scrobbles.albumName,
+				recordingMbid: sql<string | null>`max(${scrobbles.recordingMbid})`,
+				releaseMbid: sql<string | null>`max(${releases.mbid})`,
+				listenCount: sql<number>`count(*)`.as('listen_count')
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(whereClause)
+			.groupBy(scrobbles.normalizedTrackKey)
+			.orderBy(desc(sql`count(*)`))
+			.limit(limit)
+			.offset(offset),
+		db
+			.select({ total: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})` })
+			.from(scrobbles)
+			.where(whereClause)
+			.then((r) => r[0]?.total ?? 0)
+	]);
+
+	const entries = rows.map((r) => ({
+		artist_mbids: null,
+		artist_name: r.artistName,
+		recording_mbid: r.recordingMbid ?? null,
+		release_mbid: r.releaseMbid ?? null,
+		release_name: r.albumName.trim() || null,
+		track_name: r.trackName,
+		listen_count: Number(r.listenCount)
+	}));
+
+	return {
+		payload: {
+			artists: null,
+			releases: null,
+			recordings: entries,
+			count: entries.length,
+			from_ts: bounds.fromSec,
+			last_updated: nowSec,
+			offset,
+			range: params.range,
+			to_ts: bounds.toSec,
+			total_artist_count: null,
+			total_release_count: null,
+			total_recording_count: Number(totalRow)
+		}
+	};
+}
+
+export async function getLbListeningActivity(params: {
+	actorId: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
+	range: ListenBrainzRange;
+}) {
+	const now = new Date();
+	const bounds = computeLbRangeBounds(params.range, now);
+	const nowSec = bounds.toSec;
+
+	const conditions = [
+		eq(scrobbles.actorId, params.actorId),
+		inArray(scrobbles.visibility, params.visibilities)
+	];
+	if (params.range !== 'all_time') {
+		conditions.push(gte(scrobbles.listenedAt, bounds.fromDate));
+	}
+
+	const rows = await db
+		.select({ listenedAt: scrobbles.listenedAt })
+		.from(scrobbles)
+		.where(and(...conditions))
+		.orderBy(asc(scrobbles.listenedAt));
+
+	const bucketMode: 'year' | 'month' | 'day' =
+		params.range === 'all_time'
+			? 'year'
+			: params.range === 'year' || params.range === 'this_year' || params.range === 'half_yearly'
+				? 'month'
+				: 'day';
+
+	const buckets = new Map<
+		string,
+		{ fromSec: number; toSec: number; label: string; count: number }
+	>();
+
+	// Seed buckets across the requested range so the histogram renders a continuous timeline
+	if (bucketMode === 'day') {
+		const startDayMs = Date.UTC(
+			bounds.fromDate.getUTCFullYear(),
+			bounds.fromDate.getUTCMonth(),
+			bounds.fromDate.getUTCDate()
+		);
+		const endDayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+		// Cap seeded days at 92 (quarter)
+		const firstMs = Math.max(startDayMs, endDayMs - 91 * 86_400_000);
+		for (let t = firstMs; t <= endDayMs; t += 86_400_000) {
+			const d = new Date(t);
+			const key = d.toISOString().slice(0, 10);
+			buckets.set(key, {
+				fromSec: Math.floor(t / 1000),
+				toSec: Math.floor((t + 86_400_000 - 1000) / 1000),
+				label: key,
+				count: 0
+			});
+		}
+	} else if (bucketMode === 'month') {
+		const monthsBack = params.range === 'half_yearly' ? 5 : 11;
+		for (let i = monthsBack; i >= 0; i--) {
+			const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+			const nextM = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+			const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+			buckets.set(key, {
+				fromSec: Math.floor(d.getTime() / 1000),
+				toSec: Math.floor((nextM - 1000) / 1000),
+				label: key,
+				count: 0
+			});
+		}
+	} else {
+		const firstYear = rows[0]?.listenedAt.getUTCFullYear() ?? now.getUTCFullYear();
+		const startY = Math.max(2002, Math.min(firstYear, now.getUTCFullYear()));
+		for (let y = startY; y <= now.getUTCFullYear(); y++) {
+			const startMs = Date.UTC(y, 0, 1);
+			const endMs = Date.UTC(y + 1, 0, 1) - 1000;
+			const key = String(y);
+			buckets.set(key, {
+				fromSec: Math.floor(startMs / 1000),
+				toSec: Math.floor(endMs / 1000),
+				label: key,
+				count: 0
+			});
+		}
+	}
+
+	for (const { listenedAt } of rows) {
+		const key =
+			bucketMode === 'day'
+				? listenedAt.toISOString().slice(0, 10)
+				: bucketMode === 'month'
+					? `${listenedAt.getUTCFullYear()}-${String(listenedAt.getUTCMonth() + 1).padStart(2, '0')}`
+					: String(listenedAt.getUTCFullYear());
+		const bucket = buckets.get(key);
+		if (bucket) {
+			bucket.count += 1;
+		}
+	}
+
+	return {
+		payload: {
+			from_ts: bounds.fromSec,
+			last_updated: nowSec,
+			to_ts: bounds.toSec,
+			listening_activity: [...buckets.values()].map((b) => ({
+				from_ts: b.fromSec,
+				to_ts: b.toSec,
+				listen_count: b.count,
+				time_range: b.label
+			}))
+		}
+	};
+}
+
+export async function deleteLbListen(params: {
+	actorId: string;
+	recordingMsid: string;
+	listenedAtSec?: number | null;
+}): Promise<number> {
+	const direct = await db
+		.delete(scrobbles)
+		.where(and(eq(scrobbles.actorId, params.actorId), eq(scrobbles.id, params.recordingMsid)))
+		.returning({ id: scrobbles.id });
+
+	if (direct.length > 0) {
+		return direct.length;
+	}
+
+	if (
+		typeof params.listenedAtSec === 'number' &&
+		Number.isFinite(params.listenedAtSec) &&
+		params.listenedAtSec > 0
+	) {
+		const start = new Date(params.listenedAtSec * 1000);
+		const end = new Date((params.listenedAtSec + 1) * 1000 - 1);
+		const [candidate] = await db
+			.select({ id: scrobbles.id })
+			.from(scrobbles)
+			.where(
+				and(
+					eq(scrobbles.actorId, params.actorId),
+					gte(scrobbles.listenedAt, start),
+					lte(scrobbles.listenedAt, end)
+				)
+			)
+			.limit(1);
+
+		if (candidate) {
+			const fallback = await db
+				.delete(scrobbles)
+				.where(and(eq(scrobbles.actorId, params.actorId), eq(scrobbles.id, candidate.id)))
+				.returning({ id: scrobbles.id });
+			return fallback.length;
+		}
+	}
+
+	return 0;
+}
+
+interface ResolvedFeedbackTrack {
+	normalizedTrackKey: string;
+	trackName: string;
+	artistName: string;
+	albumName: string;
+	durationMs: number | null;
+	recordingMbid: string | null;
+	recordingMsid: string;
+	releaseMbid: string | null;
+}
+
+async function resolveFeedbackTrack(params: {
+	actorId: string;
+	recordingMbid: string | null;
+	recordingMsid: string | null;
+	trackMetadata?: {
+		artist_name?: string;
+		track_name?: string;
+		release_name?: string | null;
+		additional_info?: {
+			duration_ms?: number | null;
+			release_mbid?: string | null;
+		} | null;
+	} | null;
+}): Promise<ResolvedFeedbackTrack | null> {
+	const { actorId, recordingMbid, recordingMsid, trackMetadata } = params;
+
+	// 1. Existing feedback row for this actor
+	const fbFilters = [];
+	if (recordingMsid) fbFilters.push(eq(trackFeedback.recordingMsid, recordingMsid));
+	if (recordingMbid) fbFilters.push(eq(trackFeedback.recordingMbid, recordingMbid));
+	if (fbFilters.length > 0) {
+		const [existingFb] = await db
+			.select()
+			.from(trackFeedback)
+			.where(and(eq(trackFeedback.actorId, actorId), or(...fbFilters)))
+			.limit(1);
+		if (existingFb) {
+			return {
+				normalizedTrackKey: existingFb.normalizedTrackKey,
+				trackName: existingFb.trackName,
+				artistName: existingFb.artistName,
+				albumName: existingFb.albumName,
+				durationMs: existingFb.durationMs ?? null,
+				recordingMbid: recordingMbid ?? existingFb.recordingMbid ?? null,
+				recordingMsid: recordingMsid ?? existingFb.recordingMsid,
+				releaseMbid: existingFb.releaseMbid ?? null
+			};
+		}
+	}
+
+	// 2. Scrobble owned by actor matching id (recording_msid) or recording_mbid
+	const scrobbleFilters = [];
+	if (recordingMsid) scrobbleFilters.push(eq(scrobbles.id, recordingMsid));
+	if (recordingMbid) scrobbleFilters.push(eq(scrobbles.recordingMbid, recordingMbid));
+	if (scrobbleFilters.length > 0) {
+		const [scrobbleRow] = await db
+			.select({
+				id: scrobbles.id,
+				trackName: scrobbles.trackName,
+				artistName: scrobbles.artistName,
+				albumName: scrobbles.albumName,
+				normalizedTrackKey: scrobbles.normalizedTrackKey,
+				durationMs: scrobbles.durationMs,
+				recordingMbid: scrobbles.recordingMbid,
+				releaseMbid: releases.mbid
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(and(eq(scrobbles.actorId, actorId), or(...scrobbleFilters)))
+			.orderBy(desc(scrobbles.listenedAt))
+			.limit(1);
+
+		if (scrobbleRow) {
+			return {
+				normalizedTrackKey: scrobbleRow.normalizedTrackKey,
+				trackName: scrobbleRow.trackName,
+				artistName: scrobbleRow.artistName,
+				albumName: scrobbleRow.albumName,
+				durationMs: scrobbleRow.durationMs ?? null,
+				recordingMbid: recordingMbid ?? scrobbleRow.recordingMbid ?? null,
+				recordingMsid: scrobbleRow.id,
+				releaseMbid: scrobbleRow.releaseMbid ?? null
+			};
+		}
+	}
+
+	// 3. Synthetic playing-now msid match against current nowPlaying
+	if (recordingMsid) {
+		const [currentNp] = await db
+			.select()
+			.from(nowPlaying)
+			.where(eq(nowPlaying.actorId, actorId))
+			.limit(1);
+		if (
+			currentNp &&
+			makeSyntheticMsid(currentNp.artistName, currentNp.trackName) === recordingMsid
+		) {
+			return {
+				normalizedTrackKey: normalizeTrackKey(currentNp.artistName, currentNp.trackName),
+				trackName: currentNp.trackName,
+				artistName: currentNp.artistName,
+				albumName: currentNp.albumName,
+				durationMs: null,
+				recordingMbid,
+				recordingMsid,
+				releaseMbid: null
+			};
+		}
+	}
+
+	// 4. Explicit track_metadata provided in request
+	if (
+		typeof trackMetadata?.artist_name === 'string' &&
+		trackMetadata.artist_name.trim() &&
+		typeof trackMetadata?.track_name === 'string' &&
+		trackMetadata.track_name.trim()
+	) {
+		const artistName = trackMetadata.artist_name.trim();
+		const trackName = trackMetadata.track_name.trim();
+		return {
+			normalizedTrackKey: normalizeTrackKey(artistName, trackName),
+			trackName,
+			artistName,
+			albumName:
+				typeof trackMetadata.release_name === 'string' ? trackMetadata.release_name.trim() : '',
+			durationMs:
+				typeof trackMetadata.additional_info?.duration_ms === 'number'
+					? Math.round(trackMetadata.additional_info.duration_ms)
+					: null,
+			recordingMbid,
+			recordingMsid: recordingMsid ?? makeSyntheticMsid(artistName, trackName),
+			releaseMbid:
+				typeof trackMetadata.additional_info?.release_mbid === 'string'
+					? trackMetadata.additional_info.release_mbid
+					: null
+		};
+	}
+
+	return null;
+}
+
+export async function recordLbFeedback(params: {
+	actorId: string;
+	recordingMbid: string | null;
+	recordingMsid: string | null;
+	score: -1 | 0 | 1;
+	trackMetadata?: {
+		artist_name?: string;
+		track_name?: string;
+		release_name?: string | null;
+		additional_info?: {
+			duration_ms?: number | null;
+			release_mbid?: string | null;
+		} | null;
+	} | null;
+}): Promise<void> {
+	const resolved = await resolveFeedbackTrack(params);
+
+	if (params.score === 0) {
+		const deleteMatchers = [];
+		if (resolved) {
+			deleteMatchers.push(eq(trackFeedback.normalizedTrackKey, resolved.normalizedTrackKey));
+		}
+		if (params.recordingMsid) {
+			deleteMatchers.push(eq(trackFeedback.recordingMsid, params.recordingMsid));
+		}
+		if (params.recordingMbid) {
+			deleteMatchers.push(eq(trackFeedback.recordingMbid, params.recordingMbid));
+		}
+		if (deleteMatchers.length > 0) {
+			await db
+				.delete(trackFeedback)
+				.where(and(eq(trackFeedback.actorId, params.actorId), or(...deleteMatchers)));
+		}
+		return;
+	}
+
+	if (!resolved) {
+		return;
+	}
+
+	const now = new Date();
+	await db
+		.insert(trackFeedback)
+		.values({
+			actorId: params.actorId,
+			normalizedTrackKey: resolved.normalizedTrackKey,
+			trackName: resolved.trackName,
+			artistName: resolved.artistName,
+			albumName: resolved.albumName,
+			durationMs: resolved.durationMs,
+			recordingMbid: resolved.recordingMbid,
+			recordingMsid: resolved.recordingMsid,
+			releaseMbid: resolved.releaseMbid,
+			score: params.score,
+			createdAt: now
+		})
+		.onConflictDoUpdate({
+			target: [trackFeedback.actorId, trackFeedback.normalizedTrackKey],
+			set: {
+				trackName: resolved.trackName,
+				artistName: resolved.artistName,
+				albumName: resolved.albumName,
+				durationMs: resolved.durationMs,
+				recordingMbid: resolved.recordingMbid,
+				recordingMsid: resolved.recordingMsid,
+				releaseMbid: resolved.releaseMbid,
+				score: params.score,
+				createdAt: now
+			}
+		});
+}
+
+export async function getLbUserFeedback(params: {
+	actorId: string;
+	username: string;
+	count: number;
+	offset: number;
+	score?: number | null;
+	includeMetadata?: boolean;
+}) {
+	const limit = Math.min(100, Math.max(1, params.count || 25));
+	const offset = Math.max(0, params.offset || 0);
+	const includeMetadata = params.includeMetadata !== false;
+
+	const conditions = [eq(trackFeedback.actorId, params.actorId)];
+	if (params.score === 1 || params.score === -1) {
+		conditions.push(eq(trackFeedback.score, params.score));
+	}
+	const whereClause = and(...conditions);
+
+	const [rows, totalRow] = await Promise.all([
+		db
+			.select()
+			.from(trackFeedback)
+			.where(whereClause)
+			.orderBy(desc(trackFeedback.createdAt))
+			.limit(limit)
+			.offset(offset),
+		db
+			.select({ total: sql<number>`count(*)` })
+			.from(trackFeedback)
+			.where(whereClause)
+			.then((r) => r[0]?.total ?? 0)
+	]);
+
+	const feedback = rows.map((row) => {
+		const releaseName = row.albumName.trim() || null;
+		const releaseMbid = row.releaseMbid ?? null;
+		const recordingMbid = row.recordingMbid ?? null;
+
+		return {
+			created: Math.floor(row.createdAt.getTime() / 1000),
+			user_id: params.username,
+			recording_mbid: recordingMbid,
+			recording_msid: row.recordingMsid,
+			score: row.score,
+			track_metadata: includeMetadata
+				? {
+						artist_name: row.artistName,
+						release_name: releaseName,
+						track_name: row.trackName,
+						additional_info: {
+							duration_ms: row.durationMs ?? null,
+							artist_mbids: null,
+							recording_mbid: recordingMbid,
+							recording_msid: row.recordingMsid,
+							release_mbid: releaseMbid,
+							submission_client: 'FediScrobble',
+							submission_client_version: null
+						},
+						mbid_mapping:
+							releaseMbid || recordingMbid
+								? {
+										artist_mbids: null,
+										recording_mbid: recordingMbid,
+										release_mbid: releaseMbid
+									}
+								: null
+					}
+				: null
+		};
+	});
+
+	return {
+		count: feedback.length,
+		offset,
+		total_count: Number(totalRow),
+		feedback
+	};
+}

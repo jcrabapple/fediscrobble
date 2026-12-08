@@ -1,13 +1,73 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 	let generatedToken = $state<string | null>(null);
 	let generating = $state(false);
 	let tokenError = $state<string | null>(null);
+	let copiedField = $state<string | null>(null);
 	let savingVis = $state(false);
+	let activeChart = $state<'artists' | 'tracks' | 'listeners'>('artists');
+
+	type LivePlayItem = PageData['discovery']['justPlayed'][number];
+	let streamedPlays = $state<LivePlayItem[]>([]);
+
+	let liveFeed = $derived.by(() => {
+		const seen: Record<string, boolean> = {};
+		const merged: LivePlayItem[] = [];
+		for (const item of [...streamedPlays, ...data.discovery.justPlayed]) {
+			if (!seen[item.id]) {
+				seen[item.id] = true;
+				merged.push(item);
+			}
+		}
+		return merged.slice(0, 20);
+	});
+
+	$effect(() => {
+		if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+		const es = new EventSource('/api/v1/stream/listens');
+		const onListen = (ev: MessageEvent<string>) => {
+			try {
+				const payload = JSON.parse(ev.data) as {
+					id: string;
+					track: string;
+					artist: string;
+					album: string;
+					cover_url: string | null;
+					listened_at: string;
+					actor: { handle: string; display_name: string; uri: string };
+				};
+				const isLocal = payload.actor.uri.startsWith(`${data.publicOrigin}/users/`);
+				streamedPlays = [
+					{
+						id: payload.id,
+						trackName: payload.track,
+						artistName: payload.artist,
+						albumName: payload.album || '',
+						coverUrl: payload.cover_url,
+						listenedAt: new Date(payload.listened_at),
+						actorHandle: payload.actor.handle,
+						actorDisplayName: payload.actor.display_name,
+						actorAvatarUrl: null,
+						actorUri: payload.actor.uri,
+						isLocal
+					},
+					...streamedPlays
+				].slice(0, 20);
+			} catch {
+				// Ignore malformed stream events
+			}
+		};
+		es.addEventListener('listen', onListen);
+		return () => {
+			es.removeEventListener('listen', onListen);
+			es.close();
+		};
+	});
 
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
@@ -16,6 +76,24 @@
 		if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
 		if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
 		return `${Math.floor(diffSec / 86400)}d ago`;
+	}
+
+	function extractLocalUsername(uri: string, isLocal: boolean): string | null {
+		if (!isLocal) return null;
+		const match = uri.match(/\/users\/([^/?#]+)$/);
+		return match?.[1] ? decodeURIComponent(match[1]) : null;
+	}
+
+	async function copyValue(key: string, text: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			copiedField = key;
+			setTimeout(() => {
+				if (copiedField === key) copiedField = null;
+			}, 1800);
+		} catch {
+			copiedField = null;
+		}
 	}
 
 	async function rotateToken() {
@@ -49,203 +127,259 @@
 			savingVis = false;
 		}
 	}
+
+	const chartTabs = [
+		{ id: 'artists', label: 'Top artists' },
+		{ id: 'tracks', label: 'Top tracks' },
+		{ id: 'listeners', label: 'Active listeners' }
+	] as const;
+
+	function handleChartTabKeydown(e: KeyboardEvent, index: number) {
+		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+		e.preventDefault();
+		const dir = e.key === 'ArrowRight' ? 1 : -1;
+		const nextIndex = (index + dir + chartTabs.length) % chartTabs.length;
+		const next = chartTabs[nextIndex];
+		activeChart = next.id;
+		document.getElementById(`club-tab-${next.id}`)?.focus();
+	}
+
+	let maxArtistPlays = $derived(Math.max(1, data.discovery.topArtists[0]?.playCount ?? 1));
+	let maxTrackPlays = $derived(Math.max(1, data.discovery.topTracks[0]?.playCount ?? 1));
+	let maxListenerPlays = $derived(Math.max(1, data.discovery.topListeners[0]?.playCount ?? 1));
 </script>
 
 <svelte:head>
-	<title>FediScrobble — Federated Music Tracking</title>
+	<title>FediScrobble · Federated Music Listening Club</title>
 </svelte:head>
 
-<main class="mx-auto max-w-5xl px-6 py-10 text-zinc-100">
-	<header
-		class="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6"
-	>
-		<div>
-			<h1 class="text-2xl font-semibold tracking-tight text-teal-400">FediScrobble</h1>
-			<p class="mt-1 text-sm text-zinc-400">Your music journey, federated across ActivityPub.</p>
-		</div>
-		<div class="flex items-center gap-3">
-			<a
-				href={resolve('/developers')}
-				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
-			>
-				Developers
-			</a>
-			<a
-				href={resolve('/compare')}
-				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
-			>
-				Taste Match
-			</a>
-			{#if data.user}
-				<a
-					href={resolve('/friends')}
-					class="rounded-md border border-teal-500/40 bg-teal-950/30 px-3 py-1.5 text-xs font-medium text-teal-300 hover:bg-teal-950/60"
-				>
-					Listening Room
-				</a>
-				<a
-					href={resolve('/users/[identifier]', { identifier: data.user.username })}
-					class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-				>
-					My Profile
-				</a>
-				<form method="POST" action="/auth/logout">
-					<button
-						type="submit"
-						class="rounded-md border border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-400 hover:bg-zinc-900"
-					>
-						Sign out
-					</button>
-				</form>
-			{/if}
-		</div>
-	</header>
-
+<main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	{#if data.user}
-		<section class="mb-10 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-			<div class="flex flex-wrap items-center justify-between gap-4">
+		<section class="fs-panel-warm mb-10 p-5 sm:p-7">
+			<div class="flex flex-wrap items-start justify-between gap-5">
 				<div class="flex items-center gap-4">
 					{#if data.user.avatarUrl}
 						<img
 							src={data.user.avatarUrl}
 							alt={data.user.displayName}
-							class="h-12 w-12 rounded-full border border-zinc-700 object-cover"
+							class="h-14 w-14 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/35"
 						/>
+					{:else}
+						<div
+							class="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-xl font-bold text-[var(--fs-accent)]"
+						>
+							{data.user.username.slice(0, 1).toUpperCase()}
+						</div>
 					{/if}
 					<div>
-						<h2 class="text-lg font-medium">{data.user.displayName}</h2>
-						<p class="text-sm text-teal-400">{data.user.handle}</p>
-						<p class="text-xs text-zinc-500">Connected via {data.user.instanceDomain}</p>
+						<h1 class="fs-display">Welcome back, {data.user.displayName || data.user.username}</h1>
+						<p class="fs-body mt-1 text-[var(--fs-muted)]">
+							Connected as <span class="font-medium text-[var(--fs-accent)]">
+								{data.user.handle}
+							</span>
+							via {data.user.instanceDomain}
+						</p>
 					</div>
 				</div>
 
-				<div class="flex items-center gap-2 text-xs">
-					<label for="default-vis" class="text-zinc-400">Default scope:</label>
+				<div class="flex flex-wrap items-center gap-3">
+					<label for="default-vis" class="fs-meta font-medium text-[var(--fs-muted)]">
+						Default play scope
+					</label>
 					<select
 						id="default-vis"
 						disabled={savingVis}
 						value={data.user.defaultVisibility}
 						onchange={(e) => updateVisibility(e.currentTarget.value)}
-						class="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+						class="fs-input fs-meta py-1.5"
 					>
-						<option value="public">Public (Relay + Leaderboards)</option>
-						<option value="unlisted">Unlisted (Profile + Friends)</option>
-						<option value="followers">Followers-only (Private Club)</option>
+						<option value="public">Public (club charts &amp; relay)</option>
+						<option value="unlisted">Unlisted (profile &amp; friends)</option>
+						<option value="followers">Followers only (private circle)</option>
 					</select>
 				</div>
 			</div>
 
-			<div class="mt-5 border-t border-zinc-800 pt-4">
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<div>
-						<h3 class="text-xs font-semibold tracking-wide text-zinc-300 uppercase">
-							Universal Scrobble Setup
-						</h3>
-						<p class="mt-0.5 text-xs text-zinc-400">
-							Works with Pano Scrobbler, Web Scrobbler, multi-scrobbler, Navidrome, and Plex.
-						</p>
-					</div>
+			<div
+				class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
+			>
+				<div class="max-w-2xl">
+					<h2 class="fs-body font-semibold text-[var(--fs-ink)]">Connect your music players</h2>
+					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
+						Point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler, or Plex at
+						<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code> with your personal
+						ListenBrainz token.
+					</p>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-2.5">
 					<button
 						type="button"
-						onclick={rotateToken}
-						disabled={generating}
-						class="rounded-md bg-teal-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+						onclick={() => copyValue('origin', data.publicOrigin)}
+						class="fs-btn-ghost"
 					>
+						{copiedField === 'origin' ? 'Copied server URL' : 'Copy server URL'}
+					</button>
+					<button type="button" onclick={rotateToken} disabled={generating} class="fs-btn-primary">
 						{generating
 							? 'Generating...'
 							: data.user.hasScrobbleToken
-								? 'Rotate Scrobble Token'
-								: 'Generate Scrobble Token'}
+								? 'Rotate scrobble token'
+								: 'Generate scrobble token'}
 					</button>
 				</div>
-
-				{#if tokenError}
-					<p class="mt-2 text-xs text-rose-400">{tokenError}</p>
-				{/if}
-
-				{#if generatedToken}
-					<div class="mt-3 space-y-2 rounded-md border border-teal-500/40 bg-zinc-950 p-3">
-						<p class="text-xs text-zinc-400">Copy this token now (it will not be shown again):</p>
-						<code class="block font-mono text-xs break-all text-teal-300">{generatedToken}</code>
-						<div class="border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
-							<p>
-								ListenBrainz API URL:
-								<code class="text-zinc-200">{data.publicOrigin}</code>
-							</p>
-							<p class="mt-1">
-								Plex Webhook URL:
-								<code class="break-all text-zinc-200">
-									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
-								</code>
-							</p>
-						</div>
-					</div>
-				{/if}
 			</div>
+
+			{#if tokenError}
+				<p class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
+			{/if}
+
+			{#if generatedToken}
+				<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<p class="fs-meta text-[var(--fs-muted)]">
+							Save this scrobble token now. For security it is only displayed once:
+						</p>
+						<button
+							type="button"
+							onclick={() => copyValue('token', generatedToken ?? '')}
+							class="fs-btn-ghost"
+						>
+							{copiedField === 'token' ? 'Copied token!' : 'Copy token'}
+						</button>
+					</div>
+					<code
+						class="fs-meta mt-2 block rounded-lg bg-[#090c11] px-3.5 py-2.5 font-mono break-all text-[var(--fs-accent)]"
+					>
+						{generatedToken}
+					</code>
+					<div class="fs-meta mt-3 grid gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
+						<p>
+							ListenBrainz API URL:
+							<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
+						</p>
+						<p class="truncate">
+							Plex webhook:
+							<code class="font-mono text-[var(--fs-ink)]">
+								{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
+							</code>
+						</p>
+					</div>
+				</div>
+			{/if}
 		</section>
 	{:else}
-		<section class="mb-10 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-			<h2 class="text-lg font-medium">Sign in with Fediverse</h2>
-			<p class="mt-1 text-sm text-zinc-400">
-				Use your existing Mastodon, GoToSocial, or Sharkey handle. Zero new passwords.
-			</p>
-			<form method="POST" action="/auth/login" class="mt-4 flex flex-col gap-3 sm:flex-row">
-				<input
-					type="text"
-					name="handle"
-					required
-					placeholder="@you@mastodon.social"
-					class="flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-teal-500 focus:outline-none"
-				/>
-				<button
-					type="submit"
-					class="rounded-md bg-teal-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-teal-400"
-				>
-					Continue
-				</button>
-			</form>
+		<section id="join" class="fs-panel-warm relative mb-10 overflow-hidden p-6 sm:p-8">
+			<div class="flex items-center justify-between gap-8">
+				<div class="max-w-2xl">
+					<h1 class="fs-display">Share what you spin across the Fediverse</h1>
+					<p class="fs-body mt-3 max-w-[60ch] text-[var(--fs-muted)]">
+						Scrobble from Pano Scrobbler, Spotify, Navidrome, or Plex using your existing Mastodon,
+						GoToSocial, or Sharkey handle. Compare crates with friends and light up live listening
+						pills on your posts.
+					</p>
+
+					<form
+						method="POST"
+						action="/auth/login"
+						class="mt-6 flex max-w-xl flex-col gap-3 sm:flex-row"
+					>
+						<label for="fediverse-handle" class="sr-only">Your Fediverse handle</label>
+						<input
+							id="fediverse-handle"
+							type="text"
+							name="handle"
+							required
+							autocomplete="username"
+							placeholder="@you@mastodon.social"
+							class="fs-input flex-1"
+						/>
+						<button type="submit" class="fs-btn-primary shrink-0">Sign in with Fediverse</button>
+					</form>
+				</div>
+
+				<!-- Tactile vinyl sleeve + spinning disc focal accent on desktop -->
+				<div class="relative mr-6 hidden shrink-0 items-center lg:flex" aria-hidden="true">
+					<div class="relative z-10 h-36 w-36">
+						<AlbumArt
+							src={data.discovery.topAlbums[0]?.coverUrl ?? liveFeed[0]?.coverUrl ?? null}
+							alt=""
+							seed={data.discovery.topAlbums[0]?.artistName ?? 'FediScrobble'}
+							sizeClass="h-36 w-36"
+							roundedClass="rounded-xl"
+						/>
+					</div>
+					<svg viewBox="0 0 120 120" class="fs-vinyl-spin -ml-14 h-32 w-32 drop-shadow-xl">
+						<circle cx="60" cy="60" r="57" fill="#090c11" stroke="#283448" stroke-width="2" />
+						<circle cx="60" cy="60" r="46" fill="none" stroke="#182130" stroke-width="1.5" />
+						<circle cx="60" cy="60" r="36" fill="none" stroke="#182130" stroke-width="1.5" />
+						<path
+							d="M 28 45 A 36 36 0 0 1 45 28"
+							fill="none"
+							stroke="#2ee5b5"
+							stroke-opacity="0.4"
+							stroke-width="2.5"
+							stroke-linecap="round"
+						/>
+						<circle cx="60" cy="60" r="20" fill="#2ee5b5" />
+						<circle cx="60" cy="60" r="13" fill="#ff8a5b" fill-opacity="0.45" />
+						<circle cx="60" cy="60" r="5" fill="#090c11" />
+					</svg>
+				</div>
+			</div>
 		</section>
 	{/if}
 
-	<div class="grid gap-8 lg:grid-cols-12">
+	<div class="grid gap-10 lg:grid-cols-12">
+		<!-- Left Column: Live Just Played Stream -->
 		<section class="lg:col-span-5">
-			<div class="mb-3 flex items-baseline justify-between">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">Just Played</h2>
-				<span class="text-xs text-zinc-500">Everyone's public listens</span>
+			<div class="mb-4 flex items-baseline justify-between gap-3">
+				<h2 class="fs-h2">Just played</h2>
+				<p class="fs-meta text-[var(--fs-muted)]">Real-time public spins</p>
 			</div>
 
-			{#if data.discovery.justPlayed.length === 0}
-				<p class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-500">
-					No public listens yet. Start scrobbling or connect a Music Relay!
-				</p>
+			{#if liveFeed.length === 0}
+				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+					No public spins yet. Connect a player or subscribe to a Music Relay to get the turntable
+					moving.
+				</div>
 			{:else}
-				<ul class="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-900/50">
-					{#each data.discovery.justPlayed as play (play.id)}
-						<li class="flex items-center justify-between gap-3 px-4 py-3">
-							<div class="flex min-w-0 items-center gap-3">
-								{#if play.coverUrl}
-									<img
-										src={play.coverUrl}
-										alt={play.albumName || play.trackName}
-										class="h-10 w-10 shrink-0 rounded object-cover"
-									/>
-								{:else}
-									<div class="h-10 w-10 shrink-0 rounded bg-zinc-800"></div>
-								{/if}
+				<ul class="fs-panel divide-y divide-[var(--fs-line)]">
+					{#each liveFeed as play (play.id)}
+						{@const localUser = extractLocalUsername(play.actorUri, play.isLocal)}
+						<li class="flex items-center justify-between gap-3.5 px-4 py-3.5">
+							<div class="flex min-w-0 items-center gap-3.5">
+								<AlbumArt
+									src={play.coverUrl}
+									alt={play.albumName || play.trackName}
+									seed={`${play.artistName}:${play.albumName || play.trackName}`}
+									sizeClass="h-12 w-12"
+								/>
 								<div class="min-w-0">
-									<p class="truncate text-sm font-medium text-zinc-100">{play.trackName}</p>
-									<p class="truncate text-xs text-zinc-400">
+									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+										{play.trackName}
+									</p>
+									<p class="fs-meta truncate text-[var(--fs-muted)]">
 										{play.artistName}
 										{#if play.albumName}
-											<span class="text-zinc-500"> · {play.albumName}</span>
+											<span> · {play.albumName}</span>
 										{/if}
 									</p>
-									<p class="truncate text-[11px] text-teal-400/90">
-										{play.actorDisplayName || play.actorHandle}
-									</p>
+									{#if localUser}
+										<a
+											href={resolve('/users/[identifier]', { identifier: localUser })}
+											class="fs-meta inline-block max-w-full truncate font-medium text-[var(--fs-accent)] hover:underline"
+										>
+											{play.actorDisplayName || play.actorHandle}
+										</a>
+									{:else}
+										<p class="fs-meta truncate text-[var(--fs-accent)]">
+											{play.actorDisplayName || play.actorHandle}
+										</p>
+									{/if}
 								</div>
 							</div>
-							<span class="shrink-0 text-[11px] text-zinc-500">
+							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
 								{formatTimeAgo(play.listenedAt)}
 							</span>
 						</li>
@@ -254,101 +388,255 @@
 			{/if}
 		</section>
 
-		<section class="lg:col-span-7">
-			<div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-					Weekly Leaderboard
-				</h2>
-				<span class="text-xs text-teal-400">
-					{data.discovery.weeklySummary.totalListens} listens from
-					{data.discovery.weeklySummary.totalListeners} people this week
-				</span>
+		<!-- Right Column: Weekly Club Charts & Members -->
+		<section class="space-y-10 lg:col-span-7">
+			<div>
+				<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+					<h2 class="fs-h2">This week in the club</h2>
+					<p class="fs-meta fs-tabular text-[var(--fs-muted)]">
+						<span class="font-semibold text-[var(--fs-accent)]">
+							{data.discovery.weeklySummary.totalListens}
+						</span>
+						spins from
+						<span class="font-semibold text-[var(--fs-ink)]">
+							{data.discovery.weeklySummary.totalListeners}
+						</span>
+						{data.discovery.weeklySummary.totalListeners === 1 ? 'listener' : 'listeners'}
+					</p>
+				</div>
+
+				{#if data.discovery.topAlbums.length > 0}
+					<div class="mb-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
+						{#each data.discovery.topAlbums as album (album.releaseId)}
+							<div class="group flex flex-col">
+								<AlbumArt
+									src={album.coverUrl}
+									alt={`${album.artistName} · ${album.albumName}`}
+									seed={`${album.artistName}:${album.albumName}`}
+									sizeClass="aspect-square w-full"
+									roundedClass="rounded-xl"
+								/>
+								<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
+									{album.albumName}
+								</p>
+								<div
+									class="fs-meta flex items-baseline justify-between gap-2 text-[var(--fs-muted)]"
+								>
+									<span class="truncate">{album.artistName}</span>
+									<span class="fs-tabular shrink-0">{album.playCount}</span>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+
+				<div class="fs-panel overflow-hidden">
+					<div role="tablist" aria-label="Weekly club rankings" class="fs-tablist px-4 pt-1">
+						{#each chartTabs as tab, idx (tab.id)}
+							<button
+								type="button"
+								role="tab"
+								id={`club-tab-${tab.id}`}
+								aria-selected={activeChart === tab.id}
+								tabindex={activeChart === tab.id ? 0 : -1}
+								onclick={() => {
+									activeChart = tab.id;
+								}}
+								onkeydown={(e) => handleChartTabKeydown(e, idx)}
+								class="fs-tab"
+							>
+								{tab.label}
+							</button>
+						{/each}
+					</div>
+
+					<div
+						role="tabpanel"
+						aria-labelledby="club-tab-artists"
+						hidden={activeChart !== 'artists'}
+					>
+						<div class="p-4">
+							{#if data.discovery.topArtists.length === 0}
+								<p class="fs-body text-[var(--fs-muted)]">No artist plays recorded this week.</p>
+							{:else}
+								<ol class="divide-y divide-[var(--fs-line)]">
+									{#each data.discovery.topArtists as artist, idx (artist.artistName)}
+										{@const pct = Math.max(
+											8,
+											Math.round((artist.playCount / maxArtistPlays) * 100)
+										)}
+										<li class="py-2.5 first:pt-0 last:pb-0">
+											<div class="fs-body flex items-center justify-between gap-3">
+												<span class="min-w-0 truncate font-medium text-[var(--fs-ink)]">
+													<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+														{idx + 1}.
+													</span>{artist.artistName}
+												</span>
+												<span
+													class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]"
+												>
+													{artist.playCount}
+													{artist.playCount === 1 ? 'spin' : 'spins'}
+												</span>
+											</div>
+											<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+												<div
+													class="h-full rounded-full bg-[var(--fs-accent)]/75"
+													style={`width: ${pct}%`}
+												></div>
+											</div>
+										</li>
+									{/each}
+								</ol>
+							{/if}
+						</div>
+					</div>
+
+					<div role="tabpanel" aria-labelledby="club-tab-tracks" hidden={activeChart !== 'tracks'}>
+						<div class="p-4">
+							{#if data.discovery.topTracks.length === 0}
+								<p class="fs-body text-[var(--fs-muted)]">No track plays recorded this week.</p>
+							{:else}
+								<ol class="divide-y divide-[var(--fs-line)]">
+									{#each data.discovery.topTracks as track, idx (`${track.artistName}::${track.trackName}`)}
+										{@const pct = Math.max(8, Math.round((track.playCount / maxTrackPlays) * 100))}
+										<li class="py-2.5 first:pt-0 last:pb-0">
+											<div class="flex items-baseline justify-between gap-3">
+												<div class="min-w-0">
+													<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+														<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+															{idx + 1}.
+														</span>{track.trackName}
+													</p>
+													<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+														{track.artistName}
+													</p>
+												</div>
+												<span
+													class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]"
+												>
+													{track.playCount}
+													{track.playCount === 1 ? 'spin' : 'spins'}
+												</span>
+											</div>
+											<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+												<div
+													class="h-full rounded-full bg-[var(--fs-warm)]/80"
+													style={`width: ${pct}%`}
+												></div>
+											</div>
+										</li>
+									{/each}
+								</ol>
+							{/if}
+						</div>
+					</div>
+
+					<div
+						role="tabpanel"
+						aria-labelledby="club-tab-listeners"
+						hidden={activeChart !== 'listeners'}
+					>
+						<div class="p-4">
+							{#if data.discovery.topListeners.length === 0}
+								<p class="fs-body text-[var(--fs-muted)]">No active listeners this week.</p>
+							{:else}
+								<ol class="divide-y divide-[var(--fs-line)]">
+									{#each data.discovery.topListeners as item, idx (item.actorId)}
+										{@const pct = Math.max(
+											8,
+											Math.round((item.playCount / maxListenerPlays) * 100)
+										)}
+										{@const localUser = extractLocalUsername(item.uri, item.isLocal)}
+										<li class="py-2.5 first:pt-0 last:pb-0">
+											<div class="flex items-center justify-between gap-3">
+												<div class="flex min-w-0 items-center gap-2.5">
+													<span class="fs-body fs-tabular w-5 shrink-0 text-[var(--fs-muted)]">
+														{idx + 1}.
+													</span>
+													{#if item.avatarUrl}
+														<img
+															src={item.avatarUrl}
+															alt=""
+															class="h-7 w-7 shrink-0 rounded-full object-cover"
+														/>
+													{/if}
+													{#if localUser}
+														<a
+															href={resolve('/users/[identifier]', { identifier: localUser })}
+															class="fs-body truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+														>
+															{item.displayName || item.handle}
+														</a>
+													{:else}
+														<span class="fs-body truncate font-medium text-[var(--fs-ink)]">
+															{item.displayName || item.handle}
+														</span>
+													{/if}
+												</div>
+												<span
+													class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]"
+												>
+													{item.playCount}
+													{item.playCount === 1 ? 'spin' : 'spins'}
+												</span>
+											</div>
+											<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+												<div
+													class="h-full rounded-full bg-[var(--fs-accent)]/75"
+													style={`width: ${pct}%`}
+												></div>
+											</div>
+										</li>
+									{/each}
+								</ol>
+							{/if}
+						</div>
+					</div>
+				</div>
 			</div>
 
-			<div class="grid gap-4 sm:grid-cols-3">
-				<div class="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-					<h3 class="mb-3 text-xs font-semibold text-zinc-400 uppercase">Top Listeners</h3>
-					{#if data.discovery.topListeners.length === 0}
-						<p class="text-xs text-zinc-500">No plays this week.</p>
-					{:else}
-						<ol class="space-y-2 text-xs">
-							{#each data.discovery.topListeners as item, idx (item.actorId)}
-								<li class="flex items-center justify-between gap-2">
-									<span class="truncate text-zinc-200">
-										<span class="mr-1.5 text-zinc-500">{idx + 1}.</span>{item.displayName ||
-											item.handle}
-									</span>
-									<span class="shrink-0 font-mono text-zinc-400">{item.playCount}</span>
-								</li>
-							{/each}
-						</ol>
-					{/if}
+			<div>
+				<div class="mb-4 flex items-baseline justify-between gap-2">
+					<h2 class="fs-h2">Listeners on this node</h2>
+					<p class="fs-meta text-[var(--fs-muted)]">
+						{data.recentUsers.length}
+						{data.recentUsers.length === 1 ? 'member' : 'members'}
+					</p>
 				</div>
 
-				<div class="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-					<h3 class="mb-3 text-xs font-semibold text-zinc-400 uppercase">Top Artists</h3>
-					{#if data.discovery.topArtists.length === 0}
-						<p class="text-xs text-zinc-500">No plays this week.</p>
-					{:else}
-						<ol class="space-y-2 text-xs">
-							{#each data.discovery.topArtists as artist, idx (artist.artistName)}
-								<li class="flex items-center justify-between gap-2">
-									<span class="truncate text-zinc-200">
-										<span class="mr-1.5 text-zinc-500">{idx + 1}.</span>{artist.artistName}
-									</span>
-									<span class="shrink-0 font-mono text-zinc-400">{artist.playCount}</span>
-								</li>
-							{/each}
-						</ol>
-					{/if}
-				</div>
-
-				<div class="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-					<h3 class="mb-3 text-xs font-semibold text-zinc-400 uppercase">Top Tracks</h3>
-					{#if data.discovery.topTracks.length === 0}
-						<p class="text-xs text-zinc-500">No plays this week.</p>
-					{:else}
-						<ol class="space-y-2 text-xs">
-							{#each data.discovery.topTracks as track, idx (`${track.artistName}::${track.trackName}`)}
-								<li class="flex items-center justify-between gap-2">
-									<div class="min-w-0">
-										<p class="truncate text-zinc-200">
-											<span class="mr-1.5 text-zinc-500">{idx + 1}.</span>{track.trackName}
-										</p>
-										<p class="truncate pl-4 text-[11px] text-zinc-500">{track.artistName}</p>
-									</div>
-									<span class="shrink-0 font-mono text-zinc-400">{track.playCount}</span>
-								</li>
-							{/each}
-						</ol>
-					{/if}
-				</div>
-			</div>
-
-			<div class="mt-8">
-				<h3 class="text-xs font-semibold tracking-wide text-zinc-400 uppercase">
-					Listeners on this node
-				</h3>
 				{#if data.recentUsers.length === 0}
-					<p class="mt-2 text-xs text-zinc-500">No listeners connected yet.</p>
+					<p class="fs-body text-[var(--fs-muted)]">No local listeners connected yet.</p>
 				{:else}
-					<ul class="mt-3 grid gap-2.5 sm:grid-cols-2">
+					<ul
+						class="fs-panel divide-y divide-[var(--fs-line)] sm:grid sm:grid-cols-2 sm:divide-y-0"
+					>
 						{#each data.recentUsers as listener (listener.username)}
-							<li>
+							<li
+								class="border-b border-[var(--fs-line)] last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0"
+							>
 								<a
 									href={resolve('/users/[identifier]', { identifier: listener.username })}
-									class="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-2.5 hover:border-zinc-700"
+									class="flex items-center gap-3.5 px-4 py-3.5 transition-colors duration-150 hover:bg-[var(--fs-surface-raised)]"
 								>
 									{#if listener.avatarUrl}
 										<img
 											src={listener.avatarUrl}
 											alt={listener.displayName}
-											class="h-8 w-8 rounded-full object-cover"
+											class="h-10 w-10 shrink-0 rounded-full object-cover"
 										/>
+									{:else}
+										<div
+											class="fs-body flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/18 font-bold text-[var(--fs-accent)]"
+										>
+											{listener.username.slice(0, 1).toUpperCase()}
+										</div>
 									{/if}
 									<div class="min-w-0">
-										<p class="truncate text-xs font-medium text-zinc-100">{listener.displayName}</p>
-										<p class="truncate text-[11px] text-zinc-400">{listener.handle}</p>
+										<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+											{listener.displayName || listener.username}
+										</p>
+										<p class="fs-meta truncate text-[var(--fs-muted)]">{listener.handle}</p>
 									</div>
 								</a>
 							</li>

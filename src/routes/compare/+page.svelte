@@ -1,65 +1,62 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
+	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 </script>
 
 <svelte:head>
-	<title>Taste Compatibility — FediScrobble</title>
+	<title>Taste match · FediScrobble</title>
 </svelte:head>
 
-<main class="mx-auto max-w-4xl px-6 py-10 text-zinc-100">
-	<div class="mb-6 flex items-center justify-between">
-		<a href={resolve('/')} class="text-xs text-zinc-400 hover:text-zinc-200">
-			&larr; Home &amp; Leaderboards
-		</a>
-		<a href={resolve('/friends')} class="text-xs text-teal-400 hover:underline">Listening Room</a>
-	</div>
+<main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
+	<section class="fs-panel-warm p-6 sm:p-8">
+		<div class="max-w-2xl">
+			<h1 class="fs-display">Compare crates with any listener</h1>
+			<p class="fs-body mt-2 text-[var(--fs-muted)]">
+				Measure artist and album overlap between any two local usernames or federated handles.
+			</p>
+		</div>
 
-	<section class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-		<h1 class="text-xl font-semibold text-teal-400">Taste Compatibility</h1>
-		<p class="mt-1 text-xs text-zinc-400">
-			Compare listening overlap with any local or federated listener (`alice` or
-			`@friend@other.scrobble.site`).
-		</p>
-
-		<form method="GET" action="/compare" class="mt-4 grid gap-3 sm:grid-cols-12">
-			<input
-				type="text"
-				name="a"
-				required
-				value={data.handleA}
-				placeholder="Listener A (e.g. alice)"
-				class="rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 sm:col-span-4"
-			/>
-			<input
-				type="text"
-				name="b"
-				required
-				value={data.handleB}
-				placeholder="Listener B (e.g. @bob@other.site)"
-				class="rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 sm:col-span-4"
-			/>
-			<select
-				name="period"
-				value={data.period}
-				class="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-200 sm:col-span-2"
-			>
-				<option value="30d">30 days</option>
-				<option value="all">All time</option>
-			</select>
-			<button
-				type="submit"
-				class="rounded-md bg-teal-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-teal-400 sm:col-span-2"
-			>
-				Compare
-			</button>
+		<form method="GET" action="/compare" class="mt-6 grid gap-3 sm:grid-cols-12">
+			<div class="sm:col-span-4">
+				<label for="compare-a" class="sr-only">First listener</label>
+				<input
+					id="compare-a"
+					type="text"
+					name="a"
+					required
+					value={data.handleA}
+					placeholder="First listener (e.g. jcrabapple)"
+					class="fs-input w-full"
+				/>
+			</div>
+			<div class="sm:col-span-4">
+				<label for="compare-b" class="sr-only">Second listener</label>
+				<input
+					id="compare-b"
+					type="text"
+					name="b"
+					required
+					value={data.handleB}
+					placeholder="Second listener (e.g. @friend@music.site)"
+					class="fs-input w-full"
+				/>
+			</div>
+			<div class="sm:col-span-2">
+				<label for="compare-period" class="sr-only">Time window</label>
+				<select id="compare-period" name="period" value={data.period} class="fs-input w-full">
+					<option value="30d">Last 30 days</option>
+					<option value="all">All time</option>
+				</select>
+			</div>
+			<button type="submit" class="fs-btn-primary sm:col-span-2">Compare</button>
 		</form>
 
 		{#if data.errorMessage}
 			<p
-				class="mt-4 rounded-md border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-300"
+				role="alert"
+				class="fs-body mt-4 border-t border-[var(--fs-line)] pt-4 text-[var(--fs-danger)]"
 			>
 				{data.errorMessage}
 			</p>
@@ -67,73 +64,112 @@
 	</section>
 
 	{#if data.comparison}
-		<section class="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-			<div class="flex flex-wrap items-center justify-between gap-4">
-				<div>
-					<p class="text-xs tracking-wide text-zinc-400 uppercase">
-						{data.comparison.period === '30d' ? '30-Day' : 'All-Time'} Compatibility
-					</p>
-					<h2 class="mt-1 text-2xl font-bold text-zinc-100">
-						{data.comparison.score}% <span class="text-teal-400">· {data.comparison.label}</span>
-					</h2>
-					<p class="mt-1 text-xs text-zinc-400">
-						{data.comparison.actorA.displayName} ({data.comparison.actorA.totalScrobbles} plays) &harr;
-						{data.comparison.actorB.displayName} ({data.comparison.actorB.totalScrobbles} plays)
-					</p>
-				</div>
-				<div class="w-full max-w-xs">
-					<div class="h-3 w-full overflow-hidden rounded-full bg-zinc-800">
+		<section class="fs-panel mt-8 p-6 sm:p-8">
+			<div class="flex flex-wrap items-center justify-between gap-6">
+				<div class="flex items-center gap-5">
+					<!-- Accessible conic gauge paired with visible tabular percentage -->
+					<div
+						class="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-full"
+						style={`background: conic-gradient(var(--fs-accent) ${data.comparison.score}%, #1d2636 0)`}
+						aria-hidden="true"
+					>
 						<div
-							class="h-full rounded-full bg-teal-400 transition-all"
-							style={`width: ${data.comparison.score}%`}
-						></div>
+							class="flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-full bg-[var(--fs-surface)]"
+						>
+							<span class="fs-h2 fs-tabular font-bold text-[var(--fs-ink)]">
+								{data.comparison.score}%
+							</span>
+						</div>
+					</div>
+
+					<div>
+						<h2 class="fs-h2">
+							<span class="fs-tabular text-[var(--fs-accent)]">{data.comparison.score}%</span>
+							compatibility · {data.comparison.label}
+						</h2>
+						<p class="fs-body mt-1 text-[var(--fs-muted)]">
+							{data.comparison.period === '30d' ? '30-day window' : 'All-time history'} between
+							<strong class="font-semibold text-[var(--fs-ink)]">
+								{data.comparison.actorA.displayName || data.comparison.actorA.handle}
+							</strong>
+							(<span class="fs-tabular">{data.comparison.actorA.totalScrobbles}</span> spins) and
+							<strong class="font-semibold text-[var(--fs-ink)]">
+								{data.comparison.actorB.displayName || data.comparison.actorB.handle}
+							</strong>
+							(<span class="fs-tabular">{data.comparison.actorB.totalScrobbles}</span> spins).
+						</p>
 					</div>
 				</div>
 			</div>
 
-			<div class="mt-6 grid gap-6 md:grid-cols-2">
-				<div>
-					<h3 class="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
-						Shared Artists
-					</h3>
+			<div class="mt-8 grid gap-10 border-t border-[var(--fs-line)] pt-8 lg:grid-cols-12">
+				<div class="lg:col-span-6">
+					<h3 class="fs-h2 mb-4">Shared artists</h3>
 					{#if data.comparison.sharedArtists.length === 0}
-						<p class="text-xs text-zinc-500">No shared artists in this window yet.</p>
+						<p class="fs-body text-[var(--fs-muted)]">No overlapping artists in this window yet.</p>
 					{:else}
-						<ul
-							class="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-950/50 text-xs"
-						>
+						<ul class="divide-y divide-[var(--fs-line)]">
 							{#each data.comparison.sharedArtists as artist (artist.artistName)}
-								<li class="flex items-center justify-between px-3 py-2">
-									<span class="font-medium text-zinc-200">{artist.artistName}</span>
-									<span class="font-mono text-[11px] text-zinc-400">
-										{artist.playsA} / {artist.playsB}
-									</span>
+								{@const total = Math.max(1, artist.playsA + artist.playsB)}
+								{@const shareA = Math.round((artist.playsA / total) * 100)}
+								<li class="py-3 first:pt-0 last:pb-0">
+									<div class="flex items-baseline justify-between gap-3">
+										<span class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+											{artist.artistName}
+										</span>
+										<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+											<span class="text-[var(--fs-accent)]">{artist.playsA}</span>
+											/
+											<span class="text-[var(--fs-warm)]">{artist.playsB}</span>
+											spins
+										</span>
+									</div>
+									<div class="mt-1.5 flex h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+										<div class="h-full bg-[var(--fs-accent)]" style={`width: ${shareA}%`}></div>
+										<div
+											class="h-full bg-[var(--fs-warm)]/85"
+											style={`width: ${100 - shareA}%`}
+										></div>
+									</div>
 								</li>
 							{/each}
 						</ul>
 					{/if}
 				</div>
 
-				<div>
-					<h3 class="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
-						You Might Like From {data.comparison.actorB.displayName}
+				<div class="lg:col-span-6">
+					<h3 class="fs-h2 mb-4">
+						Fresh picks from {data.comparison.actorB.displayName || data.comparison.actorB.handle}
 					</h3>
 					{#if data.comparison.recommendationsForA.length === 0}
-						<p class="text-xs text-zinc-500">No new artist picks found in this window.</p>
+						<p class="fs-body text-[var(--fs-muted)]">
+							No unplayed artist recommendations found in this window.
+						</p>
 					{:else}
-						<ul
-							class="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-950/50 text-xs"
-						>
+						<ul class="divide-y divide-[var(--fs-line)]">
 							{#each data.comparison.recommendationsForA as rec (rec.artistName)}
-								<li class="flex items-center justify-between px-3 py-2">
-									<div class="min-w-0">
-										<p class="truncate font-medium text-zinc-200">{rec.artistName}</p>
-										{#if rec.sampleAlbum}
-											<p class="truncate text-[11px] text-zinc-500">{rec.sampleAlbum}</p>
-										{/if}
+								<li class="flex items-center justify-between gap-3.5 py-3 first:pt-0 last:pb-0">
+									<div class="flex min-w-0 items-center gap-3.5">
+										<AlbumArt
+											src={rec.coverUrl}
+											alt={rec.sampleAlbum || rec.artistName}
+											seed={`${rec.artistName}:${rec.sampleAlbum || ''}`}
+											sizeClass="h-11 w-11"
+										/>
+										<div class="min-w-0">
+											<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+												{rec.artistName}
+											</p>
+											{#if rec.sampleAlbum}
+												<p class="fs-meta truncate text-[var(--fs-muted)]">
+													Start with {rec.sampleAlbum}
+												</p>
+											{/if}
+										</div>
 									</div>
-									<span class="ml-2 shrink-0 font-mono text-[11px] text-teal-400">
-										{rec.playsB}x
+									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+										{rec.playsB}
+										{rec.playsB === 1 ? 'spin' : 'spins'}
 									</span>
 								</li>
 							{/each}
@@ -143,17 +179,24 @@
 			</div>
 
 			{#if data.comparison.sharedAlbums.length > 0}
-				<div class="mt-6">
-					<h3 class="mb-2 text-xs font-semibold tracking-wide text-zinc-400 uppercase">
-						Shared Albums
-					</h3>
-					<div class="grid gap-3 sm:grid-cols-3">
+				<div class="mt-10 border-t border-[var(--fs-line)] pt-8">
+					<h3 class="fs-h2 mb-4">Shared albums</h3>
+					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
 						{#each data.comparison.sharedAlbums as alb (`${alb.artistName}::${alb.albumName}`)}
-							<div class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs">
-								<p class="truncate font-medium text-zinc-100">{alb.albumName}</p>
-								<p class="truncate text-[11px] text-zinc-400">{alb.artistName}</p>
-								<p class="mt-1 font-mono text-[11px] text-teal-400">
-									{alb.playsA} / {alb.playsB} plays
+							<div class="flex flex-col">
+								<AlbumArt
+									src={alb.coverUrl}
+									alt={`${alb.artistName} · ${alb.albumName}`}
+									seed={`${alb.artistName}:${alb.albumName}`}
+									sizeClass="aspect-square w-full"
+									roundedClass="rounded-xl"
+								/>
+								<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
+									{alb.albumName}
+								</p>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">{alb.artistName}</p>
+								<p class="fs-meta fs-tabular mt-0.5 text-[var(--fs-accent)]">
+									{alb.playsA} / {alb.playsB} spins
 								</p>
 							</div>
 						{/each}

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -25,6 +26,12 @@
 		return `${Math.floor(diffSec / 86400)}d ago`;
 	}
 
+	function extractLocalUsername(uri: string, isLocal: boolean): string | null {
+		if (!isLocal) return null;
+		const match = uri.match(/\/users\/([^/?#]+)$/);
+		return match?.[1] ? decodeURIComponent(match[1]) : null;
+	}
+
 	async function submitFollow(e: SubmitEvent) {
 		e.preventDefault();
 		if (!followInput.trim()) return;
@@ -45,7 +52,7 @@
 				followMsg = body.message || `Follow failed (${res.status})`;
 				return;
 			}
-			followMsg = `Followed ${body.targetHandle} (${body.state})`;
+			followMsg = `Followed ${body.targetHandle} (${body.state}).`;
 			followInput = '';
 			await invalidateAll();
 		} catch (err) {
@@ -80,7 +87,7 @@
 				relayMsg = body.message || `Relay failed (${res.status})`;
 				return;
 			}
-			relayMsg = `Subscribed to ${body.relayUri}`;
+			relayMsg = `Subscribed to ${body.relayUri}.`;
 			relayInput = '';
 			await invalidateAll();
 		} catch (err) {
@@ -119,7 +126,7 @@
 				atprotoMsg = body.message || `ATProto pull failed (${res.status})`;
 				return;
 			}
-			atprotoMsg = `Pulled ${body.imported ?? 0} plays from ${body.friendHandle} into your Listening Room!`;
+			atprotoMsg = `Pulled ${body.imported ?? 0} plays from ${body.friendHandle} into your room.`;
 			atprotoFriendInput = '';
 			await invalidateAll();
 		} catch (err) {
@@ -131,62 +138,63 @@
 </script>
 
 <svelte:head>
-	<title>Listening Room — FediScrobble</title>
+	<title>Listening room · FediScrobble</title>
 </svelte:head>
 
-<main class="mx-auto max-w-5xl px-6 py-10 text-zinc-100">
-	<div class="mb-6 flex items-center justify-between">
-		<a href={resolve('/')} class="text-xs text-zinc-400 hover:text-zinc-200">
-			&larr; Home &amp; Leaderboards
-		</a>
-		<a
-			href={resolve('/users/[identifier]', { identifier: data.user.username })}
-			class="text-xs text-teal-400 hover:underline"
-		>
-			{data.user.handle}
-		</a>
-	</div>
-
-	<section class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-		<div class="flex items-center justify-between">
+<main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
+	<section class="fs-panel-warm p-6 sm:p-8">
+		<div class="flex flex-wrap items-baseline justify-between gap-3">
 			<div>
-				<h1 class="text-lg font-semibold text-teal-400">Live Listening Room</h1>
-				<p class="text-xs text-zinc-400">Everyone you follow who is spinning a track right now.</p>
+				<h1 class="fs-display">Listening room</h1>
+				<p class="fs-body mt-2 text-[var(--fs-muted)]">
+					Everyone in your circle who has a record on the turntable right now.
+				</p>
 			</div>
-			<span class="rounded-full bg-teal-500/15 px-2.5 py-0.5 text-xs font-medium text-teal-300">
-				{data.feed.listeningRoom.length} live
-			</span>
+			<p class="fs-body fs-tabular font-semibold text-[var(--fs-accent)]">
+				{data.feed.listeningRoom.length} spinning now
+			</p>
 		</div>
 
 		{#if data.feed.listeningRoom.length === 0}
-			<p class="mt-4 text-sm text-zinc-500">
-				Nobody in your circle is playing music right this second.
+			<p class="fs-body mt-6 border-t border-[var(--fs-line)] pt-5 text-[var(--fs-muted)]">
+				Quiet in the room right this moment. Recent spins from everyone you follow appear below.
 			</p>
 		{:else}
-			<div class="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+			<div
+				class="mt-6 grid gap-5 border-t border-[var(--fs-line)] pt-6 sm:grid-cols-2 lg:grid-cols-3"
+			>
 				{#each data.feed.listeningRoom as item (item.actorId)}
-					<div
-						class="flex items-center gap-3 rounded-lg border border-teal-500/30 bg-zinc-950/70 p-3"
-					>
-						{#if item.coverUrl}
-							<img
-								src={item.coverUrl}
-								alt={item.albumName || item.trackName}
-								class="h-12 w-12 shrink-0 rounded object-cover"
-							/>
-						{:else}
-							<div
-								class="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-teal-950 text-[10px] font-bold text-teal-400"
-							>
-								LIVE
-							</div>
-						{/if}
+					{@const localUser = extractLocalUsername(item.uri, item.isLocal)}
+					<div class="flex items-center gap-4">
+						<AlbumArt
+							src={item.coverUrl}
+							alt={item.albumName || item.trackName}
+							seed={`${item.artistName}:${item.albumName || item.trackName}`}
+							sizeClass="h-14 w-14"
+							spinning={true}
+						/>
 						<div class="min-w-0">
-							<p class="truncate text-xs font-semibold text-zinc-100">{item.trackName}</p>
-							<p class="truncate text-[11px] text-zinc-400">{item.artistName}</p>
-							<p class="mt-0.5 truncate text-[11px] text-teal-400">
-								{item.displayName || item.handle}
-							</p>
+							<div class="flex items-center gap-1.5">
+								<span class="inline-flex items-end gap-0.5" aria-hidden="true">
+									<span class="fs-eq-bar"></span>
+									<span class="fs-eq-bar"></span>
+									<span class="fs-eq-bar"></span>
+								</span>
+								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">{item.trackName}</p>
+							</div>
+							<p class="fs-meta truncate text-[var(--fs-muted)]">{item.artistName}</p>
+							{#if localUser}
+								<a
+									href={resolve('/users/[identifier]', { identifier: localUser })}
+									class="fs-meta inline-block max-w-full truncate font-medium text-[var(--fs-accent)] hover:underline"
+								>
+									{item.displayName || item.handle}
+								</a>
+							{:else}
+								<p class="fs-meta truncate text-[var(--fs-accent)]">
+									{item.displayName || item.handle}
+								</p>
+							{/if}
 						</div>
 					</div>
 				{/each}
@@ -194,92 +202,110 @@
 		{/if}
 	</section>
 
-	<div class="mt-8 grid gap-8 lg:grid-cols-12">
+	<div class="mt-10 grid gap-10 lg:grid-cols-12">
 		<section class="lg:col-span-7">
-			<h2 class="mb-3 text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-				Friends' Recent Listens
-			</h2>
+			<h2 class="fs-h2 mb-4">Recent spins from friends</h2>
 			{#if data.feed.recentPlays.length === 0}
-				<p class="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 text-sm text-zinc-500">
-					Follow friends on this node or other FediScrobble / Pleroma instances to see their plays
-					here.
-				</p>
+				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+					Follow listeners on this node or other federated music servers to fill your room feed.
+				</div>
 			{:else}
-				<ul class="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
+				<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 					{#each data.feed.recentPlays as play (play.id)}
-						<li class="flex items-center justify-between gap-3 px-4 py-3">
-							<div class="flex min-w-0 items-center gap-3">
-								{#if play.coverUrl}
-									<img
-										src={play.coverUrl}
-										alt={play.albumName || play.trackName}
-										class="h-10 w-10 shrink-0 rounded object-cover"
-									/>
-								{:else}
-									<div class="h-10 w-10 shrink-0 rounded bg-zinc-800"></div>
-								{/if}
+						{@const localUser = extractLocalUsername(play.actorUri, play.isLocal)}
+						<li class="flex items-center justify-between gap-3.5 px-4 py-3.5">
+							<div class="flex min-w-0 items-center gap-3.5">
+								<AlbumArt
+									src={play.coverUrl}
+									alt={play.albumName || play.trackName}
+									seed={`${play.artistName}:${play.albumName || play.trackName}`}
+									sizeClass="h-11 w-11"
+								/>
 								<div class="min-w-0">
-									<p class="truncate text-sm font-medium text-zinc-100">{play.trackName}</p>
-									<p class="truncate text-xs text-zinc-400">
+									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+										{play.trackName}
+									</p>
+									<p class="fs-meta truncate text-[var(--fs-muted)]">
 										{play.artistName}
 										{#if play.albumName}
-											<span class="text-zinc-500"> · {play.albumName}</span>
+											<span> · {play.albumName}</span>
 										{/if}
 									</p>
-									<p class="truncate text-[11px] text-teal-400">
-										{play.actorDisplayName || play.actorHandle}
+									<p class="fs-meta truncate">
+										{#if localUser}
+											<a
+												href={resolve('/users/[identifier]', { identifier: localUser })}
+												class="font-medium text-[var(--fs-accent)] hover:underline"
+											>
+												{play.actorDisplayName || play.actorHandle}
+											</a>
+										{:else}
+											<span class="text-[var(--fs-accent)]">
+												{play.actorDisplayName || play.actorHandle}
+											</span>
+										{/if}
 										{#if play.visibility !== 'public'}
-											<span class="ml-1 text-zinc-500">({play.visibility})</span>
+											<span class="text-[var(--fs-muted)]"> · {play.visibility}</span>
 										{/if}
 									</p>
 								</div>
 							</div>
-							<span class="shrink-0 text-xs text-zinc-500">{formatTimeAgo(play.listenedAt)}</span>
+							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+								{formatTimeAgo(play.listenedAt)}
+							</span>
 						</li>
 					{/each}
 				</ul>
 			{/if}
 		</section>
 
-		<aside class="space-y-6 lg:col-span-5">
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold text-zinc-200">Follow a Listener</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Enter a local username or remote handle (<code>@alice@other.scrobble.site</code>).
+		<aside class="space-y-8 lg:col-span-5">
+			<section class="fs-panel p-5">
+				<h2 class="fs-h2">Follow a listener</h2>
+				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Enter a local username or federated handle such as <code>@alice@scrobble.example</code>.
 				</p>
-				<form onsubmit={submitFollow} class="mt-3 flex gap-2">
+				<form onsubmit={submitFollow} class="mt-4 flex gap-2.5">
 					<input
 						type="text"
 						bind:value={followInput}
 						placeholder="@friend@scrobble.example"
-						class="flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+						class="fs-input min-w-0 flex-1"
 					/>
-					<button
-						type="submit"
-						disabled={followLoading}
-						class="rounded-md bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
-					>
+					<button type="submit" disabled={followLoading} class="fs-btn-primary shrink-0">
 						Follow
 					</button>
 				</form>
 				{#if followMsg}
-					<p class="mt-2 text-xs text-teal-300">{followMsg}</p>
+					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{followMsg}</p>
 				{/if}
 
 				{#if data.feed.following.length > 0}
-					<ul class="mt-4 divide-y divide-zinc-800 text-xs">
+					<ul class="mt-5 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
 						{#each data.feed.following as f (f.followId)}
-							<li class="flex items-center justify-between py-2">
+							{@const localUser = extractLocalUsername(f.uri, f.isLocal)}
+							<li class="flex items-center justify-between gap-3 py-2.5">
 								<div class="min-w-0">
-									<p class="truncate font-medium text-zinc-200">{f.displayName || f.handle}</p>
-									<p class="truncate text-[11px] text-zinc-500">
+									{#if localUser}
+										<a
+											href={resolve('/users/[identifier]', { identifier: localUser })}
+											class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+										>
+											{f.displayName || f.handle}
+										</a>
+									{:else}
+										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+											{f.displayName || f.handle}
+										</p>
+									{/if}
+									<p class="fs-meta truncate text-[var(--fs-muted)]">
 										{f.handle} · {f.state}
 									</p>
 								</div>
 								<button
 									type="button"
 									onclick={() => unfollow(f.followId)}
-									class="ml-2 text-[11px] text-zinc-400 hover:text-rose-400"
+									class="fs-meta shrink-0 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
 								>
 									Unfollow
 								</button>
@@ -287,75 +313,66 @@
 						{/each}
 					</ul>
 				{/if}
-			</div>
+			</section>
 
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold text-zinc-200">Pull Bluesky / teal.fm Friend</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Pull public <code>fm.teal.feed.play</code> records from any ATProto handle into your Listening
-					Room.
+			<section class="fs-panel p-5">
+				<h2 class="fs-h2">Follow a Bluesky or teal.fm friend</h2>
+				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Pull public <code>fm.teal.feed.play</code> records from any ATProto handle straight into your
+					listening room.
 				</p>
-				<form onsubmit={pullAtProtoFriend} class="mt-3 flex gap-2">
+				<form onsubmit={pullAtProtoFriend} class="mt-4 flex gap-2.5">
 					<input
 						type="text"
 						bind:value={atprotoFriendInput}
 						placeholder="alice.bsky.social"
-						class="flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+						class="fs-input min-w-0 flex-1"
 					/>
-					<button
-						type="submit"
-						disabled={atprotoLoading}
-						class="rounded-md border border-teal-500/50 px-3 py-1.5 text-xs font-semibold text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
-					>
-						Pull
+					<button type="submit" disabled={atprotoLoading} class="fs-btn-ghost shrink-0">
+						Pull plays
 					</button>
 				</form>
 				{#if atprotoMsg}
-					<p class="mt-2 text-xs text-teal-300">{atprotoMsg}</p>
+					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{atprotoMsg}</p>
 				{/if}
-			</div>
+			</section>
 
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold text-zinc-200">ActivityPub Music Relays</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Subscribe to a Music Relay to syndicate public plays into the global "Just Played" ticker
-					and leaderboards.
+			<section class="fs-panel p-5">
+				<h2 class="fs-h2">Music relays</h2>
+				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Syndicate public ActivityPub <code>Listen</code> activities into the club feed and weekly charts.
 				</p>
 				{#if data.user.isAdmin}
-					<form onsubmit={submitRelay} class="mt-3 flex gap-2">
+					<form onsubmit={submitRelay} class="mt-4 flex gap-2.5">
 						<input
 							type="url"
 							bind:value={relayInput}
 							placeholder="https://relay.example/actor"
-							class="flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+							class="fs-input min-w-0 flex-1"
 						/>
-						<button
-							type="submit"
-							disabled={relayLoading}
-							class="rounded-md border border-teal-500/50 px-3 py-1.5 text-xs font-semibold text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
-						>
-							Add
+						<button type="submit" disabled={relayLoading} class="fs-btn-ghost shrink-0">
+							Subscribe
 						</button>
 					</form>
 				{:else}
-					<p class="mt-2 text-[11px] text-zinc-500">
-						Only instance admins can add or remove Music Relays.
+					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+						Instance administrators manage active relay subscriptions for this node.
 					</p>
 				{/if}
 				{#if relayMsg}
-					<p class="mt-2 text-xs text-teal-300">{relayMsg}</p>
+					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{relayMsg}</p>
 				{/if}
 
 				{#if data.feed.relays.length > 0}
-					<ul class="mt-4 divide-y divide-zinc-800 text-xs">
+					<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
 						{#each data.feed.relays as r (r.id)}
-							<li class="flex items-center justify-between gap-2 py-2">
-								<span class="truncate text-zinc-300">{r.relayUri}</span>
+							<li class="fs-meta flex items-center justify-between gap-2 py-2.5">
+								<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
 								{#if data.user.isAdmin}
 									<button
 										type="button"
 										onclick={() => removeRelay(r.id)}
-										class="shrink-0 text-[11px] text-zinc-400 hover:text-rose-400"
+										class="shrink-0 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
 									>
 										Remove
 									</button>
@@ -364,7 +381,7 @@
 						{/each}
 					</ul>
 				{/if}
-			</div>
+			</section>
 		</aside>
 	</div>
 </main>

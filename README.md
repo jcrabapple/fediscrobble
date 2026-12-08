@@ -37,13 +37,13 @@ No new username or password required. Visit your FediScrobble instance, enter yo
 
 Click **Generate Scrobble Token** on the home page, then paste it into any supported client:
 
-| Player / Bridge                                                                                                       | Protocol               | Endpoint                                                                             |
-| --------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------ |
-| **Pano Scrobbler**, **Web Scrobbler**, **Navidrome**, **Jellyfin**, **Feishin**, **Symfonium**, **`multi-scrobbler`** | ListenBrainz v1        | `https://your-host` (`Authorization: Token <token>`)                                 |
-| **Plex Media Server**                                                                                                 | Plex Webhook           | `https://your-host/api/webhooks/plex?token=<token>`                                  |
-| **`mpdscribble`**, **Audacious**, legacy Last.fm scrobblers                                                           | Audioscrobbler `/2.0/` | `https://your-host/2.0/` (password = your scrobble token, or pass token as `sk`)     |
-| **Last.fm History**                                                                                                   | CSV or Last.fm API     | Profile → **Import & Data Portability** (imports quietly without spamming followers) |
-| **Bluesky / teal.fm (`fm.teal.feed.play`)**                                                                           | Two-way ATProto Bridge | Profile → **ATProto ↔ ActivityPub Bridge**                                           |
+| Player / Bridge                                                                                                       | Protocol                                                                          | Endpoint                                                                             |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| **Pano Scrobbler**, **Web Scrobbler**, **Navidrome**, **Jellyfin**, **Feishin**, **Symfonium**, **`multi-scrobbler`** | ListenBrainz v1 (submit, recents, now-playing, following, charts, loves & delete) | `https://your-host` (`Authorization: Token <token>`)                                 |
+| **Plex Media Server**                                                                                                 | Plex Webhook                                                                      | `https://your-host/api/webhooks/plex?token=<token>`                                  |
+| **`mpdscribble`**, **Audacious**, legacy Last.fm scrobblers                                                           | Audioscrobbler `/2.0/`                                                            | `https://your-host/2.0/` (password = your scrobble token, or pass token as `sk`)     |
+| **Last.fm History**                                                                                                   | CSV or Last.fm API                                                                | Profile → **Import & Data Portability** (imports quietly without spamming followers) |
+| **Bluesky / teal.fm (`fm.teal.feed.play`)**                                                                           | Two-way ATProto Bridge                                                            | Profile → **ATProto ↔ ActivityPub Bridge**                                           |
 
 All incoming plays pass through **±120-second deduplication** and edition-suffix normalization (so _"Remastered 2011"_ and _"Deluxe Edition"_ don't fragment your charts). Cover art is automatically resolved via MusicBrainz + Cover Art Archive with a Deezer fallback.
 

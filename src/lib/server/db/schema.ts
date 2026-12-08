@@ -134,6 +134,7 @@ export const scrobbles = sqliteTable(
 		artistName: text('artist_name').notNull(),
 		albumName: text('album_name').notNull().default(''),
 		normalizedTrackKey: text('normalized_track_key').notNull(),
+		recordingMbid: text('recording_mbid'),
 		durationMs: integer('duration_ms'),
 		visibility: text('visibility').notNull().default('public'),
 		source: text('source').notNull().default('listenbrainz'),
@@ -216,3 +217,31 @@ export const lastfmSessions = sqliteTable('lastfm_sessions', {
 		.notNull()
 		.$defaultFn(() => new Date())
 });
+
+export const trackFeedback = sqliteTable(
+	'track_feedback',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		normalizedTrackKey: text('normalized_track_key').notNull(),
+		trackName: text('track_name').notNull(),
+		artistName: text('artist_name').notNull(),
+		albumName: text('album_name').notNull().default(''),
+		durationMs: integer('duration_ms'),
+		recordingMbid: text('recording_mbid'),
+		recordingMsid: text('recording_msid').notNull(),
+		releaseMbid: text('release_mbid'),
+		score: integer('score').notNull().default(1),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [
+		uniqueIndex('track_feedback_actor_track_idx').on(table.actorId, table.normalizedTrackKey),
+		index('track_feedback_actor_created_idx').on(table.actorId, table.createdAt)
+	]
+);

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -14,6 +15,9 @@
 	let sharingKey = $state<string | null>(null);
 	let shareStatus = $state<string | null>(null);
 	let alsoPostMastodon = $state(true);
+
+	let studioTab = $state<'collage' | 'embeds' | 'portability' | 'bridges'>('collage');
+	let copiedKey = $state<string | null>(null);
 
 	let collageSize = $state<3 | 4 | 5>(3);
 	let collageLabels = $state(true);
@@ -67,6 +71,9 @@
 		}
 	});
 
+	let shortProfileUrl = $derived(
+		`${data.publicOrigin}/@${encodeURIComponent(data.profile.username)}`
+	);
 	let collageImageUrl = $derived(
 		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}`
 	);
@@ -80,8 +87,10 @@
 		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/at?ts=2026-12-08T17:15:00Z`
 	);
 	let pillSnippet = $derived(
-		`<fediscrobble-pill origin="${data.publicOrigin}" handle="${data.profile.username}" ts="2026-12-08T17:15:00Z"></fediscrobble-pill>`
+		`<fediscrobble-pill origin="${data.publicOrigin}" handle="${data.profile.username}"></fediscrobble-pill>`
 	);
+
+	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
 
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
@@ -90,6 +99,35 @@
 		if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
 		if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
 		return `${Math.floor(diffSec / 86400)}d ago`;
+	}
+
+	async function copyText(key: string, value: string) {
+		try {
+			await navigator.clipboard.writeText(value);
+			copiedKey = key;
+			setTimeout(() => {
+				if (copiedKey === key) copiedKey = null;
+			}, 1800);
+		} catch {
+			copiedKey = null;
+		}
+	}
+
+	const ownerStudioTabs = [
+		{ id: 'collage', label: 'Collage & digest' },
+		{ id: 'embeds', label: 'Mastodon pill & embeds' },
+		{ id: 'portability', label: 'Import & export' },
+		{ id: 'bridges', label: 'Bridges & migration' }
+	] as const;
+
+	function handleStudioTabKeydown(e: KeyboardEvent, index: number) {
+		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+		e.preventDefault();
+		const dir = e.key === 'ArrowRight' ? 1 : -1;
+		const nextIndex = (index + dir + ownerStudioTabs.length) % ownerStudioTabs.length;
+		const next = ownerStudioTabs[nextIndex];
+		studioTab = next.id;
+		document.getElementById(`studio-tab-${next.id}`)?.focus();
 	}
 
 	function openFeaturedEditor() {
@@ -141,8 +179,8 @@
 			}
 			const body = (await res.json()) as { mastodonUrl?: string | null };
 			shareStatus = body.mastodonUrl
-				? `Shared spin to Fediverse & ${data.profile.instanceDomain}!`
-				: 'Shared spin to ActivityPub followers!';
+				? `Shared spin to Fediverse and ${data.profile.instanceDomain}.`
+				: 'Shared spin to ActivityPub followers.';
 		} catch (err) {
 			shareStatus = err instanceof Error ? err.message : 'Share error';
 		} finally {
@@ -174,8 +212,8 @@
 				return;
 			}
 			collageMsg = body.mastodonUrl
-				? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to Fediverse & ${data.profile.instanceDomain}!`
-				: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to ActivityPub followers!`;
+				? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to Fediverse and ${data.profile.instanceDomain}.`
+				: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to ActivityPub followers.`;
 		} catch (err) {
 			collageMsg = err instanceof Error ? err.message : 'Collage publish error';
 		} finally {
@@ -318,7 +356,7 @@
 				return;
 			}
 			atAppPassword = '';
-			atMsg = `Connected ATProto bridge for ${body.mirror?.handle ?? atHandle}!`;
+			atMsg = `Connected ATProto bridge for ${body.mirror?.handle ?? atHandle}.`;
 			await invalidateAll();
 		} catch (err) {
 			atMsg = err instanceof Error ? err.message : 'Network error';
@@ -428,17 +466,17 @@
 </script>
 
 <svelte:head>
-	<title>{data.profile.displayName} — FediScrobble</title>
+	<title>{data.profile.displayName || data.profile.username} · FediScrobble</title>
 	<link rel="alternate" type="application/activity+json" href={data.profile.uri} />
 	<link rel="me" href={data.profile.mastodonActorUri} />
 	<meta property="og:type" content="profile" />
 	<meta
 		property="og:title"
-		content={`${data.profile.displayName} (${data.profile.handle}) — FediScrobble`}
+		content={`${data.profile.displayName} (${data.profile.handle}) · FediScrobble`}
 	/>
 	<meta
 		property="og:description"
-		content={`${data.stats.totalScrobbles} scrobbles on FediScrobble — federated music tracking across ActivityPub.`}
+		content={`${data.stats.totalScrobbles} scrobbles on FediScrobble, federated across ActivityPub.`}
 	/>
 	<meta
 		property="og:url"
@@ -451,88 +489,76 @@
 	<meta name="twitter:card" content="summary_large_image" />
 </svelte:head>
 
-<main class="mx-auto max-w-4xl px-6 py-10 text-zinc-100">
-	<div class="flex items-center justify-between">
-		<a href={resolve('/')} class="text-xs text-zinc-400 hover:text-zinc-200">&larr; FediScrobble</a>
-		{#if data.isOwner}
-			<label class="flex items-center gap-2 text-xs text-zinc-400">
-				<input type="checkbox" bind:checked={alsoPostMastodon} class="rounded border-zinc-700" />
-				Also cross-post "Share Spin" to {data.profile.instanceDomain}
-			</label>
-		{/if}
-	</div>
-
+<main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	{#if shareStatus}
 		<div
-			class="mt-3 rounded-lg border border-teal-500/40 bg-teal-950/40 px-4 py-2 text-xs text-teal-300"
+			role="status"
+			class="fs-meta mb-5 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-3 text-[var(--fs-accent)]"
 		>
 			{shareStatus}
 		</div>
 	{/if}
 
-	<section class="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
+	<!-- Listener Profile Header -->
+	<section class="fs-panel-warm p-6 sm:p-8">
 		{#if data.profile.movedToUri && /^https?:\/\//i.test(data.profile.movedToUri)}
-			<div
-				class="mb-4 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200"
-			>
-				This listener has migrated via ActivityPub <code>Move</code> to
+			<div class="fs-meta mb-5 border-b border-[var(--fs-line)] pb-4 text-[var(--fs-gold)]">
+				This listener migrated via ActivityPub <code>Move</code> to
 				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="underline">
 					{data.profile.movedToUri}
 				</a>.
 			</div>
 		{/if}
 
-		{#if data.tasteWithViewer && data.viewerUsername}
-			<div
-				class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-500/30 bg-teal-950/25 px-4 py-2.5 text-xs"
-			>
-				<div>
-					<span class="font-semibold text-teal-300">
-						{data.tasteWithViewer.score}% Taste Match ({data.tasteWithViewer.label})
-					</span>
-					{#if data.tasteWithViewer.sharedArtists.length > 0}
-						<span class="ml-2 text-zinc-400">
-							Shared: {data.tasteWithViewer.sharedArtists
-								.slice(0, 3)
-								.map((a) => a.artistName)
-								.join(', ')}
-						</span>
-					{/if}
-				</div>
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={`/compare?a=${encodeURIComponent(data.viewerUsername)}&b=${encodeURIComponent(data.profile.username)}`}
-					class="font-medium text-teal-400 hover:underline"
-				>
-					Full comparison &rarr;
-				</a>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-			</div>
-		{/if}
-
-		<div class="flex flex-wrap items-center justify-between gap-4">
-			<div class="flex items-center gap-4">
+		<div class="flex flex-wrap items-start justify-between gap-6">
+			<div class="flex items-start gap-4 sm:gap-5">
 				{#if data.profile.avatarUrl}
 					<img
 						src={data.profile.avatarUrl}
 						alt={data.profile.displayName}
-						class="h-14 w-14 rounded-full border border-zinc-700 object-cover"
+						class="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/40 sm:h-20 sm:w-20"
 					/>
+				{:else}
+					<div
+						class="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-2xl font-bold text-[var(--fs-accent)] sm:h-20 sm:w-20"
+					>
+						{data.profile.username.slice(0, 1).toUpperCase()}
+					</div>
 				{/if}
-				<div>
-					<h1 class="text-xl font-semibold">{data.profile.displayName}</h1>
-					<p class="text-sm text-teal-400">{data.profile.handle}</p>
-					<p class="mt-0.5 text-xs text-zinc-400">{data.profile.summary}</p>
+
+				<div class="min-w-0">
+					<h1 class="fs-display">{data.profile.displayName || data.profile.username}</h1>
+					<p class="fs-body mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+						<span class="font-medium text-[var(--fs-accent)]">{data.profile.handle}</span>
+						{#if /^https?:\/\//i.test(data.profile.mastodonActorUri)}
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={data.profile.mastodonActorUri}
+								target="_blank"
+								rel="me noopener noreferrer"
+								class="fs-meta text-[var(--fs-muted)] underline decoration-[var(--fs-control-border)] underline-offset-4 hover:text-[var(--fs-ink)]"
+							>
+								Fediverse profile on {data.profile.instanceDomain}
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						{/if}
+					</p>
+					{#if data.profile.summary}
+						<p class="fs-meta mt-2 max-w-[62ch] text-[var(--fs-muted)]">{data.profile.summary}</p>
+					{/if}
 				</div>
 			</div>
-			<div class="text-right">
-				<p class="text-2xl font-semibold text-zinc-100">{data.stats.totalScrobbles}</p>
-				<p class="text-xs text-zinc-400">scrobbles</p>
+
+			<div class="flex flex-col items-start sm:items-end">
+				<p class="fs-tabular text-3xl font-bold tracking-tight text-[var(--fs-ink)]">
+					{data.stats.totalScrobbles.toLocaleString()}
+				</p>
+				<p class="fs-meta text-[var(--fs-muted)]">total spins</p>
 				{#if data.isOwner}
 					<button
 						type="button"
 						onclick={openFeaturedEditor}
-						class="mt-1 text-xs text-teal-400 hover:underline"
+						class="fs-meta mt-2 font-medium text-[var(--fs-accent)] hover:underline"
 					>
 						{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
 					</button>
@@ -541,26 +567,21 @@
 		</div>
 
 		{#if data.featured}
-			<div class="mt-4 rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3">
-				<p class="text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
-					Featured {data.featured.type}
-				</p>
-				<p class="text-sm font-medium text-zinc-100">
-					{data.featured.title}
+			<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
+				<p class="fs-meta font-medium text-[var(--fs-muted)]">
+					Pinned {data.featured.type}:
+					<strong class="font-semibold text-[var(--fs-ink)]">{data.featured.title}</strong>
 					{#if data.featured.subtitle}
-						<span class="text-zinc-400"> — {data.featured.subtitle}</span>
+						<span> · {data.featured.subtitle}</span>
 					{/if}
 				</p>
 			</div>
 		{/if}
 
 		{#if showPinFeatured && data.isOwner}
-			<div class="mt-4 space-y-2 rounded-lg border border-zinc-700 bg-zinc-950 p-4 text-xs">
-				<div class="flex gap-2">
-					<select
-						bind:value={featType}
-						class="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-200"
-					>
+			<div class="mt-5 border-t border-[var(--fs-line)] pt-5">
+				<div class="grid gap-3 sm:grid-cols-12">
+					<select bind:value={featType} aria-label="Featured type" class="fs-input sm:col-span-2">
 						<option value="album">Album</option>
 						<option value="track">Track</option>
 						<option value="artist">Artist</option>
@@ -568,39 +589,41 @@
 					<input
 						type="text"
 						bind:value={featTitle}
-						placeholder="Title (e.g. Peripheral Vision)"
-						class="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-100"
+						placeholder="Title (e.g. Even In Arcadia)"
+						class="fs-input sm:col-span-5"
 					/>
 					<input
 						type="text"
 						bind:value={featSubtitle}
-						placeholder="Artist / note (e.g. Turnover)"
-						class="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-100"
+						placeholder="Artist or note (e.g. Sleep Token)"
+						class="fs-input sm:col-span-5"
 					/>
 				</div>
-				<div class="flex gap-2">
+				<div class="mt-3 flex flex-wrap gap-2.5">
 					<button
 						type="button"
 						disabled={featSaving || !featTitle.trim()}
 						onclick={() => saveFeatured(false)}
-						class="rounded bg-teal-500 px-3 py-1 font-semibold text-zinc-950 disabled:opacity-50"
+						class="fs-btn-primary"
 					>
-						Save Pick
+						Save featured pick
 					</button>
 					{#if data.featured}
 						<button
 							type="button"
 							disabled={featSaving}
 							onclick={() => saveFeatured(true)}
-							class="rounded border border-zinc-700 px-3 py-1 text-rose-400"
+							class="fs-btn-ghost text-[var(--fs-danger)]"
 						>
-							Clear
+							Clear pick
 						</button>
 					{/if}
 					<button
 						type="button"
-						onclick={() => (showPinFeatured = false)}
-						class="rounded border border-zinc-800 px-3 py-1 text-zinc-400"
+						onclick={() => {
+							showPinFeatured = false;
+						}}
+						class="fs-btn-ghost"
 					>
 						Cancel
 					</button>
@@ -610,33 +633,32 @@
 
 		{#if data.stats.nowPlaying}
 			<div
-				class="mt-5 flex items-center justify-between gap-4 rounded-lg border border-teal-500/40 bg-teal-950/30 p-4"
+				class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
 			>
 				<div class="flex min-w-0 items-center gap-4">
-					{#if data.stats.nowPlaying.coverUrl}
-						<img
-							src={data.stats.nowPlaying.coverUrl}
-							alt={data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}
-							class="h-12 w-12 rounded object-cover"
-						/>
-					{:else}
-						<div
-							class="flex h-12 w-12 items-center justify-center rounded bg-zinc-800 text-xs text-teal-400"
-						>
-							LIVE
-						</div>
-					{/if}
+					<AlbumArt
+						src={data.stats.nowPlaying.coverUrl}
+						alt={data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}
+						seed={`${data.stats.nowPlaying.artistName}:${data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}`}
+						sizeClass="h-14 w-14"
+						spinning={true}
+					/>
 					<div class="min-w-0">
-						<p class="text-[11px] font-semibold tracking-wider text-teal-400 uppercase">
-							Now Playing
-						</p>
-						<p class="truncate text-sm font-medium text-zinc-100">
+						<div class="fs-meta flex items-center gap-2 font-semibold text-[var(--fs-warm)]">
+							<span class="inline-flex items-end gap-0.5" aria-hidden="true">
+								<span class="fs-eq-bar"></span>
+								<span class="fs-eq-bar"></span>
+								<span class="fs-eq-bar"></span>
+							</span>
+							<span>Spinning right now</span>
+						</div>
+						<p class="fs-body mt-0.5 truncate font-semibold text-[var(--fs-ink)]">
 							{data.stats.nowPlaying.trackName}
 						</p>
-						<p class="truncate text-xs text-zinc-300">
+						<p class="fs-meta truncate text-[var(--fs-muted)]">
 							{data.stats.nowPlaying.artistName}
 							{#if data.stats.nowPlaying.albumName}
-								<span class="text-zinc-500"> · {data.stats.nowPlaying.albumName}</span>
+								<span> · {data.stats.nowPlaying.albumName}</span>
 							{/if}
 						</p>
 					</div>
@@ -647,62 +669,190 @@
 						type="button"
 						disabled={sharingKey === 'now'}
 						onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
-						class="shrink-0 rounded-md bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+						class="fs-btn-primary shrink-0"
 					>
-						{sharingKey === 'now' ? 'Sharing...' : 'Share Spin'}
+						{sharingKey === 'now' ? 'Sharing...' : 'Share spin'}
 					</button>
 				{/if}
 			</div>
 		{/if}
 
-		<div class="mt-5 grid gap-3 border-t border-zinc-800 pt-4 sm:grid-cols-4">
-			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
-				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Current Streak</p>
-				<p class="text-base font-semibold text-teal-300">{data.milestones.currentStreakDays}d</p>
+		{#if data.tasteWithViewer && data.viewerUsername}
+			<div
+				class="fs-meta mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--fs-line)] pt-4"
+			>
+				<p class="text-[var(--fs-muted)]">
+					<strong class="fs-tabular font-semibold text-[var(--fs-accent)]">
+						{data.tasteWithViewer.score}% taste match
+					</strong>
+					<span> ({data.tasteWithViewer.label})</span>
+					{#if data.tasteWithViewer.sharedArtists.length > 0}
+						<span>
+							· Shared favorites: {data.tasteWithViewer.sharedArtists
+								.slice(0, 3)
+								.map((a) => a.artistName)
+								.join(', ')}
+						</span>
+					{/if}
+				</p>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={`/compare?a=${encodeURIComponent(data.viewerUsername)}&b=${encodeURIComponent(data.profile.username)}`}
+					class="font-semibold text-[var(--fs-accent)] hover:underline"
+				>
+					Compare full crates
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
-			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
-				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Best Streak</p>
-				<p class="text-base font-semibold text-zinc-100">{data.milestones.longestStreakDays}d</p>
+		{/if}
+
+		<dl class="mt-6 grid grid-cols-2 gap-4 border-t border-[var(--fs-line)] pt-5 sm:grid-cols-4">
+			<div>
+				<dt class="fs-meta text-[var(--fs-muted)]">Current streak</dt>
+				<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-accent)]">
+					{data.milestones.currentStreakDays}
+					{data.milestones.currentStreakDays === 1 ? 'day' : 'days'}
+				</dd>
 			</div>
-			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
-				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Unique Artists</p>
-				<p class="text-base font-semibold text-zinc-100">{data.milestones.uniqueArtists}</p>
+			<div>
+				<dt class="fs-meta text-[var(--fs-muted)]">Longest streak</dt>
+				<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-ink)]">
+					{data.milestones.longestStreakDays}
+					{data.milestones.longestStreakDays === 1 ? 'day' : 'days'}
+				</dd>
 			</div>
-			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
-				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Active Days</p>
-				<p class="text-base font-semibold text-zinc-100">{data.milestones.activeDaysTotal}</p>
+			<div>
+				<dt class="fs-meta text-[var(--fs-muted)]">Unique artists</dt>
+				<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-ink)]">
+					{data.milestones.uniqueArtists.toLocaleString()}
+				</dd>
 			</div>
-		</div>
+			<div>
+				<dt class="fs-meta text-[var(--fs-muted)]">Active days</dt>
+				<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-ink)]">
+					{data.milestones.activeDaysTotal.toLocaleString()}
+				</dd>
+			</div>
+		</dl>
 
 		{#if data.milestones.badges.length > 0}
-			<div class="mt-3 flex flex-wrap gap-2">
-				{#each data.milestones.badges as badge (badge.id)}
-					<span
-						title={badge.detail}
-						class="rounded-full border border-teal-500/30 bg-teal-950/30 px-2.5 py-0.5 text-[11px] font-medium text-teal-300"
+			<p class="fs-meta mt-4 border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
+				Milestones reached:
+				{#each data.milestones.badges as badge, idx (badge.id)}
+					{#if idx > 0}<span class="mx-1.5">·</span>{/if}<strong
+						class="font-medium text-[var(--fs-ink)]"
 					>
-						{badge.title} · <span class="text-zinc-400">{badge.detail}</span>
-					</span>
+						{badge.title}
+					</strong>
+					<span>({badge.detail})</span>
 				{/each}
-			</div>
+			</p>
 		{/if}
 	</section>
 
+	<!-- Listening Charts -->
+	<section class="mt-12">
+		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--fs-line)]">
+			<h2 class="fs-h2 pb-3">Listening charts</h2>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<nav aria-label="Chart time period" class="flex items-center gap-1">
+				{#each [['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']] as [p, label] (p)}
+					<a
+						href={`${resolve('/users/[identifier]', { identifier: data.profile.username })}?period=${p}`}
+						aria-current={data.period === p ? 'page' : undefined}
+						class="fs-tab"
+					>
+						{label}
+					</a>
+				{/each}
+			</nav>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+		</div>
+
+		<div class="mt-6 grid gap-10 lg:grid-cols-12">
+			<div class="lg:col-span-7">
+				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top albums</h3>
+				{#if data.stats.topAlbums.length === 0}
+					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+						No album spins recorded in this period yet.
+					</div>
+				{:else}
+					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
+						{#each data.stats.topAlbums as album (album.releaseId)}
+							<div class="flex flex-col">
+								<AlbumArt
+									src={album.coverUrl}
+									alt={`${album.artistName} · ${album.albumName}`}
+									seed={`${album.artistName}:${album.albumName}`}
+									sizeClass="aspect-square w-full"
+									roundedClass="rounded-xl"
+								/>
+								<p class="fs-body mt-2.5 truncate font-semibold text-[var(--fs-ink)]">
+									{album.albumName}
+								</p>
+								<div
+									class="fs-meta flex items-baseline justify-between gap-2 text-[var(--fs-muted)]"
+								>
+									<span class="truncate">{album.artistName}</span>
+									<span class="fs-tabular shrink-0">
+										{album.playCount}
+										{album.playCount === 1 ? 'spin' : 'spins'}
+									</span>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</div>
+
+			<div class="lg:col-span-5">
+				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top artists</h3>
+				{#if data.stats.topArtists.length === 0}
+					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">No artist spins yet.</div>
+				{:else}
+					<ol class="fs-panel divide-y divide-[var(--fs-line)] p-4">
+						{#each data.stats.topArtists as artist, i (artist.artistName)}
+							{@const pct = Math.max(8, Math.round((artist.playCount / maxTopArtistPlays) * 100))}
+							<li class="py-2.5 first:pt-0 last:pb-0">
+								<div class="fs-body flex items-center justify-between gap-3">
+									<span class="min-w-0 truncate font-medium text-[var(--fs-ink)]">
+										<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+											{i + 1}.
+										</span>{artist.artistName}
+									</span>
+									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+										{artist.playCount}
+									</span>
+								</div>
+								<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+									<div
+										class="h-full rounded-full bg-[var(--fs-accent)]/75"
+										style={`width: ${pct}%`}
+									></div>
+								</div>
+							</li>
+						{/each}
+					</ol>
+				{/if}
+			</div>
+		</div>
+	</section>
+
+	<!-- Current Rotation Crate -->
 	{#if data.rotation.length > 0 || data.isOwner}
-		<section class="mt-8 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-			<div class="flex flex-wrap items-center justify-between gap-2">
+		<section class="mt-12">
+			<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
 				<div>
-					<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-						Current Rotation Crate
-					</h2>
-					<p class="text-xs text-zinc-400">
-						Curated shelf (up to 10 albums) federated as an ActivityStreams OrderedCollection.
+					<h2 class="fs-h2">Current rotation</h2>
+					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
+						Curated record shelf (up to 10 albums) federated as an ActivityStreams
+						OrderedCollection.
 					</p>
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
 					href={`/users/${encodeURIComponent(data.profile.username)}/rotation`}
-					class="text-[11px] text-teal-400 hover:underline"
+					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
 				>
 					ActivityStreams JSON-LD
 				</a>
@@ -710,207 +860,128 @@
 			</div>
 
 			{#if data.rotation.length > 0}
-				<div class="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-5">
+				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
 					{#each data.rotation as item (item.id)}
-						<div class="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
-							{#if item.coverUrl}
-								<img
-									src={item.coverUrl}
-									alt={`${item.artistName} - ${item.albumName}`}
-									class="aspect-square w-full object-cover"
-								/>
-							{:else}
-								<div
-									class="flex aspect-square w-full items-center justify-center bg-zinc-800 p-2 text-center text-[11px] text-zinc-400"
-								>
-									{item.albumName}
-								</div>
+						<div class="flex flex-col">
+							<AlbumArt
+								src={item.coverUrl}
+								alt={`${item.artistName} · ${item.albumName}`}
+								seed={`${item.artistName}:${item.albumName}`}
+								sizeClass="aspect-square w-full"
+								roundedClass="rounded-xl"
+							/>
+							<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
+								{item.albumName}
+							</p>
+							<p class="fs-meta truncate text-[var(--fs-muted)]">{item.artistName}</p>
+							{#if item.note}
+								<p class="fs-meta mt-1 line-clamp-2 text-[var(--fs-muted)]">{item.note}</p>
 							{/if}
-							<div class="p-2">
-								<p class="truncate text-xs font-medium text-zinc-100">{item.albumName}</p>
-								<p class="truncate text-[11px] text-zinc-400">{item.artistName}</p>
-								{#if item.note}
-									<p class="mt-1 line-clamp-2 text-[10px] text-zinc-500">{item.note}</p>
-								{/if}
-								{#if data.isOwner}
-									<button
-										type="button"
-										onclick={() => removeFromRotation(item.id)}
-										class="mt-1 text-[10px] text-zinc-400 hover:text-rose-400"
-									>
-										Remove
-									</button>
-								{/if}
-							</div>
+							{#if data.isOwner}
+								<button
+									type="button"
+									onclick={() => removeFromRotation(item.id)}
+									class="fs-meta mt-1.5 self-start text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+								>
+									Remove
+								</button>
+							{/if}
 						</div>
 					{/each}
 				</div>
 			{:else}
-				<p class="mt-3 text-xs text-zinc-500">
-					Your rotation shelf is empty — add favorite albums below.
+				<p class="fs-body text-[var(--fs-muted)]">
+					Your rotation shelf is empty. Add up to 10 records you are loving right now.
 				</p>
 			{/if}
 
 			{#if data.isOwner && data.rotation.length < 10}
-				<form
-					onsubmit={addToRotation}
-					class="mt-4 grid gap-2 border-t border-zinc-800 pt-4 sm:grid-cols-12"
-				>
+				<form onsubmit={addToRotation} class="fs-panel mt-5 grid gap-3 p-4 sm:grid-cols-12">
 					<input
 						type="text"
 						bind:value={rotArtist}
 						required
 						placeholder="Artist"
-						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-3"
+						class="fs-input sm:col-span-3"
 					/>
 					<input
 						type="text"
 						bind:value={rotAlbum}
 						required
 						placeholder="Album"
-						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-4"
+						class="fs-input sm:col-span-4"
 					/>
 					<input
 						type="text"
 						bind:value={rotNote}
 						placeholder="Liner note (optional)"
-						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-3"
+						class="fs-input sm:col-span-3"
 					/>
-					<button
-						type="submit"
-						disabled={rotSaving}
-						class="rounded bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50 sm:col-span-2"
-					>
-						Add Album
+					<button type="submit" disabled={rotSaving} class="fs-btn-primary sm:col-span-2">
+						Add record
 					</button>
 				</form>
 				{#if rotMsg}
-					<p class="mt-2 text-xs text-rose-400">{rotMsg}</p>
+					<p class="fs-meta mt-2 text-[var(--fs-danger)]">{rotMsg}</p>
 				{/if}
 			{/if}
 		</section>
 	{/if}
 
-	<div class="mt-8 flex items-center justify-between">
-		<h2 class="text-sm font-semibold tracking-wide text-zinc-300 uppercase">Charts</h2>
-		<!-- eslint-disable svelte/no-navigation-without-resolve -->
-		<nav class="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-xs">
-			{#each ['7d', '30d', 'all'] as p (p)}
-				<a
-					href={`${resolve('/users/[identifier]', { identifier: data.profile.username })}?period=${p}`}
-					class={`rounded-md px-3 py-1 font-medium ${
-						data.period === p ? 'bg-teal-500 text-zinc-950' : 'text-zinc-400 hover:text-zinc-100'
-					}`}
-				>
-					{p === '7d' ? '7 days' : p === '30d' ? '30 days' : 'All time'}
-				</a>
-			{/each}
-		</nav>
-		<!-- eslint-enable svelte/no-navigation-without-resolve -->
-	</div>
-
-	<div class="mt-4 grid gap-6 md:grid-cols-3">
-		<section class="md:col-span-2">
-			<h3 class="mb-3 text-xs font-medium text-zinc-400 uppercase">Top Albums</h3>
-			{#if data.stats.topAlbums.length === 0}
-				<p class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 text-sm text-zinc-500">
-					No album plays in this period yet.
-				</p>
-			{:else}
-				<div class="grid grid-cols-3 gap-3">
-					{#each data.stats.topAlbums as album (album.releaseId)}
-						<div class="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/60">
-							{#if album.coverUrl}
-								<img
-									src={album.coverUrl}
-									alt={`${album.artistName} - ${album.albumName}`}
-									class="aspect-square w-full object-cover"
-								/>
-							{:else}
-								<div
-									class="flex aspect-square w-full items-center justify-center bg-zinc-800 p-2 text-center text-xs text-zinc-500"
-								>
-									{album.albumName}
-								</div>
-							{/if}
-							<div class="p-2">
-								<p class="truncate text-xs font-medium text-zinc-100">{album.albumName}</p>
-								<p class="truncate text-[11px] text-zinc-400">{album.artistName}</p>
-								<div class="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
-									<span>{album.playCount} plays</span>
-								</div>
-							</div>
-						</div>
-					{/each}
-				</div>
+	<!-- Recent Spins -->
+	<section class="mt-12">
+		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+			<h2 class="fs-h2">Recent spins</h2>
+			{#if data.isOwner}
+				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+					<input
+						type="checkbox"
+						bind:checked={alsoPostMastodon}
+						class="accent-[var(--fs-accent)]"
+					/>
+					Cross-post shared spins to {data.profile.instanceDomain}
+				</label>
 			{/if}
-		</section>
+		</div>
 
-		<section>
-			<h3 class="mb-3 text-xs font-medium text-zinc-400 uppercase">Top Artists</h3>
-			{#if data.stats.topArtists.length === 0}
-				<p class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 text-sm text-zinc-500">
-					No plays yet.
-				</p>
-			{:else}
-				<ul class="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/50">
-					{#each data.stats.topArtists as artist, i (artist.artistName)}
-						<li class="flex items-center justify-between px-3 py-2 text-xs">
-							<span class="truncate text-zinc-200">
-								<span class="mr-2 text-zinc-500">{i + 1}.</span>{artist.artistName}
-							</span>
-							<span class="ml-2 shrink-0 font-mono text-zinc-400">{artist.playCount}</span>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-		</section>
-	</div>
-
-	<section class="mt-10">
-		<h2 class="mb-3 text-sm font-semibold tracking-wide text-zinc-300 uppercase">Recent Tracks</h2>
 		{#if data.stats.recentScrobbles.length === 0}
-			<p class="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4 text-sm text-zinc-500">
-				No scrobbles recorded yet.
-			</p>
+			<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">No spins recorded yet.</div>
 		{:else}
-			<ul class="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
+			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.stats.recentScrobbles as item (item.id)}
-					<li class="flex items-center justify-between gap-4 px-4 py-3">
-						<div class="flex min-w-0 items-center gap-3">
-							{#if item.coverUrl}
-								<img
-									src={item.coverUrl}
-									alt={item.albumName || item.trackName}
-									class="h-10 w-10 shrink-0 rounded object-cover"
-								/>
-							{:else}
-								<div class="h-10 w-10 shrink-0 rounded bg-zinc-800"></div>
-							{/if}
+					<li class="flex items-center justify-between gap-4 px-4 py-3.5">
+						<div class="flex min-w-0 items-center gap-3.5">
+							<AlbumArt
+								src={item.coverUrl}
+								alt={item.albumName || item.trackName}
+								seed={`${item.artistName}:${item.albumName || item.trackName}`}
+								sizeClass="h-11 w-11"
+							/>
 							<div class="min-w-0">
-								<p class="truncate text-sm font-medium text-zinc-100">{item.trackName}</p>
-								<p class="truncate text-xs text-zinc-400">
+								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">{item.trackName}</p>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">
 									{item.artistName}
 									{#if item.albumName}
-										<span class="text-zinc-500"> · {item.albumName}</span>
+										<span> · {item.albumName}</span>
 									{/if}
 								</p>
 							</div>
 						</div>
+
 						<div class="flex shrink-0 items-center gap-3">
 							{#if data.isOwner}
 								<button
 									type="button"
 									disabled={sharingKey === item.id}
 									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
-									class="rounded border border-zinc-700 px-2 py-1 text-[11px] text-teal-300 hover:bg-zinc-800 disabled:opacity-50"
+									class="fs-btn-ghost py-1.5"
 								>
-									{sharingKey === item.id ? 'Sharing...' : 'Share Spin'}
+									{sharingKey === item.id ? 'Sharing...' : 'Share spin'}
 								</button>
 							{/if}
-							<div class="text-right">
-								<p class="text-xs text-zinc-400">{formatTimeAgo(item.listenedAt)}</p>
-								<p class="text-[10px] text-zinc-500">
+							<div class="fs-meta text-right text-[var(--fs-muted)]">
+								<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
+								<p>
 									{item.source}{item.visibility !== 'public' ? ` · ${item.visibility}` : ''}
 								</p>
 							</div>
@@ -921,382 +992,516 @@
 		{/if}
 	</section>
 
-	<section class="mt-10 grid gap-6 md:grid-cols-2">
-		<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">Album Collage</h2>
-				<div class="flex items-center gap-2 text-xs">
-					<select
-						bind:value={collageSize}
-						class="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
-					>
-						<option value={3}>3x3</option>
-						<option value={4}>4x4</option>
-						<option value={5}>5x5</option>
-					</select>
-					<label class="flex items-center gap-1 text-zinc-400">
-						<input type="checkbox" bind:checked={collageLabels} class="rounded border-zinc-700" />
-						Labels
-					</label>
+	<!-- Collage & Studio Tools -->
+	<section class="mt-12">
+		<h2 class="fs-h2 mb-4">
+			{data.isOwner ? 'Listening studio & tools' : 'Collage & live embeds'}
+		</h2>
+
+		{#if data.isOwner}
+			<div class="fs-panel overflow-hidden">
+				<div role="tablist" aria-label="Listening studio tools" class="fs-tablist px-4 pt-1">
+					{#each ownerStudioTabs as tab, idx (tab.id)}
+						<button
+							type="button"
+							role="tab"
+							id={`studio-tab-${tab.id}`}
+							aria-selected={studioTab === tab.id}
+							tabindex={studioTab === tab.id ? 0 : -1}
+							onclick={() => {
+								studioTab = tab.id;
+							}}
+							onkeydown={(e) => handleStudioTabKeydown(e, idx)}
+							class="fs-tab"
+						>
+							{tab.label}
+						</button>
+					{/each}
 				</div>
-			</div>
 
-			<div class="mt-3 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
-				<img
-					src={collageImageUrl}
-					alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
-					class="w-full"
-					loading="lazy"
-				/>
-			</div>
+				<!-- Panel 1: Collage & Weekly Digest -->
+				<div role="tabpanel" aria-labelledby="studio-tab-collage" hidden={studioTab !== 'collage'}>
+					<div class="grid gap-8 p-6 lg:grid-cols-12">
+						<div class="lg:col-span-6">
+							<img
+								src={collageImageUrl}
+								alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
+								class="w-full rounded-xl border border-[var(--fs-line)]"
+								loading="lazy"
+							/>
+						</div>
+						<div class="space-y-6 lg:col-span-6">
+							<div>
+								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
+								<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+									Generate a crisp grid for the active chart window ({data.period === '7d'
+										? '7 days'
+										: data.period === '30d'
+											? '30 days'
+											: 'all time'}) with automatic screen-reader alt text.
+								</p>
+								<div class="mt-4 flex flex-wrap items-center gap-4">
+									<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+										<span>Grid size</span>
+										<select bind:value={collageSize} class="fs-input fs-meta py-1.5">
+											<option value={3}>3x3</option>
+											<option value={4}>4x4</option>
+											<option value={5}>5x5</option>
+										</select>
+									</label>
+									<label class="fs-meta flex items-center gap-2 text-[var(--fs-ink)]">
+										<input
+											type="checkbox"
+											bind:checked={collageLabels}
+											class="accent-[var(--fs-accent)]"
+										/>
+										Include album titles
+									</label>
+								</div>
 
-			<div class="mt-3 flex flex-wrap items-center gap-2">
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={collageImageUrl}
-					download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
-					class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+								<div class="mt-5 flex flex-wrap items-center gap-3">
+									<button
+										type="button"
+										disabled={postingCollage}
+										onclick={postCollage}
+										class="fs-btn-primary"
+									>
+										{postingCollage ? 'Publishing...' : 'Post collage to Fediverse'}
+									</button>
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
+									<a
+										href={collageImageUrl}
+										download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
+										class="fs-btn-ghost"
+									>
+										Download PNG
+									</a>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								</div>
+								{#if collageMsg}
+									<p class="fs-meta mt-3 text-[var(--fs-accent)]">{collageMsg}</p>
+								{/if}
+							</div>
+
+							{#if data.weeklyDigest}
+								<div class="border-t border-[var(--fs-line)] pt-5">
+									<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Sunday weekly digest</h3>
+									<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+										Automatically share your 7-day collage every Sunday at 18:00 UTC.
+									</p>
+									<div class="fs-meta mt-4 flex flex-wrap items-center gap-4">
+										<label class="flex items-center gap-2 text-[var(--fs-ink)]">
+											<input
+												type="checkbox"
+												bind:checked={digestEnabled}
+												class="accent-[var(--fs-accent)]"
+											/>
+											Enable weekly digest
+										</label>
+										<select
+											bind:value={digestSize}
+											aria-label="Weekly digest grid size"
+											class="fs-input fs-meta py-1.5"
+										>
+											<option value={3}>3x3</option>
+											<option value={4}>4x4</option>
+											<option value={5}>5x5</option>
+										</select>
+										<label class="flex items-center gap-2 text-[var(--fs-ink)]">
+											<input
+												type="checkbox"
+												bind:checked={digestMastodon}
+												class="accent-[var(--fs-accent)]"
+											/>
+											Cross-post to {data.profile.instanceDomain}
+										</label>
+										<button
+											type="button"
+											disabled={digestSaving}
+											onclick={saveWeeklyDigest}
+											class="fs-btn-ghost"
+										>
+											Save schedule
+										</button>
+									</div>
+									{#if digestMsg}
+										<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{digestMsg}</p>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+				</div>
+
+				<!-- Panel 2: Mastodon Pill & Embeds -->
+				<div role="tabpanel" aria-labelledby="studio-tab-embeds" hidden={studioTab !== 'embeds'}>
+					<div class="space-y-5 p-6">
+						<div>
+							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+								Enable listening pills on Mastodon &amp; Solarium
+							</h3>
+							<p class="fs-meta mt-1 max-w-[65ch] text-[var(--fs-muted)]">
+								Add this link to one of your Mastodon profile metadata fields. Your FediScrobble
+								page includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and
+								clients like Solarium automatically display your live &amp; post-time listening pills.
+							</p>
+							<div class="mt-3 flex flex-wrap items-center gap-2.5">
+								<code
+									class="fs-meta rounded-lg bg-[#090c11] px-3.5 py-2 font-mono text-[var(--fs-accent)]"
+								>
+									{shortProfileUrl}
+								</code>
+								<button
+									type="button"
+									onclick={() => copyText('profile', shortProfileUrl)}
+									class="fs-btn-ghost"
+								>
+									{copiedKey === 'profile' ? 'Copied link!' : 'Copy profile link'}
+								</button>
+							</div>
+						</div>
+
+						<div class="border-t border-[var(--fs-line)] pt-5">
+							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+								Live SVG badge &amp; public CORS endpoints
+							</h3>
+							<div class="mt-3">
+								<img
+									src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
+									alt={`Live listening badge for ${data.profile.handle}`}
+									class="h-8"
+								/>
+							</div>
+							<dl class="fs-meta mt-4 grid gap-3 sm:grid-cols-2">
+								<div>
+									<dt class="text-[var(--fs-muted)]">Badge SVG</dt>
+									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{badgeImageUrl}</dd>
+								</div>
+								<div>
+									<dt class="text-[var(--fs-muted)]">Now playing JSON</dt>
+									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">
+										{nowPlayingApiUrl}
+									</dd>
+								</div>
+								<div>
+									<dt class="text-[var(--fs-muted)]">Post-time lookup JSON</dt>
+									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{postTimeApiUrl}</dd>
+								</div>
+								<div>
+									<dt class="text-[var(--fs-muted)]">Web component snippet</dt>
+									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{pillSnippet}</dd>
+								</div>
+							</dl>
+						</div>
+					</div>
+				</div>
+
+				<!-- Panel 3: Import & Export -->
+				<div
+					role="tabpanel"
+					aria-labelledby="studio-tab-portability"
+					hidden={studioTab !== 'portability'}
 				>
-					Download PNG
-				</a>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				{#if data.isOwner}
-					<button
-						type="button"
-						disabled={postingCollage}
-						onclick={postCollage}
-						class="rounded-md bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
-					>
-						{postingCollage ? 'Publishing...' : 'Post Collage to Fediverse'}
-					</button>
-				{/if}
-			</div>
+					<div class="grid gap-8 p-6 md:grid-cols-2">
+						<div>
+							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Import Last.fm history</h3>
+							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+								Bring your historical plays into FediScrobble quietly without flooding followers.
+							</p>
 
-			{#if collageMsg}
-				<p class="mt-2 text-xs text-teal-300">{collageMsg}</p>
-			{/if}
+							<div class="mt-4 flex gap-4 border-b border-[var(--fs-line)]">
+								<button
+									type="button"
+									aria-pressed={importMode === 'csv'}
+									onclick={() => {
+										importMode = 'csv';
+									}}
+									class="fs-tab {importMode === 'csv'
+										? 'border-b-2 border-[var(--fs-accent)] text-[var(--fs-accent)]'
+										: ''}"
+								>
+									Last.fm CSV file
+								</button>
+								<button
+									type="button"
+									aria-pressed={importMode === 'api'}
+									onclick={() => {
+										importMode = 'api';
+									}}
+									class="fs-tab {importMode === 'api'
+										? 'border-b-2 border-[var(--fs-accent)] text-[var(--fs-accent)]'
+										: ''}"
+								>
+									Last.fm username API
+								</button>
+							</div>
 
-			{#if data.isOwner && data.weeklyDigest}
-				<div class="mt-5 border-t border-zinc-800 pt-4 text-xs">
-					<h3 class="font-semibold text-zinc-200">Weekly Auto-Digest</h3>
-					<p class="mt-0.5 text-[11px] text-zinc-400">
-						Opt in to automatically publish your 7-day collage every Sunday (18:00 UTC) with full
-						alt text.
-					</p>
-					<div class="mt-3 flex flex-wrap items-center gap-3">
-						<label class="flex items-center gap-1.5 text-zinc-200">
-							<input type="checkbox" bind:checked={digestEnabled} class="rounded border-zinc-700" />
-							Enable weekly digest
-						</label>
-						<select
-							bind:value={digestSize}
-							class="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-200"
-						>
-							<option value={3}>3x3</option>
-							<option value={4}>4x4</option>
-							<option value={5}>5x5</option>
-						</select>
-						<label class="flex items-center gap-1.5 text-zinc-300">
-							<input
-								type="checkbox"
-								bind:checked={digestMastodon}
-								class="rounded border-zinc-700"
-							/>
-							Cross-post to {data.profile.instanceDomain}
-						</label>
-						<button
-							type="button"
-							disabled={digestSaving}
-							onclick={saveWeeklyDigest}
-							class="rounded border border-teal-500/50 px-2.5 py-1 font-medium text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
-						>
-							Save
-						</button>
+							<form onsubmit={runLastFmImport} class="mt-4 space-y-3">
+								{#if importMode === 'csv'}
+									<input
+										type="file"
+										accept=".csv,text/csv"
+										onchange={(e) => {
+											const files = e.currentTarget.files;
+											lastfmFile = files && files.length > 0 ? files[0] : null;
+										}}
+										class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
+									/>
+								{:else}
+									<input
+										type="text"
+										bind:value={lastfmUsername}
+										required
+										placeholder="Last.fm username"
+										class="fs-input w-full"
+									/>
+									<input
+										type="password"
+										bind:value={lastfmApiKey}
+										placeholder="Last.fm API key (optional if configured on server)"
+										class="fs-input w-full"
+									/>
+								{/if}
+								<button type="submit" disabled={importing} class="fs-btn-primary">
+									{importing ? 'Importing...' : 'Start Last.fm import'}
+								</button>
+							</form>
+
+							{#if importMsg}
+								<p class="fs-meta mt-3 text-[var(--fs-accent)]">{importMsg}</p>
+							{/if}
+						</div>
+
+						<div>
+							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Download your archive</h3>
+							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+								Your listening history belongs to you. Export every scrobble anytime in standard
+								open formats.
+							</p>
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<div class="mt-5 flex flex-wrap gap-3">
+								<a href="/api/export?format=listenbrainz" class="fs-btn-ghost">
+									Export ListenBrainz JSON
+								</a>
+								<a href="/api/export?format=activitystreams" class="fs-btn-ghost">
+									Export ActivityStreams JSON-LD
+								</a>
+							</div>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						</div>
 					</div>
-					{#if digestMsg}
-						<p class="mt-2 text-[11px] text-teal-300">{digestMsg}</p>
-					{/if}
 				</div>
-			{/if}
-		</div>
 
-		<div class="space-y-6">
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-					Embeds &amp; CORS Read API
-				</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Add your profile link to your Mastodon metadata fields (<code>rel="me"</code>) or embed
-					your live listening badge anywhere.
-				</p>
-				<div class="mt-3">
+				<!-- Panel 4: Bridges & Migration -->
+				<div role="tabpanel" aria-labelledby="studio-tab-bridges" hidden={studioTab !== 'bridges'}>
+					<div class="grid gap-8 p-6 md:grid-cols-2">
+						<div>
+							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+								ATProto &amp; teal.fm bridge
+							</h3>
+							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+								Two-way sync between <code>fm.teal.feed.play</code> records on your Bluesky PDS and FediScrobble.
+							</p>
+
+							<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3">
+								<input
+									type="text"
+									bind:value={atHandle}
+									required
+									placeholder="you.bsky.social or did:plc:..."
+									class="fs-input w-full"
+								/>
+								<input
+									type="password"
+									bind:value={atAppPassword}
+									placeholder={data.atprotoMirror?.hasAppPassword
+										? 'App password saved (leave blank to keep)'
+										: 'ATProto app password (needed for outbound sync)'}
+									class="fs-input w-full"
+								/>
+								<div class="fs-meta flex flex-wrap gap-4 text-[var(--fs-ink)]">
+									<label class="flex items-center gap-2">
+										<input
+											type="checkbox"
+											bind:checked={atSyncInbound}
+											class="accent-[var(--fs-accent)]"
+										/>
+										Pull inbound plays
+									</label>
+									<label class="flex items-center gap-2">
+										<input
+											type="checkbox"
+											bind:checked={atSyncOutbound}
+											class="accent-[var(--fs-accent)]"
+										/>
+										Mirror public plays outbound
+									</label>
+								</div>
+								<div class="flex flex-wrap gap-2.5">
+									<button type="submit" disabled={atSaving} class="fs-btn-primary">
+										Save bridge
+									</button>
+									{#if data.atprotoMirror}
+										<button
+											type="button"
+											disabled={atSaving}
+											onclick={syncAtProtoNow}
+											class="fs-btn-ghost"
+										>
+											Sync now
+										</button>
+										<button
+											type="button"
+											disabled={atSaving}
+											onclick={disconnectAtProto}
+											class="fs-btn-ghost text-[var(--fs-danger)]"
+										>
+											Disconnect
+										</button>
+									{/if}
+								</div>
+							</form>
+
+							{#if data.atprotoMirror?.lastError}
+								<p class="fs-meta mt-2.5 text-[var(--fs-danger)]">
+									Last error: {data.atprotoMirror.lastError}
+								</p>
+							{/if}
+							{#if atMsg}
+								<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{atMsg}</p>
+							{/if}
+						</div>
+
+						<div class="space-y-5">
+							<div>
+								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+									ActivityPub migration &amp; legacy scrobblers
+								</h3>
+								<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+									Configure <code>alsoKnownAs</code> actor aliases or broadcast an ActivityPub
+									<code>Move</code> to transfer followers.
+								</p>
+								<label for="aka-uris" class="fs-meta mt-3 block font-medium text-[var(--fs-ink)]">
+									Actor aliases (one URI per line)
+								</label>
+								<textarea
+									id="aka-uris"
+									rows={2}
+									bind:value={akaInput}
+									placeholder="https://old.scrobble.example/users/you"
+									class="fs-input mt-1.5 w-full"></textarea>
+								<button
+									type="button"
+									disabled={migrationSaving}
+									onclick={saveAlsoKnownAs}
+									class="fs-btn-ghost mt-2"
+								>
+									Save aliases
+								</button>
+							</div>
+
+							<div class="border-t border-[var(--fs-line)] pt-4">
+								<label for="move-target" class="fs-meta block font-medium text-[var(--fs-ink)]">
+									Move followers to new actor URI
+								</label>
+								<div class="mt-1.5 flex gap-2">
+									<input
+										id="move-target"
+										type="url"
+										bind:value={moveTargetInput}
+										placeholder="https://new.scrobble.example/users/you"
+										class="fs-input flex-1"
+									/>
+									<button
+										type="button"
+										disabled={migrationSaving || !moveTargetInput.trim()}
+										onclick={triggerAccountMove}
+										class="fs-btn-ghost text-[var(--fs-gold)]"
+									>
+										Move
+									</button>
+								</div>
+								{#if data.profile.movedToUri}
+									<button
+										type="button"
+										disabled={migrationSaving}
+										onclick={cancelMove}
+										class="fs-meta mt-2 text-[var(--fs-muted)] hover:text-[var(--fs-ink)]"
+									>
+										Cancel move redirect
+									</button>
+								{/if}
+								{#if migrationMsg}
+									<p class="fs-meta mt-2 text-[var(--fs-accent)]">{migrationMsg}</p>
+								{/if}
+							</div>
+
+							<p class="fs-meta border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
+								Legacy Audioscrobbler 2.0 endpoint:
+								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}/2.0/</code>
+							</p>
+						</div>
+					</div>
+				</div>
+			</div>
+		{:else}
+			<!-- Visitor Collage & Embeds View -->
+			<div class="fs-panel grid gap-8 p-6 lg:grid-cols-12">
+				<div class="lg:col-span-6">
 					<img
-						src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
-						alt={`Live listening badge for ${data.profile.handle}`}
-						class="h-8"
+						src={collageImageUrl}
+						alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
+						class="w-full rounded-xl border border-[var(--fs-line)]"
+						loading="lazy"
 					/>
 				</div>
-				<div class="mt-3 space-y-1.5 text-[11px] text-zinc-400">
-					<p>
-						Badge SVG: <code class="break-all text-zinc-200">{badgeImageUrl}</code>
-					</p>
-					<p>
-						Now Playing JSON: <code class="break-all text-zinc-200">{nowPlayingApiUrl}</code>
-					</p>
-					<p>
-						Post-Time Lookup API: <code class="break-all text-zinc-200">{postTimeApiUrl}</code>
-					</p>
-					<p>
-						Web Component Pill: <code class="break-all text-zinc-200">{pillSnippet}</code>
-					</p>
-				</div>
-			</div>
-
-			{#if data.isOwner}
-				<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-					<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-						Import &amp; Data Portability
-					</h2>
-					<p class="mt-1 text-xs text-zinc-400">
-						Import historical plays from Last.fm (quietly, without spamming followers) or export
-						your entire history at any time.
-					</p>
-
-					<div class="mt-3 flex gap-2 text-xs">
-						<button
-							type="button"
-							onclick={() => (importMode = 'csv')}
-							class={`rounded px-2.5 py-1 ${
-								importMode === 'csv'
-									? 'bg-teal-500 font-semibold text-zinc-950'
-									: 'border border-zinc-700 text-zinc-300'
-							}`}
-						>
-							Last.fm CSV
-						</button>
-						<button
-							type="button"
-							onclick={() => (importMode = 'api')}
-							class={`rounded px-2.5 py-1 ${
-								importMode === 'api'
-									? 'bg-teal-500 font-semibold text-zinc-950'
-									: 'border border-zinc-700 text-zinc-300'
-							}`}
-						>
-							Last.fm API
-						</button>
+				<div class="space-y-5 lg:col-span-6">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
+						<div class="fs-meta flex items-center gap-3">
+							<select
+								bind:value={collageSize}
+								aria-label="Collage grid size"
+								class="fs-input fs-meta py-1"
+							>
+								<option value={3}>3x3</option>
+								<option value={4}>4x4</option>
+								<option value={5}>5x5</option>
+							</select>
+							<label class="flex items-center gap-1.5 text-[var(--fs-muted)]">
+								<input
+									type="checkbox"
+									bind:checked={collageLabels}
+									class="accent-[var(--fs-accent)]"
+								/>
+								Titles
+							</label>
+						</div>
 					</div>
-
-					<form onsubmit={runLastFmImport} class="mt-3 space-y-2 text-xs">
-						{#if importMode === 'csv'}
-							<input
-								type="file"
-								accept=".csv,text/csv"
-								onchange={(e) => {
-									const files = e.currentTarget.files;
-									lastfmFile = files && files.length > 0 ? files[0] : null;
-								}}
-								class="block w-full text-xs text-zinc-300 file:mr-3 file:rounded file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:text-zinc-200"
-							/>
-						{:else}
-							<input
-								type="text"
-								bind:value={lastfmUsername}
-								required
-								placeholder="Last.fm username"
-								class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
-							/>
-							<input
-								type="password"
-								bind:value={lastfmApiKey}
-								placeholder="Last.fm API key (optional if set on server)"
-								class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
-							/>
-						{/if}
-						<button
-							type="submit"
-							disabled={importing}
-							class="rounded-md bg-teal-500 px-3 py-1.5 font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
-						>
-							{importing ? 'Importing...' : 'Import Last.fm History'}
-						</button>
-					</form>
-
-					{#if importMsg}
-						<p class="mt-2 text-xs text-teal-300">{importMsg}</p>
-					{/if}
-
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
-					<div class="mt-5 flex flex-wrap gap-2 border-t border-zinc-800 pt-4 text-xs">
-						<a
-							href="/api/export?format=listenbrainz"
-							class="rounded-md border border-zinc-700 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
-						>
-							Export ListenBrainz JSON
-						</a>
-						<a
-							href="/api/export?format=activitystreams"
-							class="rounded-md border border-zinc-700 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
-						>
-							Export ActivityStreams JSON-LD
-						</a>
-					</div>
-					<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				</div>
-			{/if}
-		</div>
-	</section>
-
-	{#if data.isOwner}
-		<section class="mt-8 grid gap-6 md:grid-cols-2">
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-					ATProto &harr; ActivityPub Bridge
-				</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Two-way sync between <code>fm.teal.feed.play</code> on your ATProto/Bluesky PDS and FediScrobble.
-				</p>
-
-				<form onsubmit={saveAtProtoBridge} class="mt-3 space-y-2.5 text-xs">
-					<input
-						type="text"
-						bind:value={atHandle}
-						required
-						placeholder="you.bsky.social or did:plc:..."
-						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
-					/>
-					<input
-						type="password"
-						bind:value={atAppPassword}
-						placeholder={data.atprotoMirror?.hasAppPassword
-							? 'App Password saved (leave blank to keep)'
-							: 'ATProto App Password (needed for outbound mirror)'}
-						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
-					/>
-					<div class="flex flex-wrap gap-4 text-zinc-300">
-						<label class="flex items-center gap-1.5">
-							<input type="checkbox" bind:checked={atSyncInbound} class="rounded border-zinc-700" />
-							Pull inbound plays
-						</label>
-						<label class="flex items-center gap-1.5">
-							<input
-								type="checkbox"
-								bind:checked={atSyncOutbound}
-								class="rounded border-zinc-700"
-							/>
-							Mirror public plays outbound
-						</label>
-					</div>
-					<div class="flex flex-wrap gap-2">
-						<button
-							type="submit"
-							disabled={atSaving}
-							class="rounded-md bg-teal-500 px-3 py-1.5 font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
-						>
-							Save Bridge
-						</button>
-						{#if data.atprotoMirror}
-							<button
-								type="button"
-								disabled={atSaving}
-								onclick={syncAtProtoNow}
-								class="rounded-md border border-teal-500/50 px-3 py-1.5 font-medium text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
-							>
-								Sync Now
-							</button>
-							<button
-								type="button"
-								disabled={atSaving}
-								onclick={disconnectAtProto}
-								class="rounded-md border border-zinc-700 px-3 py-1.5 text-rose-400 hover:bg-zinc-800"
-							>
-								Disconnect
-							</button>
-						{/if}
-					</div>
-				</form>
-
-				{#if data.atprotoMirror?.lastError}
-					<p class="mt-2 text-[11px] text-rose-400">Last error: {data.atprotoMirror.lastError}</p>
-				{/if}
-				{#if atMsg}
-					<p class="mt-2 text-xs text-teal-300">{atMsg}</p>
-				{/if}
-			</div>
-
-			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
-					ActivityPub Migration &amp; Legacy Scrobblers
-				</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					Set <code>alsoKnownAs</code> to migrate into this account, or emit a standard
-					<code>Move</code> activity to migrate followers to another instance.
-				</p>
-
-				<div class="mt-3 space-y-2 text-xs">
-					<label for="aka-uris" class="block text-[11px] font-medium text-zinc-300">
-						alsoKnownAs Actor URIs (one per line)
-					</label>
-					<textarea
-						id="aka-uris"
-						rows={2}
-						bind:value={akaInput}
-						placeholder="https://old.scrobble.example/users/you"
-						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
-					></textarea>
-					<button
-						type="button"
-						disabled={migrationSaving}
-						onclick={saveAlsoKnownAs}
-						class="rounded border border-zinc-700 px-3 py-1 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+					<a
+						href={collageImageUrl}
+						download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
+						class="fs-btn-ghost"
 					>
-						Save Aliases
-					</button>
-				</div>
+						Download collage PNG
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 
-				<div class="mt-4 space-y-2 border-t border-zinc-800 pt-3 text-xs">
-					<label for="move-target" class="block text-[11px] font-medium text-zinc-300">
-						Move Followers To New Actor URI
-					</label>
-					<div class="flex gap-2">
-						<input
-							id="move-target"
-							type="url"
-							bind:value={moveTargetInput}
-							placeholder="https://new.scrobble.example/users/you"
-							class="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+					<div class="border-t border-[var(--fs-line)] pt-5">
+						<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Live listening badge</h3>
+						<img
+							src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
+							alt={`Live listening badge for ${data.profile.handle}`}
+							class="mt-3 h-8"
 						/>
-						<button
-							type="button"
-							disabled={migrationSaving || !moveTargetInput.trim()}
-							onclick={triggerAccountMove}
-							class="rounded border border-amber-500/50 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-950/40 disabled:opacity-50"
-						>
-							Move
-						</button>
+						<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+							Public JSON endpoint:
+							<code class="font-mono break-all text-[var(--fs-ink)]">{nowPlayingApiUrl}</code>
+						</p>
 					</div>
-					{#if data.profile.movedToUri}
-						<button
-							type="button"
-							disabled={migrationSaving}
-							onclick={cancelMove}
-							class="text-[11px] text-zinc-400 hover:text-zinc-200"
-						>
-							Cancel Move Redirect
-						</button>
-					{/if}
-					{#if migrationMsg}
-						<p class="text-xs text-teal-300">{migrationMsg}</p>
-					{/if}
-				</div>
-
-				<div class="mt-4 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
-					<p>
-						Legacy Last.fm Audioscrobbler 2.0 endpoint:
-						<code class="text-zinc-200">{data.publicOrigin}/2.0/</code>
-					</p>
 				</div>
 			</div>
-		</section>
-	{/if}
+		{/if}
+	</section>
 </main>

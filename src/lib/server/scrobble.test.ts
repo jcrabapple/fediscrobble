@@ -137,8 +137,14 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 			url: new URL(req.url)
 		} as Parameters<typeof submitListens>[0]);
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { status: string; accepted: number; skipped: number };
-		expect(body).toEqual({ status: 'ok', accepted: 1, skipped: 1 });
+		const body = (await res.json()) as {
+			status: string;
+			accepted: number;
+			skipped: number;
+			recording_msid: string | null;
+		};
+		expect(body).toMatchObject({ status: 'ok', accepted: 1, skipped: 1 });
+		expect(body.recording_msid).toBeTruthy();
 	});
 
 	it('handles Plex media.scrobble for tracks and ignores movies', async () => {

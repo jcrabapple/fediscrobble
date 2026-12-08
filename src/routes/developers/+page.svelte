@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -17,6 +16,7 @@
 	let wellKnownJson = $state<string | null>(null);
 	let nowPlayingJson = $state<string | null>(null);
 	let atJson = $state<string | null>(null);
+
 	interface NowPlayingPayload {
 		playing?: boolean;
 		track?: string | null;
@@ -44,6 +44,24 @@
 			originInput = data.origin;
 		}
 	});
+
+	const snippetTabs = [
+		{ id: 'react', label: 'React & Solarium' },
+		{ id: 'webcomponent', label: 'Web Component' },
+		{ id: 'vue', label: 'Vue & Elk' },
+		{ id: 'swift', label: 'Swift (iOS)' },
+		{ id: 'kotlin', label: 'Kotlin (Android)' }
+	] as const;
+
+	function handleSnippetTabKeydown(e: KeyboardEvent, index: number) {
+		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+		e.preventDefault();
+		const dir = e.key === 'ArrowRight' ? 1 : -1;
+		const nextIndex = (index + dir + snippetTabs.length) % snippetTabs.length;
+		const next = snippetTabs[nextIndex];
+		activeSnippet = next.id;
+		document.getElementById(`sdk-tab-${next.id}`)?.focus();
+	}
 
 	function effectiveOrigin(): string {
 		return (originInput.trim() || data.origin).replace(/\/+$/, '');
@@ -231,166 +249,139 @@ if (allowed) {
 </script>
 
 <svelte:head>
-	<title>Developers — FediScrobble Client Integration Playground</title>
+	<title>Developers · FediScrobble Client SDK &amp; Playground</title>
 </svelte:head>
 
-<main class="mx-auto max-w-5xl px-6 py-10 text-zinc-100">
-	<header
-		class="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-6"
-	>
-		<div>
-			<a href={resolve('/')} class="text-xs font-medium text-teal-400 hover:underline">
-				&larr; FediScrobble Home
-			</a>
-			<h1 class="mt-1 text-2xl font-semibold tracking-tight text-zinc-100">
-				Fediverse Client Developer Playground
-			</h1>
-			<p class="mt-1 text-sm text-zinc-400">
-				Zero-fork, CORS-enabled post-time &amp; live listening pills for Mastodon and GoToSocial
-				apps.
-			</p>
-		</div>
-		<div class="flex flex-wrap items-center gap-2 text-xs">
-			<a
-				href="https://github.com/jcrabapple/fediscrobbler/blob/master/docs/fediverse-client-integration.md"
-				target="_blank"
-				rel="noopener noreferrer"
-				class="rounded-md border border-zinc-700 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
-			>
-				Integration Spec
-			</a>
-			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a
-				href="{data.origin}/sdk/fediscrobble-pill.js"
-				target="_blank"
-				rel="noopener noreferrer"
-				class="rounded-md border border-teal-500/40 bg-teal-950/30 px-3 py-1.5 font-medium text-teal-300 hover:bg-teal-950/60"
-			>
-				Hosted ESM SDK
-			</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-		</div>
-	</header>
+<main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
+	<section class="fs-panel-warm mb-10 p-6 sm:p-8">
+		<div class="flex flex-wrap items-start justify-between gap-5">
+			<div class="max-w-2xl">
+				<h1 class="fs-display">Add listening pills to any Fediverse client</h1>
+				<p class="fs-body mt-3 max-w-[62ch] text-[var(--fs-muted)]">
+					Zero-fork, CORS-enabled live and post-time listening pills for Mastodon, GoToSocial, and
+					Sharkey apps.
+				</p>
+			</div>
 
-	<!-- Interactive Tester -->
-	<section class="mb-8 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-		<h2 class="text-base font-semibold text-zinc-100">1. Live API &amp; Pill Tester</h2>
-		<p class="mt-1 text-xs text-zinc-400">
-			Test any FediScrobble server and handle live in your browser (uses the exact public CORS
-			endpoints clients call).
+			<div class="flex flex-wrap items-center gap-3">
+				<a
+					href="https://github.com/jcrabapple/fediscrobbler/blob/master/docs/fediverse-client-integration.md"
+					target="_blank"
+					rel="noopener noreferrer"
+					class="fs-btn-ghost"
+				>
+					Integration guide
+				</a>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href="{data.origin}/sdk/fediscrobble-pill.js"
+					target="_blank"
+					rel="noopener noreferrer"
+					class="fs-btn-primary"
+				>
+					Hosted ESM SDK
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+		</div>
+	</section>
+
+	<!-- Interactive Live Tester -->
+	<section class="fs-panel mb-10 p-6 sm:p-8">
+		<h2 class="fs-h2">Live endpoint &amp; pill tester</h2>
+		<p class="fs-body mt-1 text-[var(--fs-muted)]">
+			Query any FediScrobble node and listener handle right from your browser using the public CORS
+			endpoints.
 		</p>
 
 		<form
-			class="mt-4 grid gap-3 sm:grid-cols-3"
+			class="mt-5 grid gap-4 sm:grid-cols-3"
 			onsubmit={(e) => {
 				e.preventDefault();
 				void runPlayground();
 			}}
 		>
 			<div>
-				<label for="pg-origin" class="block text-xs font-medium text-zinc-400">
-					FediScrobble Origin
+				<label for="pg-origin" class="fs-meta block font-medium text-[var(--fs-muted)]">
+					FediScrobble origin
 				</label>
-				<input
-					id="pg-origin"
-					type="url"
-					bind:value={originInput}
-					class="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-				/>
+				<input id="pg-origin" type="url" bind:value={originInput} class="fs-input mt-1.5 w-full" />
 			</div>
 
 			<div>
-				<label for="pg-handle" class="block text-xs font-medium text-zinc-400">Username</label>
+				<label for="pg-handle" class="fs-meta block font-medium text-[var(--fs-muted)]">
+					Listener username
+				</label>
 				<input
 					id="pg-handle"
 					type="text"
 					bind:value={handleInput}
 					placeholder="jcrabapple"
-					class="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+					class="fs-input mt-1.5 w-full"
 				/>
 			</div>
 
 			<div>
 				<div class="flex items-center justify-between">
-					<label for="pg-ts" class="block text-xs font-medium text-zinc-400">
-						Post Timestamp (ISO 8601)
+					<label for="pg-ts" class="fs-meta block font-medium text-[var(--fs-muted)]">
+						Post timestamp (ISO 8601)
 					</label>
 					<button
 						type="button"
 						onclick={setNowTimestamp}
-						class="text-[11px] text-teal-400 hover:underline"
+						class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
 					>
-						Set to now
+						Use current time
 					</button>
 				</div>
-				<input
-					id="pg-ts"
-					type="text"
-					bind:value={tsInput}
-					class="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
-				/>
+				<input id="pg-ts" type="text" bind:value={tsInput} class="fs-input mt-1.5 w-full" />
 			</div>
 
-			<div class="flex flex-wrap items-center gap-3 sm:col-span-3">
-				<button
-					type="submit"
-					disabled={loading}
-					class="rounded-md bg-teal-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
-				>
-					{loading ? 'Fetching…' : 'Test Live Endpoints'}
+			<div class="flex flex-wrap items-center gap-4 pt-1 sm:col-span-3">
+				<button type="submit" disabled={loading} class="fs-btn-primary">
+					{loading ? 'Testing endpoints...' : 'Test live endpoints'}
 				</button>
 
-				<button
-					type="button"
-					onclick={() => (previewTheme = previewTheme === 'dark' ? 'light' : 'dark')}
-					class="rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
-				>
-					Preview: {previewTheme === 'dark' ? 'Dark' : 'Light'}
-				</button>
+				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+					<span>Preview surface</span>
+					<select bind:value={previewTheme} class="fs-input fs-meta py-1.5">
+						<option value="dark">Dark client</option>
+						<option value="light">Light client</option>
+					</select>
+				</label>
 
-				<label class="flex items-center gap-2 text-xs text-zinc-300">
-					<input type="checkbox" bind:checked={previewArtwork} class="accent-teal-500" />
-					Show cover art
+				<label class="fs-meta flex items-center gap-2 text-[var(--fs-ink)]">
+					<input type="checkbox" bind:checked={previewArtwork} class="accent-[var(--fs-accent)]" />
+					Show album art
 				</label>
 			</div>
 		</form>
 
 		{#if errorMsg}
-			<p class="mt-3 rounded-md border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-red-300">
-				{errorMsg}
-			</p>
+			<p role="alert" class="fs-body mt-4 text-[var(--fs-danger)]">{errorMsg}</p>
 		{/if}
 
 		<!-- Mock Post + Profile Preview -->
 		<div
-			class="mt-5 rounded-xl border p-5 transition-colors {previewTheme === 'dark'
-				? 'border-zinc-800 bg-zinc-950 text-zinc-100'
-				: 'border-zinc-300 bg-white text-zinc-900'}"
+			class="mt-6 rounded-xl border p-5 transition-colors duration-150 {previewTheme === 'dark'
+				? 'border-[var(--fs-line)] bg-[#090c11] text-[var(--fs-ink)]'
+				: 'border-slate-300 bg-slate-50 text-slate-900'}"
 		>
-			<div class="text-[11px] font-semibold tracking-wider uppercase opacity-60">
-				Client Render Preview
-			</div>
-
-			<div class="mt-3 grid gap-4 md:grid-cols-2">
-				<!-- Profile Pill Preview -->
-				<div
-					class="rounded-lg border p-4 {previewTheme === 'dark'
-						? 'border-zinc-800 bg-zinc-900/60'
-						: 'border-zinc-200 bg-zinc-50'}"
-				>
-					<div class="text-xs font-semibold">Profile Header (Live Now Playing)</div>
-					<div class="mt-1 text-xs opacity-65">@{handleInput.trim().replace(/^@/, '')}</div>
-					<div class="mt-3">
+			<div class="grid gap-6 md:grid-cols-2">
+				<div>
+					<h3 class="fs-body font-semibold">Profile header (live now playing)</h3>
+					<p class="fs-meta mt-0.5 opacity-70">@{handleInput.trim().replace(/^@/, '')}</p>
+					<div class="mt-3.5">
 						{#if nowPlayingTrack?.playing && nowPlayingTrack.track && nowPlayingTrack.artist}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<a
 								href={nowPlayingTrack.url || '#'}
 								target="_blank"
 								rel="noopener noreferrer"
-								class="inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 text-xs transition-colors {previewTheme ===
+								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
 								'dark'
-									? 'border-teal-500/35 bg-teal-500/10 text-zinc-100 hover:border-teal-400'
-									: 'border-teal-600/30 bg-teal-50 text-zinc-900 hover:border-teal-600'}"
+									? 'border-[var(--fs-accent)]/40 bg-[var(--fs-accent)]/12 text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
+									: 'border-teal-600/35 bg-teal-50 text-slate-900 hover:border-teal-600'}"
 							>
 								{#if previewArtwork && nowPlayingTrack.cover_url}
 									<img
@@ -398,40 +389,32 @@ if (allowed) {
 										alt=""
 										class="h-5 w-5 shrink-0 rounded-full object-cover"
 									/>
-								{:else}
-									<span
-										class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-teal-500/20 text-[11px] text-teal-400"
-									>
-										&#9835;
-									</span>
 								{/if}
-								<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"></span>
 								<span class="truncate">
-									<span class="font-semibold text-emerald-400">Listening now · </span>
+									<span class="font-semibold text-[var(--fs-accent)]">Listening now · </span>
 									<strong class="font-semibold">{nowPlayingTrack.artist}</strong>
-									<span class="opacity-60"> — </span>
+									<span class="opacity-65"> · </span>
 									<span>{nowPlayingTrack.track}</span>
 								</span>
 							</a>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						{:else}
-							<span class="text-xs opacity-50">
+							<p class="fs-meta opacity-65">
 								{nowPlayingJson
 									? 'Not currently playing (pill stays hidden cleanly).'
-									: 'Click “Test Live Endpoints” to preview live data.'}
-							</span>
+									: 'Run the live test above to preview profile data.'}
+							</p>
 						{/if}
 					</div>
 				</div>
 
-				<!-- Post Pill Preview -->
 				<div
-					class="rounded-lg border p-4 {previewTheme === 'dark'
-						? 'border-zinc-800 bg-zinc-900/60'
-						: 'border-zinc-200 bg-zinc-50'}"
+					class="border-t pt-5 md:border-t-0 md:border-l md:pt-0 md:pl-6 {previewTheme === 'dark'
+						? 'border-[var(--fs-line)]'
+						: 'border-slate-200'}"
 				>
-					<div class="text-xs font-semibold">Post Card (Listening at Post Time)</div>
-					<p class="mt-1.5 text-sm">Just shipped a new release!</p>
+					<h3 class="fs-body font-semibold">Post card (listening at post time)</h3>
+					<p class="fs-body mt-1">Shipping a fresh weekend release.</p>
 					<div class="mt-3.5">
 						{#if atTrack?.matched && atTrack.track && atTrack.artist}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
@@ -439,10 +422,10 @@ if (allowed) {
 								href={atTrack.url || '#'}
 								target="_blank"
 								rel="noopener noreferrer"
-								class="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors {previewTheme ===
+								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
 								'dark'
-									? 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-teal-400'
-									: 'border-zinc-300 bg-white text-zinc-800 hover:border-teal-600'}"
+									? 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
+									: 'border-slate-300 bg-white text-slate-800 hover:border-teal-600'}"
 							>
 								{#if previewArtwork && atTrack.cover_url}
 									<img
@@ -450,27 +433,21 @@ if (allowed) {
 										alt=""
 										class="h-4 w-4 shrink-0 rounded-full object-cover"
 									/>
-								{:else}
-									<span
-										class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-teal-500/20 text-[10px] text-teal-400"
-									>
-										&#9835;
-									</span>
 								{/if}
 								<span class="truncate">
-									<span class="opacity-70">Listening to: </span>
+									<span class="opacity-75">Listening to: </span>
 									<strong class="font-semibold">{atTrack.artist}</strong>
-									<span class="opacity-60"> — </span>
+									<span class="opacity-65"> · </span>
 									<span>{atTrack.track}</span>
 								</span>
 							</a>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						{:else}
-							<span class="text-xs opacity-50">
+							<p class="fs-meta opacity-65">
 								{atJson
-									? 'No public scrobble within ±5m of timestamp (pill stays hidden).'
-									: 'Click “Test Live Endpoints” to preview post-time match.'}
-							</span>
+									? 'No public scrobble within 5 minutes of timestamp (pill stays hidden).'
+									: 'Run the live test above to preview post-time matching.'}
+							</p>
 						{/if}
 					</div>
 				</div>
@@ -478,94 +455,121 @@ if (allowed) {
 		</div>
 
 		{#if wellKnownJson || nowPlayingJson || atJson}
-			<div class="mt-4 grid gap-3 lg:grid-cols-3">
-				<div class="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-					<div class="text-[11px] font-semibold text-teal-400">/.well-known/fediscrobble</div>
-					<pre class="mt-2 max-h-56 overflow-auto text-[11px] text-zinc-300">{wellKnownJson}</pre>
+			<div class="mt-6 grid gap-4 border-t border-[var(--fs-line)] pt-6 lg:grid-cols-3">
+				<div>
+					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">
+						/.well-known/fediscrobble
+					</h3>
+					<pre
+						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{wellKnownJson}</pre>
 				</div>
-				<div class="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-					<div class="text-[11px] font-semibold text-teal-400">/now-playing</div>
-					<pre class="mt-2 max-h-56 overflow-auto text-[11px] text-zinc-300">{nowPlayingJson}</pre>
+				<div>
+					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/now-playing</h3>
+					<pre
+						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{nowPlayingJson}</pre>
 				</div>
-				<div class="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-					<div class="text-[11px] font-semibold text-teal-400">/at?ts=...</div>
-					<pre class="mt-2 max-h-56 overflow-auto text-[11px] text-zinc-300">{atJson}</pre>
+				<div>
+					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/at?ts=...</h3>
+					<pre
+						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{atJson}</pre>
 				</div>
 			</div>
 		{/if}
 	</section>
 
 	<!-- Starter Snippets -->
-	<section class="mb-8 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-		<div class="flex flex-wrap items-center justify-between gap-3">
+	<section class="fs-panel mb-10 overflow-hidden">
+		<div class="flex flex-wrap items-center justify-between gap-3 px-6 pt-6 sm:px-8 sm:pt-8">
 			<div>
-				<h2 class="text-base font-semibold text-zinc-100">2. Copy-Paste Starter Snippets</h2>
-				<p class="mt-1 text-xs text-zinc-400">
-					MIT-licensed zero-dependency SDK for web, plus reference clients for Swift &amp; Kotlin.
+				<h2 class="fs-h2">Starter code for web &amp; mobile clients</h2>
+				<p class="fs-body mt-1 text-[var(--fs-muted)]">
+					Zero-dependency MIT SDK for web apps, plus single-file Swift and Kotlin clients.
 				</p>
 			</div>
-			<button
-				type="button"
-				onclick={copySnippet}
-				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-			>
-				{copied ? 'Copied!' : 'Copy Snippet'}
+			<button type="button" onclick={copySnippet} class="fs-btn-ghost">
+				{copied ? 'Copied snippet!' : 'Copy snippet'}
 			</button>
 		</div>
 
-		<div class="mt-4 flex flex-wrap gap-2">
-			{#each [['react', 'React / Solarium'], ['webcomponent', 'Web Component'], ['vue', 'Vue / Elk'], ['swift', 'Swift (iOS)'], ['kotlin', 'Kotlin (Android)']] as [id, label] (id)}
+		<div role="tablist" aria-label="Client framework snippets" class="fs-tablist mt-4 px-6 sm:px-8">
+			{#each snippetTabs as tab, idx (tab.id)}
 				<button
 					type="button"
-					onclick={() =>
-						(activeSnippet = id as 'webcomponent' | 'react' | 'vue' | 'swift' | 'kotlin')}
-					class="rounded-md px-3 py-1.5 text-xs font-medium {activeSnippet === id
-						? 'bg-teal-500 text-zinc-950'
-						: 'border border-zinc-700 text-zinc-300 hover:bg-zinc-800'}"
+					role="tab"
+					id={`sdk-tab-${tab.id}`}
+					aria-selected={activeSnippet === tab.id}
+					tabindex={activeSnippet === tab.id ? 0 : -1}
+					onclick={() => {
+						activeSnippet = tab.id;
+					}}
+					onkeydown={(e) => handleSnippetTabKeydown(e, idx)}
+					class="fs-tab"
 				>
-					{label}
+					{tab.label}
 				</button>
 			{/each}
 		</div>
 
-		<pre
-			class="mt-4 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-4 text-xs leading-relaxed text-zinc-200">{snippetCode}</pre>
+		<div role="tabpanel" aria-labelledby={`sdk-tab-${activeSnippet}`}>
+			<div class="p-6 sm:p-8">
+				<pre
+					class="fs-meta overflow-x-auto rounded-xl bg-[#090c11] p-4 font-mono leading-relaxed text-[var(--fs-ink)]">{snippetCode}</pre>
+			</div>
+		</div>
 	</section>
 
 	<!-- Recommended User Controls -->
-	<section class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
-		<h2 class="text-base font-semibold text-zinc-100">
-			3. Recommended User Controls &amp; Privacy Guardrails
-		</h2>
-		<p class="mt-1 text-xs text-zinc-400">
-			Solarium ships with these exact preferences so users stay in control of visual density and
-			third-party network requests:
+	<section class="fs-panel p-6 sm:p-8">
+		<h2 class="fs-h2">Recommended user controls &amp; privacy guardrails</h2>
+		<p class="fs-body mt-1 max-w-[65ch] text-[var(--fs-muted)]">
+			Solarium ships with these preferences so readers control timeline density and external network
+			calls:
 		</p>
-		<ul class="mt-4 grid gap-3 text-xs text-zinc-300 sm:grid-cols-2">
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">Master toggle</strong> — Disabling it guarantees zero external FediScrobble
-				requests anywhere in the app.
-			</li>
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">New posts only (hide replies &amp; quotes)</strong> — Keeps busy
-				reply threads and quote chains ultra-clean.
-			</li>
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">Separate post vs. profile toggles</strong> — Lets users enjoy live
-				profile Now Playing even if they prefer minimal timelines.
-			</li>
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">Following only &amp; Verified rel=&quot;me&quot; only</strong>
-				— Prevents unknown Federated timeline profiles from contacting untrusted third-party domains.
-			</li>
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">Show album cover art toggle</strong> — Respects data-saver / strict
-				CSP modes by falling back to a local &#9835; icon.
-			</li>
-			<li class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-				<strong class="text-teal-300">Never query Direct Messages</strong> — Always skip
-				<code class="text-zinc-200">visibility === &quot;direct&quot;</code> and fail silently on timeouts/errors.
-			</li>
-		</ul>
+		<dl class="mt-6 grid gap-x-10 gap-y-5 border-t border-[var(--fs-line)] pt-6 sm:grid-cols-2">
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">Master switch</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Turning pills off guarantees zero external FediScrobble requests anywhere in the client.
+				</dd>
+			</div>
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">
+					New posts only (hide replies &amp; quotes)
+				</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Keeps fast-moving reply threads and quote conversations clean and focused.
+				</dd>
+			</div>
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">
+					Separate post &amp; profile toggles
+				</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Lets people enjoy live profile Now Playing badges even when they want minimal timelines.
+				</dd>
+			</div>
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">
+					Following only &amp; verified rel=&quot;me&quot; only
+				</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Prevents unfamiliar profiles on the Federated timeline from triggering requests to unknown
+					domains.
+				</dd>
+			</div>
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">Album artwork toggle</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Supports data-saver and strict CSP setups by falling back to a crisp local note icon.
+				</dd>
+			</div>
+			<div>
+				<dt class="fs-body font-semibold text-[var(--fs-accent)]">Skip direct messages</dt>
+				<dd class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Always ignore <code>visibility === &quot;direct&quot;</code> posts and fail silently on network
+					timeouts.
+				</dd>
+			</div>
+		</dl>
 	</section>
 </main>
