@@ -36,6 +36,8 @@ export interface DiscoverOptions {
 	requireVerified?: boolean;
 	/** Additional hostnames known to run FediScrobble (matched even if field label is generic). */
 	knownHosts?: string[];
+	/** Optional Mastodon/GoToSocial `account.note` (bio HTML) fallback when no metadata field matches. */
+	note?: string | null;
 }
 
 export interface ClientOptions {
@@ -53,6 +55,7 @@ export interface ClientOptions {
 const LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
+const HREF_ALL_RE = /href=["'](https?:\/\/[^"']+)["']/gi;
 const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/i;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
 
@@ -63,51 +66,91 @@ function extractUrlFromFieldValue(rawValue: string): string | null {
 	return plainMatch?.[1] ?? null;
 }
 
+function extractAllUrls(html: string): string[] {
+	const urls: string[] = [];
+	for (const match of html.matchAll(HREF_ALL_RE)) {
+		if (match[1]) urls.push(match[1]);
+	}
+	if (urls.length === 0) {
+		const plain = html.match(PLAIN_URL_RE);
+		if (plain?.[1]) urls.push(plain[1]);
+	}
+	return urls;
+}
+
 /**
- * Inspect Mastodon / GoToSocial `account.fields` and discover a linked FediScrobble profile.
+ * Inspect Mastodon / GoToSocial `account.fields` (and optional `options.note` bio HTML)
+ * to discover a linked FediScrobble profile.
  * Works purely from data clients already fetch — zero extra server endpoints required.
  */
 export function discoverFediScrobbleProfile(
 	fields: readonly MastodonAccountField[] | null | undefined,
 	options: DiscoverOptions = {}
 ): DiscoveredFediScrobbleProfile | null {
-	if (!fields || fields.length === 0) return null;
-
 	const knownHostSet = new Set((options.knownHosts ?? []).map((h) => h.toLowerCase()));
 
-	for (const field of fields) {
-		const verified = Boolean(field.verified_at);
-		if (options.requireVerified && !verified) continue;
+	if (fields && fields.length > 0) {
+		for (const field of fields) {
+			const verified = Boolean(field.verified_at);
+			if (options.requireVerified && !verified) continue;
 
-		const rawUrl = extractUrlFromFieldValue(field.value || '');
-		if (!rawUrl) continue;
+			const rawUrl = extractUrlFromFieldValue(field.value || '');
+			if (!rawUrl) continue;
 
-		let parsed: URL;
-		try {
-			parsed = new URL(rawUrl);
-		} catch {
-			continue;
+			let parsed: URL;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				continue;
+			}
+			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+
+			const pathMatch = parsed.pathname.match(USER_PATH_RE);
+			if (!pathMatch?.[1]) continue;
+
+			const hostLower = parsed.host.toLowerCase();
+			const matchesHint =
+				LABEL_HINT_RE.test(field.name || '') ||
+				HOST_HINT_RE.test(hostLower) ||
+				knownHostSet.has(hostLower);
+
+			if (!matchesHint) continue;
+
+			const handle = decodeURIComponent(pathMatch[1]);
+			return {
+				origin: parsed.origin,
+				handle,
+				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+				verified
+			};
 		}
-		if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+	}
 
-		const pathMatch = parsed.pathname.match(USER_PATH_RE);
-		if (!pathMatch?.[1]) continue;
+	// Fallback: check account.note (bio HTML) for a FediScrobble profile link or @user@fediscrobble.* mention
+	if (!options.requireVerified && options.note) {
+		for (const rawUrl of extractAllUrls(options.note)) {
+			let parsed: URL;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				continue;
+			}
+			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
 
-		const hostLower = parsed.host.toLowerCase();
-		const matchesHint =
-			LABEL_HINT_RE.test(field.name || '') ||
-			HOST_HINT_RE.test(hostLower) ||
-			knownHostSet.has(hostLower);
+			const pathMatch = parsed.pathname.match(USER_PATH_RE);
+			if (!pathMatch?.[1]) continue;
 
-		if (!matchesHint) continue;
+			const hostLower = parsed.host.toLowerCase();
+			if (!HOST_HINT_RE.test(hostLower) && !knownHostSet.has(hostLower)) continue;
 
-		const handle = decodeURIComponent(pathMatch[1]);
-		return {
-			origin: parsed.origin,
-			handle,
-			profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-			verified
-		};
+			const handle = decodeURIComponent(pathMatch[1]);
+			return {
+				origin: parsed.origin,
+				handle,
+				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+				verified: false
+			};
+		}
 	}
 
 	return null;

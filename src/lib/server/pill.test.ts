@@ -174,6 +174,11 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		]);
 		expect(shortProfile?.handle).toBe('jason');
 
+		const bioProfile = discoverFediScrobbleProfile([], {
+			note: '<p>Scrobbling at <a href="https://fediscrobble.snakepit.us/@jcrabapple">@jcrabapple</a></p>'
+		});
+		expect(bioProfile?.handle).toBe('jcrabapple');
+
 		expect(
 			discoverFediScrobbleProfile(
 				[{ name: 'Listening', value: 'https://fediscrobble.snakepit.us/users/jason' }],

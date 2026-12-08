@@ -6,6 +6,7 @@
 const LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
+const HREF_ALL_RE = /href=["'](https?:\/\/[^"']+)["']/gi;
 const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/i;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
 
@@ -16,43 +17,82 @@ function extractUrlFromFieldValue(rawValue) {
 	return plainMatch && plainMatch[1] ? plainMatch[1] : null;
 }
 
+function extractAllUrls(html) {
+	const urls = [];
+	for (const match of String(html || '').matchAll(HREF_ALL_RE)) {
+		if (match[1]) urls.push(match[1]);
+	}
+	if (urls.length === 0) {
+		const plain = String(html || '').match(PLAIN_URL_RE);
+		if (plain && plain[1]) urls.push(plain[1]);
+	}
+	return urls;
+}
+
 export function discoverFediScrobbleProfile(fields, options = {}) {
-	if (!Array.isArray(fields) || fields.length === 0) return null;
 	const knownHostSet = new Set((options.knownHosts || []).map((h) => String(h).toLowerCase()));
 
-	for (const field of fields) {
-		const verified = Boolean(field && field.verified_at);
-		if (options.requireVerified && !verified) continue;
+	if (Array.isArray(fields) && fields.length > 0) {
+		for (const field of fields) {
+			const verified = Boolean(field && field.verified_at);
+			if (options.requireVerified && !verified) continue;
 
-		const rawUrl = extractUrlFromFieldValue(field && field.value);
-		if (!rawUrl) continue;
+			const rawUrl = extractUrlFromFieldValue(field && field.value);
+			if (!rawUrl) continue;
 
-		let parsed;
-		try {
-			parsed = new URL(rawUrl);
-		} catch {
-			continue;
+			let parsed;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				continue;
+			}
+			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+
+			const pathMatch = parsed.pathname.match(USER_PATH_RE);
+			if (!pathMatch || !pathMatch[1]) continue;
+
+			const hostLower = parsed.host.toLowerCase();
+			const matchesHint =
+				LABEL_HINT_RE.test((field && field.name) || '') ||
+				HOST_HINT_RE.test(hostLower) ||
+				knownHostSet.has(hostLower);
+
+			if (!matchesHint) continue;
+
+			const handle = decodeURIComponent(pathMatch[1]);
+			return {
+				origin: parsed.origin,
+				handle,
+				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+				verified
+			};
 		}
-		if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+	}
 
-		const pathMatch = parsed.pathname.match(USER_PATH_RE);
-		if (!pathMatch || !pathMatch[1]) continue;
+	if (!options.requireVerified && options.note) {
+		for (const rawUrl of extractAllUrls(options.note)) {
+			let parsed;
+			try {
+				parsed = new URL(rawUrl);
+			} catch {
+				continue;
+			}
+			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
 
-		const hostLower = parsed.host.toLowerCase();
-		const matchesHint =
-			LABEL_HINT_RE.test((field && field.name) || '') ||
-			HOST_HINT_RE.test(hostLower) ||
-			knownHostSet.has(hostLower);
+			const pathMatch = parsed.pathname.match(USER_PATH_RE);
+			if (!pathMatch || !pathMatch[1]) continue;
 
-		if (!matchesHint) continue;
+			const hostLower = parsed.host.toLowerCase();
+			if (!HOST_HINT_RE.test(hostLower) && !knownHostSet.has(hostLower)) continue;
 
-		const handle = decodeURIComponent(pathMatch[1]);
-		return {
-			origin: parsed.origin,
-			handle,
-			profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
-			verified
-		};
+			const handle = decodeURIComponent(pathMatch[1]);
+			return {
+				origin: parsed.origin,
+				handle,
+				profileUrl: `${parsed.origin}/users/${encodeURIComponent(handle)}`,
+				verified: false
+			};
+		}
 	}
 
 	return null;
