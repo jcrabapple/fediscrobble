@@ -20,6 +20,9 @@ importers:
       '@fedify/vocab':
         specifier: ^2.4.6
         version: 2.4.6
+      '@js-temporal/polyfill':
+        specifier: ^0.5.1
+        version: 0.5.1
       better-sqlite3:
         specifier: ^13.2.0
         version: 13.2.0

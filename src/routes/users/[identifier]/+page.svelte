@@ -9,6 +9,16 @@
 	let coverSaving = $state(false);
 	let coverError = $state<string | null>(null);
 
+	let showPinFeatured = $state(false);
+	let featType = $state<'album' | 'track' | 'artist'>('album');
+	let featTitle = $state('');
+	let featSubtitle = $state('');
+	let featSaving = $state(false);
+
+	let sharingKey = $state<string | null>(null);
+	let shareStatus = $state<string | null>(null);
+	let alsoPostMastodon = $state(true);
+
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
 		const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
@@ -45,6 +55,64 @@
 			coverSaving = false;
 		}
 	}
+
+	function openFeaturedEditor() {
+		featType = data.featured?.type ?? 'album';
+		featTitle = data.featured?.title ?? '';
+		featSubtitle = data.featured?.subtitle ?? '';
+		showPinFeatured = true;
+	}
+
+	async function saveFeatured(clear = false) {
+		featSaving = true;
+		try {
+			await fetch('/api/settings/featured', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					featured: clear
+						? null
+						: {
+								type: featType,
+								title: featTitle,
+								subtitle: featSubtitle
+							}
+				})
+			});
+			showPinFeatured = false;
+			await invalidateAll();
+		} finally {
+			featSaving = false;
+		}
+	}
+
+	async function shareSpin(opts: { scrobbleId?: string; useNowPlaying?: boolean; key: string }) {
+		sharingKey = opts.key;
+		shareStatus = null;
+		try {
+			const res = await fetch('/api/share-spin', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					scrobbleId: opts.scrobbleId,
+					useNowPlaying: opts.useNowPlaying,
+					postToMastodon: alsoPostMastodon
+				})
+			});
+			if (!res.ok) {
+				shareStatus = `Share failed (${res.status})`;
+				return;
+			}
+			const body = (await res.json()) as { mastodonUrl?: string | null };
+			shareStatus = body.mastodonUrl
+				? `Shared spin to Fediverse & ${data.profile.instanceDomain}!`
+				: 'Shared spin to ActivityPub followers!';
+		} catch (err) {
+			shareStatus = err instanceof Error ? err.message : 'Share error';
+		} finally {
+			sharingKey = null;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -53,7 +121,23 @@
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-6 py-10 text-zinc-100">
-	<a href={resolve('/')} class="text-xs text-zinc-400 hover:text-zinc-200">&larr; FediScrobble</a>
+	<div class="flex items-center justify-between">
+		<a href={resolve('/')} class="text-xs text-zinc-400 hover:text-zinc-200">&larr; FediScrobble</a>
+		{#if data.isOwner}
+			<label class="flex items-center gap-2 text-xs text-zinc-400">
+				<input type="checkbox" bind:checked={alsoPostMastodon} class="rounded border-zinc-700" />
+				Also cross-post "Share Spin" to {data.profile.instanceDomain}
+			</label>
+		{/if}
+	</div>
+
+	{#if shareStatus}
+		<div
+			class="mt-3 rounded-lg border border-teal-500/40 bg-teal-950/40 px-4 py-2 text-xs text-teal-300"
+		>
+			{shareStatus}
+		</div>
+	{/if}
 
 	<section class="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
 		<div class="flex flex-wrap items-center justify-between gap-4">
@@ -73,41 +157,131 @@
 			</div>
 			<div class="text-right">
 				<p class="text-2xl font-semibold text-zinc-100">{data.stats.totalScrobbles}</p>
-				<p class="text-xs text-zinc-400">total scrobbles</p>
+				<p class="text-xs text-zinc-400">scrobbles</p>
+				{#if data.isOwner}
+					<button
+						type="button"
+						onclick={openFeaturedEditor}
+						class="mt-1 text-xs text-teal-400 hover:underline"
+					>
+						{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
+					</button>
+				{/if}
 			</div>
 		</div>
 
+		{#if data.featured}
+			<div class="mt-4 rounded-lg border border-zinc-800 bg-zinc-950/70 px-4 py-3">
+				<p class="text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
+					Featured {data.featured.type}
+				</p>
+				<p class="text-sm font-medium text-zinc-100">
+					{data.featured.title}
+					{#if data.featured.subtitle}
+						<span class="text-zinc-400"> — {data.featured.subtitle}</span>
+					{/if}
+				</p>
+			</div>
+		{/if}
+
+		{#if showPinFeatured && data.isOwner}
+			<div class="mt-4 space-y-2 rounded-lg border border-zinc-700 bg-zinc-950 p-4 text-xs">
+				<div class="flex gap-2">
+					<select
+						bind:value={featType}
+						class="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-200"
+					>
+						<option value="album">Album</option>
+						<option value="track">Track</option>
+						<option value="artist">Artist</option>
+					</select>
+					<input
+						type="text"
+						bind:value={featTitle}
+						placeholder="Title (e.g. Peripheral Vision)"
+						class="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-100"
+					/>
+					<input
+						type="text"
+						bind:value={featSubtitle}
+						placeholder="Artist / note (e.g. Turnover)"
+						class="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-100"
+					/>
+				</div>
+				<div class="flex gap-2">
+					<button
+						type="button"
+						disabled={featSaving || !featTitle.trim()}
+						onclick={() => saveFeatured(false)}
+						class="rounded bg-teal-500 px-3 py-1 font-semibold text-zinc-950 disabled:opacity-50"
+					>
+						Save Pick
+					</button>
+					{#if data.featured}
+						<button
+							type="button"
+							disabled={featSaving}
+							onclick={() => saveFeatured(true)}
+							class="rounded border border-zinc-700 px-3 py-1 text-rose-400"
+						>
+							Clear
+						</button>
+					{/if}
+					<button
+						type="button"
+						onclick={() => (showPinFeatured = false)}
+						class="rounded border border-zinc-800 px-3 py-1 text-zinc-400"
+					>
+						Cancel
+					</button>
+				</div>
+			</div>
+		{/if}
+
 		{#if data.stats.nowPlaying}
 			<div
-				class="mt-5 flex items-center gap-4 rounded-lg border border-teal-500/40 bg-teal-950/30 p-4"
+				class="mt-5 flex items-center justify-between gap-4 rounded-lg border border-teal-500/40 bg-teal-950/30 p-4"
 			>
-				{#if data.stats.nowPlaying.coverUrl}
-					<img
-						src={data.stats.nowPlaying.coverUrl}
-						alt={data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}
-						class="h-12 w-12 rounded object-cover"
-					/>
-				{:else}
-					<div
-						class="flex h-12 w-12 items-center justify-center rounded bg-zinc-800 text-xs text-teal-400"
-					>
-						LIVE
+				<div class="flex min-w-0 items-center gap-4">
+					{#if data.stats.nowPlaying.coverUrl}
+						<img
+							src={data.stats.nowPlaying.coverUrl}
+							alt={data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}
+							class="h-12 w-12 rounded object-cover"
+						/>
+					{:else}
+						<div
+							class="flex h-12 w-12 items-center justify-center rounded bg-zinc-800 text-xs text-teal-400"
+						>
+							LIVE
+						</div>
+					{/if}
+					<div class="min-w-0">
+						<p class="text-[11px] font-semibold tracking-wider text-teal-400 uppercase">
+							Now Playing
+						</p>
+						<p class="truncate text-sm font-medium text-zinc-100">
+							{data.stats.nowPlaying.trackName}
+						</p>
+						<p class="truncate text-xs text-zinc-300">
+							{data.stats.nowPlaying.artistName}
+							{#if data.stats.nowPlaying.albumName}
+								<span class="text-zinc-500"> · {data.stats.nowPlaying.albumName}</span>
+							{/if}
+						</p>
 					</div>
-				{/if}
-				<div class="min-w-0">
-					<p class="text-[11px] font-semibold tracking-wider text-teal-400 uppercase">
-						Now Playing
-					</p>
-					<p class="truncate text-sm font-medium text-zinc-100">
-						{data.stats.nowPlaying.trackName}
-					</p>
-					<p class="truncate text-xs text-zinc-300">
-						{data.stats.nowPlaying.artistName}
-						{#if data.stats.nowPlaying.albumName}
-							<span class="text-zinc-500"> · {data.stats.nowPlaying.albumName}</span>
-						{/if}
-					</p>
 				</div>
+
+				{#if data.isOwner}
+					<button
+						type="button"
+						disabled={sharingKey === 'now'}
+						onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
+						class="shrink-0 rounded-md bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+					>
+						{sharingKey === 'now' ? 'Sharing...' : 'Share Spin'}
+					</button>
+				{/if}
 			</div>
 		{/if}
 	</section>
@@ -258,9 +432,23 @@
 								</p>
 							</div>
 						</div>
-						<div class="shrink-0 text-right">
-							<p class="text-xs text-zinc-400">{formatTimeAgo(item.listenedAt)}</p>
-							<p class="text-[10px] text-zinc-500">{item.source}</p>
+						<div class="flex shrink-0 items-center gap-3">
+							{#if data.isOwner}
+								<button
+									type="button"
+									disabled={sharingKey === item.id}
+									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
+									class="rounded border border-zinc-700 px-2 py-1 text-[11px] text-teal-300 hover:bg-zinc-800 disabled:opacity-50"
+								>
+									{sharingKey === item.id ? 'Sharing...' : 'Share Spin'}
+								</button>
+							{/if}
+							<div class="text-right">
+								<p class="text-xs text-zinc-400">{formatTimeAgo(item.listenedAt)}</p>
+								<p class="text-[10px] text-zinc-500">
+									{item.source}{item.visibility !== 'public' ? ` · ${item.visibility}` : ''}
+								</p>
+							</div>
 						</div>
 					</li>
 				{/each}

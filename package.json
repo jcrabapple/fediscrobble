@@ -53,6 +53,7 @@
 		"@fedify/sqlite": "^2.4.6",
 		"@fedify/sveltekit": "^2.4.6",
 		"@fedify/vocab": "^2.4.6",
+		"@js-temporal/polyfill": "^0.5.1",
 		"better-sqlite3": "^13.2.0"
 	}
 }

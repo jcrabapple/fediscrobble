@@ -26,7 +26,8 @@ export default defineConfig({
 					globalSetup: ['./src/test/global-setup.ts'],
 					env: {
 						DATABASE_URL: './data/test.db',
-						FEDISCROBBLE_DISABLE_ARTWORK_FETCH: '1'
+						FEDISCROBBLE_DISABLE_ARTWORK_FETCH: '1',
+						FEDISCROBBLE_DISABLE_FEDERATION: '1'
 					},
 					include: ['src/**/*.{test,spec}.{js,ts}'],
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']

@@ -2,19 +2,23 @@ import type { PageServerLoad } from './$types';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
+import { getGlobalDiscovery } from '#lib/server/social';
 
 export const load: PageServerLoad = async ({ locals }) => {
-	const recentUsers = await db
-		.select({
-			username: localAccounts.username,
-			handle: actors.handle,
-			displayName: actors.displayName,
-			avatarUrl: actors.avatarUrl
-		})
-		.from(localAccounts)
-		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-		.orderBy(desc(localAccounts.createdAt))
-		.limit(12);
+	const [recentUsers, discovery] = await Promise.all([
+		db
+			.select({
+				username: localAccounts.username,
+				handle: actors.handle,
+				displayName: actors.displayName,
+				avatarUrl: actors.avatarUrl
+			})
+			.from(localAccounts)
+			.innerJoin(actors, eq(localAccounts.actorId, actors.id))
+			.orderBy(desc(localAccounts.createdAt))
+			.limit(12),
+		getGlobalDiscovery()
+	]);
 
 	return {
 		user: locals.user
@@ -24,9 +28,11 @@ export const load: PageServerLoad = async ({ locals }) => {
 					displayName: locals.user.actor.displayName,
 					avatarUrl: locals.user.actor.avatarUrl,
 					instanceDomain: locals.user.account.instanceDomain,
+					defaultVisibility: locals.user.account.defaultVisibility,
 					hasScrobbleToken: Boolean(locals.user.account.scrobbleTokenHash)
 				}
 			: null,
-		recentUsers
+		recentUsers,
+		discovery
 	};
 };

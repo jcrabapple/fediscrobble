@@ -115,7 +115,7 @@ export const releases = sqliteTable(
 		artworkCheckedAt: integer('artwork_checked_at', { mode: 'timestamp_ms' }),
 		metadataJson: text('metadata_json').notNull().default('{}')
 	},
-	(table) => [index('releases_norm_idx').on(table.normalizedKey)]
+	(table) => [uniqueIndex('releases_norm_idx').on(table.normalizedKey)]
 );
 
 export const scrobbles = sqliteTable(
@@ -140,7 +140,8 @@ export const scrobbles = sqliteTable(
 	},
 	(table) => [
 		index('scrobbles_actor_time_idx').on(table.actorId, table.listenedAt),
-		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt)
+		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
+		index('scrobbles_ap_uri_idx').on(table.apActivityUri)
 	]
 );
 

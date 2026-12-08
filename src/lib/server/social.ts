@@ -1,0 +1,197 @@
+import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { db } from './db';
+import {
+	actors,
+	apFollows,
+	nowPlaying,
+	relaySubscriptions,
+	releases,
+	scrobbles
+} from './db/schema';
+
+export async function isAcceptedFollower(
+	viewerActorId: string | null | undefined,
+	targetActorId: string
+): Promise<boolean> {
+	if (!viewerActorId) return false;
+	if (viewerActorId === targetActorId) return true;
+
+	const [row] = await db
+		.select({ id: apFollows.id })
+		.from(apFollows)
+		.where(
+			and(
+				eq(apFollows.followerActorId, viewerActorId),
+				eq(apFollows.targetActorId, targetActorId),
+				eq(apFollows.state, 'accepted')
+			)
+		)
+		.limit(1);
+
+	return Boolean(row);
+}
+
+export async function getGlobalDiscovery() {
+	const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+	const justPlayed = await db
+		.select({
+			id: scrobbles.id,
+			trackName: scrobbles.trackName,
+			artistName: scrobbles.artistName,
+			albumName: scrobbles.albumName,
+			listenedAt: scrobbles.listenedAt,
+			actorHandle: actors.handle,
+			actorDisplayName: actors.displayName,
+			actorAvatarUrl: actors.avatarUrl,
+			actorUri: actors.uri,
+			isLocal: actors.isLocal,
+			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+		})
+		.from(scrobbles)
+		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+		.where(eq(scrobbles.visibility, 'public'))
+		.orderBy(desc(scrobbles.listenedAt))
+		.limit(20);
+
+	const weeklyClause = and(eq(scrobbles.visibility, 'public'), gte(scrobbles.listenedAt, weekAgo));
+
+	const [summaryRow] = await db
+		.select({
+			totalListens: sql<number>`count(*)`,
+			totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
+		})
+		.from(scrobbles)
+		.where(weeklyClause);
+
+	const topListeners = await db
+		.select({
+			actorId: actors.id,
+			handle: actors.handle,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			uri: actors.uri,
+			isLocal: actors.isLocal,
+			playCount: sql<number>`count(*)`.as('play_count')
+		})
+		.from(scrobbles)
+		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.where(weeklyClause)
+		.groupBy(actors.id)
+		.orderBy(desc(sql`count(*)`))
+		.limit(10);
+
+	const topArtists = await db
+		.select({
+			artistName: scrobbles.artistName,
+			playCount: sql<number>`count(*)`.as('play_count')
+		})
+		.from(scrobbles)
+		.where(weeklyClause)
+		.groupBy(scrobbles.artistName)
+		.orderBy(desc(sql`count(*)`))
+		.limit(10);
+
+	const topTracks = await db
+		.select({
+			trackName: scrobbles.trackName,
+			artistName: scrobbles.artistName,
+			playCount: sql<number>`count(*)`.as('play_count')
+		})
+		.from(scrobbles)
+		.where(weeklyClause)
+		.groupBy(scrobbles.normalizedTrackKey)
+		.orderBy(desc(sql`count(*)`))
+		.limit(10);
+
+	return {
+		justPlayed,
+		weeklySummary: {
+			totalListens: Number(summaryRow?.totalListens ?? 0),
+			totalListeners: Number(summaryRow?.totalListeners ?? 0)
+		},
+		topListeners,
+		topArtists,
+		topTracks
+	};
+}
+
+export async function getFriendsFeed(viewerActorId: string) {
+	const now = new Date();
+
+	const following = await db
+		.select({
+			followId: apFollows.id,
+			state: apFollows.state,
+			actorId: actors.id,
+			handle: actors.handle,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			uri: actors.uri,
+			isLocal: actors.isLocal
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+		.where(eq(apFollows.followerActorId, viewerActorId))
+		.orderBy(desc(apFollows.createdAt));
+
+	const acceptedTargetIds = following.filter((f) => f.state === 'accepted').map((f) => f.actorId);
+
+	const roomActorIds = [viewerActorId, ...acceptedTargetIds];
+
+	const listeningRoom = await db
+		.select({
+			actorId: actors.id,
+			handle: actors.handle,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			uri: actors.uri,
+			isLocal: actors.isLocal,
+			trackName: nowPlaying.trackName,
+			artistName: nowPlaying.artistName,
+			albumName: nowPlaying.albumName,
+			coverUrl: nowPlaying.coverUrl,
+			expiresAt: nowPlaying.expiresAt
+		})
+		.from(nowPlaying)
+		.innerJoin(actors, eq(nowPlaying.actorId, actors.id))
+		.where(and(inArray(nowPlaying.actorId, roomActorIds), gte(nowPlaying.expiresAt, now)));
+
+	const recentPlays =
+		acceptedTargetIds.length === 0
+			? []
+			: await db
+					.select({
+						id: scrobbles.id,
+						trackName: scrobbles.trackName,
+						artistName: scrobbles.artistName,
+						albumName: scrobbles.albumName,
+						visibility: scrobbles.visibility,
+						listenedAt: scrobbles.listenedAt,
+						actorHandle: actors.handle,
+						actorDisplayName: actors.displayName,
+						actorAvatarUrl: actors.avatarUrl,
+						actorUri: actors.uri,
+						isLocal: actors.isLocal,
+						coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+					})
+					.from(scrobbles)
+					.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+					.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+					.where(inArray(scrobbles.actorId, acceptedTargetIds))
+					.orderBy(desc(scrobbles.listenedAt))
+					.limit(40);
+
+	const relays = await db
+		.select()
+		.from(relaySubscriptions)
+		.orderBy(desc(relaySubscriptions.createdAt));
+
+	return {
+		following,
+		listeningRoom,
+		recentPlays,
+		relays
+	};
+}

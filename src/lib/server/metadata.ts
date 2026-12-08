@@ -33,15 +33,20 @@ export function normalizeAlbumKey(artist: string, album: string): string {
 }
 
 let lastMusicBrainzCall = 0;
+let rateLimitChain: Promise<void> = Promise.resolve();
 const inFlightReleases = new Set<string>();
 
-async function waitMusicBrainzRateLimit() {
-	const now = Date.now();
-	const waitMs = Math.max(0, 1100 - (now - lastMusicBrainzCall));
-	if (waitMs > 0) {
-		await new Promise((resolve) => setTimeout(resolve, waitMs));
-	}
-	lastMusicBrainzCall = Date.now();
+function waitMusicBrainzRateLimit(): Promise<void> {
+	const next = rateLimitChain.then(async () => {
+		const now = Date.now();
+		const waitMs = Math.max(0, 1100 - (now - lastMusicBrainzCall));
+		if (waitMs > 0) {
+			await new Promise((resolve) => setTimeout(resolve, waitMs));
+		}
+		lastMusicBrainzCall = Date.now();
+	});
+	rateLimitChain = next.catch(() => {});
+	return next;
 }
 
 async function fetchMusicBrainzRelease(
