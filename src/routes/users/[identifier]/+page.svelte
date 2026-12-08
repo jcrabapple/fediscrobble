@@ -575,21 +575,23 @@
 				</p>
 				<p class="fs-meta text-[var(--fs-muted)]">total spins</p>
 				{#if data.isOwner}
-					<button
-						type="button"
-						onclick={openFeaturedEditor}
-						class="fs-meta mt-2 font-medium text-[var(--fs-accent)] hover:underline"
-					>
-						{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
-					</button>
-					<button
-						type="button"
-						disabled={syncingProfile}
-						onclick={syncMastodonProfile}
-						class="fs-meta mt-1 text-[var(--fs-muted)] hover:text-[var(--fs-ink)] hover:underline disabled:opacity-50"
-					>
-						{syncingProfile ? 'Syncing…' : 'Sync from Mastodon'}
-					</button>
+					<div class="mt-3 flex flex-wrap items-center justify-start gap-2 sm:justify-end">
+						<button
+							type="button"
+							onclick={openFeaturedEditor}
+							class="fs-btn-ghost !px-2.5 !py-1 !text-xs"
+						>
+							{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
+						</button>
+						<button
+							type="button"
+							disabled={syncingProfile}
+							onclick={syncMastodonProfile}
+							class="fs-btn-ghost !px-2.5 !py-1 !text-xs"
+						>
+							{syncingProfile ? 'Syncing…' : 'Sync from Mastodon'}
+						</button>
+					</div>
 				{/if}
 			</div>
 		</div>
