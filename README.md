@@ -18,14 +18,16 @@ A lightweight, self-hostable ActivityPub music scrobbler and social listening-cl
 - **Social Discovery & Profile Features**:
   - Live **Listening Room** (`/friends`), global **Just Played** ticker, and weekly leaderboards (`/`).
   - **Taste Compatibility** (`/compare` & `GET /api/v1/taste/compare`), **Milestones & Streaks**, and federated **Current Rotation** album crates (`/users/{username}/rotation`).
-- **CORS Ecosystem Read API & Discovery**:
+- **CORS Ecosystem Read API & Client Kit**:
   - `GET /.well-known/fediscrobble`
   - `GET /api/v1/actors/{handle}/now-playing`
+  - `GET/POST /api/v1/actors/{handle}/at?ts={iso8601}` (single & batched post-time listening lookup for Fediverse clients)
   - `GET /api/v1/actors/{handle}/top?period=7d|30d|all`
   - `GET /api/v1/actors/{handle}/badge.svg`
   - `GET /api/v1/actors/{handle}/collage.png?size=3|4|5&period=7d|30d|all`
   - `GET /api/v1/taste/compare?a={handleA}&b={handleB}&period=30d|all`
   - `GET /api/v1/stream/listens` (public Server-Sent Events stream)
+  - Open-source MIT client kit: [`packages/fediscrobble-pill`](packages/fediscrobble-pill) (`<fediscrobble-pill>` Web Component + auto-batching SDK, also served at `/sdk/fediscrobble-pill.js`) and [`docs/fediverse-client-integration.md`](docs/fediverse-client-integration.md) spec.
 - **Import & Data Portability**:
   - Last.fm CSV & API historical importer (`POST /api/import/lastfm`, quiet import without spamming followers).
   - One-click full export in ListenBrainz JSON and ActivityStreams 2.0 JSON-LD (`GET /api/export`).

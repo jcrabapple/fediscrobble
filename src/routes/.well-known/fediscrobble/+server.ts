@@ -18,6 +18,7 @@ export const GET: RequestHandler = ({ url }) => {
 			taste_compare: `${origin}/api/v1/taste/compare?a={handleA}&b={handleB}`,
 			actors: {
 				now_playing: `${origin}/api/v1/actors/{handle}/now-playing`,
+				at: `${origin}/api/v1/actors/{handle}/at?ts={iso8601}`,
 				top: `${origin}/api/v1/actors/{handle}/top`,
 				badge: `${origin}/api/v1/actors/{handle}/badge.svg`,
 				collage: `${origin}/api/v1/actors/{handle}/collage.png`,

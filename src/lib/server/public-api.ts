@@ -5,7 +5,7 @@ import { getPublicOrigin } from './federation';
 
 export const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
-	'Access-Control-Allow-Methods': 'GET, OPTIONS',
+	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 	'Access-Control-Allow-Headers': 'Content-Type'
 };
 
@@ -103,4 +103,29 @@ export function renderNowPlayingBadgeSvg(params: {
   <text x="24" y="20" fill="${labelColor}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="700" letter-spacing="0.06em">${escapeXml(label)}</text>
   <text x="${labelWidth + 12}" y="20" fill="#f4f4f5" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="500">${escapeXml(mainText)}</text>
 </svg>`;
+}
+
+export interface ListeningAtMatch {
+	matched: boolean;
+	live: boolean;
+	ts: string;
+	track: string | null;
+	artist: string | null;
+	album: string | null;
+	cover_url: string | null;
+	listened_at: string | null;
+	delta_seconds: number | null;
+}
+
+export function parseQueryTimestamp(raw: string): Date | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	if (/^\d{9,13}$/.test(trimmed)) {
+		const num = Number(trimmed);
+		const ms = trimmed.length <= 10 ? num * 1000 : num;
+		const d = new Date(ms);
+		return Number.isNaN(d.getTime()) ? null : d;
+	}
+	const d = new Date(trimmed);
+	return Number.isNaN(d.getTime()) ? null : d;
 }

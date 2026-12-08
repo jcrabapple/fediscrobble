@@ -1,0 +1,27 @@
+{
+	"name": "fediscrobble-pill",
+	"version": "0.1.0",
+	"description": "Zero-dependency client SDK & <fediscrobble-pill> Web Component for displaying post-time and live listening pills in Fediverse clients (Solarium, Elk, Phanpy, Mammut, etc.)",
+	"license": "MIT",
+	"type": "module",
+	"main": "./index.ts",
+	"types": "./index.ts",
+	"exports": {
+		".": "./index.ts"
+	},
+	"keywords": [
+		"fediverse",
+		"mastodon",
+		"gotosocial",
+		"activitypub",
+		"scrobble",
+		"fediscrobble",
+		"music",
+		"web-component"
+	],
+	"files": [
+		"index.ts",
+		"README.md",
+		"LICENSE"
+	]
+}

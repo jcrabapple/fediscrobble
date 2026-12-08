@@ -80,6 +80,12 @@
 	let nowPlayingApiUrl = $derived(
 		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/now-playing`
 	);
+	let postTimeApiUrl = $derived(
+		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/at?ts=2026-12-08T17:15:00Z`
+	);
+	let pillSnippet = $derived(
+		`<fediscrobble-pill origin="${data.publicOrigin}" handle="${data.profile.username}" ts="2026-12-08T17:15:00Z"></fediscrobble-pill>`
+	);
 
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
@@ -1107,6 +1113,12 @@
 					</p>
 					<p>
 						Now Playing JSON: <code class="break-all text-zinc-200">{nowPlayingApiUrl}</code>
+					</p>
+					<p>
+						Post-Time Lookup API: <code class="break-all text-zinc-200">{postTimeApiUrl}</code>
+					</p>
+					<p>
+						Web Component Pill: <code class="break-all text-zinc-200">{pillSnippet}</code>
 					</p>
 				</div>
 			</div>
