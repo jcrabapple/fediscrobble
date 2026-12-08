@@ -1,0 +1,469 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import satori from 'satori';
+import { Resvg } from '@resvg/resvg-js';
+import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { db } from './db';
+import { actors, releases, scrobbles } from './db/schema';
+import type { ScrobbleVisibility, StatsPeriod } from './scrobble';
+import { assertPublicHttpUrl } from './url';
+
+const require = createRequire(import.meta.url);
+
+export type CollageGridSize = 3 | 4 | 5;
+
+export interface CollageAlbum {
+	releaseId: string;
+	artistName: string;
+	albumName: string;
+	coverUrl: string | null;
+	playCount: number;
+}
+
+export interface CollageResult {
+	png: Buffer;
+	altText: string;
+	albums: CollageAlbum[];
+	size: CollageGridSize;
+	period: StatsPeriod;
+}
+
+let cachedFonts: Array<{ name: string; data: Buffer; weight: 400 | 700; style: 'normal' }> | null =
+	null;
+
+function loadSatoriFonts() {
+	if (cachedFonts) return cachedFonts;
+	const regularPath = require.resolve('@fontsource/inter/files/inter-latin-400-normal.woff');
+	const boldPath = require.resolve('@fontsource/inter/files/inter-latin-700-normal.woff');
+	cachedFonts = [
+		{
+			name: 'Inter',
+			data: readFileSync(regularPath),
+			weight: 400,
+			style: 'normal'
+		},
+		{
+			name: 'Inter',
+			data: readFileSync(boldPath),
+			weight: 700,
+			style: 'normal'
+		}
+	];
+	return cachedFonts;
+}
+
+const TILE_PALETTE = [
+	['#134e4a', '#0f172a'],
+	['#1e3a5f', '#0f172a'],
+	['#3b1d5e', '#111827'],
+	['#4c1d3d', '#111827'],
+	['#1f3a3d', '#09090b'],
+	['#292524', '#0c0a09']
+];
+
+async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
+		return null;
+	}
+	try {
+		const parsed = assertPublicHttpUrl(rawUrl, 'cover URL');
+		const res = await fetch(parsed.href, {
+			headers: { 'User-Agent': 'FediScrobble/0.3.0 (https://fediscrobble.snakepit.us)' },
+			signal: AbortSignal.timeout(5000)
+		});
+		if (!res.ok) return null;
+		const contentType = res.headers.get('content-type') || 'image/jpeg';
+		if (!contentType.startsWith('image/')) return null;
+		const arrayBuffer = await res.arrayBuffer();
+		if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > 5 * 1024 * 1024) {
+			return null;
+		}
+		const base64 = Buffer.from(arrayBuffer).toString('base64');
+		return `data:${contentType.split(';')[0]};base64,${base64}`;
+	} catch {
+		return null;
+	}
+}
+
+export function buildCollageAltText(
+	handle: string,
+	albums: CollageAlbum[],
+	size: CollageGridSize,
+	period: StatsPeriod
+): string {
+	const periodLabel =
+		period === '7d' ? 'past 7 days' : period === '30d' ? 'past 30 days' : 'all time';
+	if (albums.length === 0) {
+		return `${size}x${size} album collage (${periodLabel}) for ${handle}: no album plays recorded yet.`;
+	}
+	const list = albums
+		.map(
+			(a, idx) =>
+				`${idx + 1}. ${a.artistName} - ${a.albumName} (${a.playCount} ${a.playCount === 1 ? 'play' : 'plays'})`
+		)
+		.join(', ');
+	return `Top ${albums.length} albums (${periodLabel}, ${size}x${size} collage) for ${handle}: ${list}`;
+}
+
+export async function getTopAlbumsForCollage(
+	actorId: string,
+	size: CollageGridSize = 3,
+	period: StatsPeriod = '7d',
+	includeFollowersOnly = false
+): Promise<CollageAlbum[]> {
+	const allowedVisibilities: ScrobbleVisibility[] = includeFollowersOnly
+		? ['public', 'unlisted', 'followers']
+		: ['public', 'unlisted'];
+
+	const since =
+		period === '7d'
+			? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
+			: period === '30d'
+				? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+				: null;
+
+	const baseClause = and(
+		eq(scrobbles.actorId, actorId),
+		inArray(scrobbles.visibility, allowedVisibilities)
+	);
+	const whereClause = since ? and(baseClause, gte(scrobbles.listenedAt, since)) : baseClause;
+
+	const rows = await db
+		.select({
+			releaseId: releases.id,
+			artistName: releases.artistName,
+			albumName: releases.albumName,
+			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`,
+			playCount: sql<number>`count(*)`.as('play_count')
+		})
+		.from(scrobbles)
+		.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+		.where(whereClause)
+		.groupBy(releases.id)
+		.orderBy(desc(sql`count(*)`))
+		.limit(size * size);
+
+	return rows.map((r) => ({
+		releaseId: r.releaseId,
+		artistName: r.artistName,
+		albumName: r.albumName,
+		coverUrl: r.coverUrl,
+		playCount: Number(r.playCount)
+	}));
+}
+
+function truncateText(text: string, maxLen: number): string {
+	return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+}
+
+export async function generateAlbumCollage(options: {
+	actorId: string;
+	size?: CollageGridSize;
+	period?: StatsPeriod;
+	showLabels?: boolean;
+	includeFollowersOnly?: boolean;
+}): Promise<CollageResult> {
+	const size: CollageGridSize = options.size === 4 || options.size === 5 ? options.size : 3;
+	const period: StatsPeriod =
+		options.period === '30d' || options.period === 'all' ? options.period : '7d';
+	const showLabels = options.showLabels ?? true;
+
+	const [actorRow] = await db
+		.select({ handle: actors.handle, displayName: actors.displayName })
+		.from(actors)
+		.where(eq(actors.id, options.actorId))
+		.limit(1);
+
+	const handle = actorRow?.handle ?? 'listener';
+	const albums = await getTopAlbumsForCollage(
+		options.actorId,
+		size,
+		period,
+		Boolean(options.includeFollowersOnly)
+	);
+
+	const tileSize = size === 3 ? 300 : size === 4 ? 240 : 200;
+	const headerHeight = 56;
+	const width = tileSize * size;
+	const height = tileSize * size + headerHeight;
+
+	const coverDataUris = await Promise.all(
+		albums.map((a) => (a.coverUrl ? fetchCoverAsDataUri(a.coverUrl) : Promise.resolve(null)))
+	);
+
+	const totalSlots = size * size;
+	const periodLabel =
+		period === '7d' ? 'Past 7 Days' : period === '30d' ? 'Past 30 Days' : 'All Time';
+
+	const rows: unknown[] = [];
+	for (let r = 0; r < size; r++) {
+		const cols: unknown[] = [];
+		for (let c = 0; c < size; c++) {
+			const idx = r * size + c;
+			const album = idx < totalSlots ? albums[idx] : undefined;
+			const coverUri = idx < coverDataUris.length ? coverDataUris[idx] : null;
+			const [bgA, bgB] = TILE_PALETTE[idx % TILE_PALETTE.length];
+
+			if (!album) {
+				cols.push({
+					type: 'div',
+					props: {
+						style: {
+							width: `${tileSize}px`,
+							height: `${tileSize}px`,
+							display: 'flex',
+							alignItems: 'center',
+							justifyContent: 'center',
+							backgroundColor: '#111114',
+							borderRight: '1px solid #27272a',
+							borderBottom: '1px solid #27272a',
+							color: '#3f3f46',
+							fontSize: '14px'
+						},
+						children: ''
+					}
+				});
+				continue;
+			}
+
+			const tileChildren: unknown[] = [];
+			if (coverUri) {
+				tileChildren.push({
+					type: 'img',
+					props: {
+						src: coverUri,
+						width: tileSize,
+						height: tileSize,
+						style: {
+							position: 'absolute',
+							top: 0,
+							left: 0,
+							width: `${tileSize}px`,
+							height: `${tileSize}px`,
+							objectFit: 'cover'
+						}
+					}
+				});
+			} else {
+				tileChildren.push({
+					type: 'div',
+					props: {
+						style: {
+							position: 'absolute',
+							top: 0,
+							left: 0,
+							width: `${tileSize}px`,
+							height: `${tileSize}px`,
+							display: 'flex',
+							flexDirection: 'column',
+							justifyContent: 'center',
+							alignItems: 'center',
+							padding: '16px',
+							textAlign: 'center',
+							backgroundImage: `linear-gradient(135deg, ${bgA}, ${bgB})`
+						},
+						children: [
+							{
+								type: 'div',
+								props: {
+									style: {
+										color: '#f4f4f5',
+										fontSize: size === 5 ? '13px' : '16px',
+										fontWeight: 700,
+										lineHeight: 1.25
+									},
+									children: truncateText(album.albumName, 32)
+								}
+							},
+							{
+								type: 'div',
+								props: {
+									style: {
+										color: '#99f6e4',
+										fontSize: size === 5 ? '11px' : '13px',
+										marginTop: '6px'
+									},
+									children: truncateText(album.artistName, 28)
+								}
+							}
+						]
+					}
+				});
+			}
+
+			if (showLabels) {
+				tileChildren.push({
+					type: 'div',
+					props: {
+						style: {
+							position: 'absolute',
+							left: 0,
+							right: 0,
+							bottom: 0,
+							display: 'flex',
+							flexDirection: 'column',
+							padding: size === 5 ? '6px 8px' : '8px 10px',
+							backgroundImage:
+								'linear-gradient(180deg, rgba(9,9,11,0) 0%, rgba(9,9,11,0.88) 45%, rgba(9,9,11,0.96) 100%)'
+						},
+						children: [
+							{
+								type: 'div',
+								props: {
+									style: {
+										color: '#fafafa',
+										fontSize: size === 5 ? '11px' : '13px',
+										fontWeight: 700,
+										lineHeight: 1.2
+									},
+									children: truncateText(album.albumName, size === 5 ? 20 : 28)
+								}
+							},
+							{
+								type: 'div',
+								props: {
+									style: {
+										display: 'flex',
+										justifyContent: 'space-between',
+										marginTop: '2px',
+										color: '#d4d4d8',
+										fontSize: size === 5 ? '10px' : '11px'
+									},
+									children: [
+										{
+											type: 'span',
+											props: { children: truncateText(album.artistName, size === 5 ? 14 : 20) }
+										},
+										{
+											type: 'span',
+											props: {
+												style: { color: '#2dd4bf', fontWeight: 700 },
+												children: `${album.playCount}x`
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				});
+			}
+
+			cols.push({
+				type: 'div',
+				props: {
+					style: {
+						position: 'relative',
+						width: `${tileSize}px`,
+						height: `${tileSize}px`,
+						display: 'flex',
+						overflow: 'hidden',
+						borderRight: '1px solid #27272a',
+						borderBottom: '1px solid #27272a'
+					},
+					children: tileChildren
+				}
+			});
+		}
+
+		rows.push({
+			type: 'div',
+			props: {
+				style: {
+					display: 'flex',
+					flexDirection: 'row',
+					width: `${width}px`,
+					height: `${tileSize}px`
+				},
+				children: cols
+			}
+		});
+	}
+
+	const tree = {
+		type: 'div',
+		props: {
+			style: {
+				width: `${width}px`,
+				height: `${height}px`,
+				display: 'flex',
+				flexDirection: 'column',
+				backgroundColor: '#09090b',
+				fontFamily: 'Inter'
+			},
+			children: [
+				{
+					type: 'div',
+					props: {
+						style: {
+							width: `${width}px`,
+							height: `${headerHeight}px`,
+							display: 'flex',
+							alignItems: 'center',
+							justifyContent: 'space-between',
+							padding: '0 20px',
+							backgroundColor: '#09090b',
+							borderBottom: '1px solid #27272a'
+						},
+						children: [
+							{
+								type: 'div',
+								props: {
+									style: {
+										display: 'flex',
+										alignItems: 'center',
+										gap: '10px'
+									},
+									children: [
+										{
+											type: 'span',
+											props: {
+												style: { color: '#2dd4bf', fontSize: '18px', fontWeight: 700 },
+												children: 'FediScrobble'
+											}
+										},
+										{
+											type: 'span',
+											props: {
+												style: { color: '#a1a1aa', fontSize: '14px' },
+												children: truncateText(handle, 34)
+											}
+										}
+									]
+								}
+							},
+							{
+								type: 'span',
+								props: {
+									style: { color: '#d4d4d8', fontSize: '13px', fontWeight: 700 },
+									children: `${size}x${size} · ${periodLabel}`
+								}
+							}
+						]
+					}
+				},
+				...rows
+			]
+		}
+	};
+
+	const svg = await satori(tree as Parameters<typeof satori>[0], {
+		width,
+		height,
+		fonts: loadSatoriFonts()
+	});
+
+	const resvg = new Resvg(svg, {
+		fitTo: { mode: 'width', value: width }
+	});
+	const png = Buffer.from(resvg.render().asPng());
+	const altText = buildCollageAltText(handle, albums, size, period);
+
+	return {
+		png,
+		altText,
+		albums,
+		size,
+		period
+	};
+}

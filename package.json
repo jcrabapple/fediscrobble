@@ -53,7 +53,10 @@
 		"@fedify/sqlite": "^2.4.6",
 		"@fedify/sveltekit": "^2.4.6",
 		"@fedify/vocab": "^2.4.6",
+		"@fontsource/inter": "^5.3.1",
 		"@js-temporal/polyfill": "^0.5.1",
-		"better-sqlite3": "^13.2.0"
+		"@resvg/resvg-js": "^2.6.2",
+		"better-sqlite3": "^13.2.0",
+		"satori": "^0.64.3"
 	}
 }

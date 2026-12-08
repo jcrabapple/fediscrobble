@@ -1,9 +1,6 @@
 import { error, json } from '@sveltejs/kit';
-import { and, eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
-import { db } from '#lib/server/db';
-import { apFollows } from '#lib/server/db/schema';
-import { followActorByHandleOrUri } from '#lib/server/federation';
+import { followActorByHandleOrUri, unfollowByFollowId } from '#lib/server/federation';
 
 export const POST: RequestHandler = async ({ locals, request }) => {
 	if (!locals.user) {
@@ -37,11 +34,7 @@ export const DELETE: RequestHandler = async ({ locals, request }) => {
 		error(400, 'followId is required');
 	}
 
-	await db
-		.delete(apFollows)
-		.where(
-			and(eq(apFollows.id, body.followId), eq(apFollows.followerActorId, locals.user.actor.id))
-		);
+	await unfollowByFollowId(locals.user.actor.id, locals.user.account.username, body.followId);
 
 	return json({ status: 'removed' });
 };

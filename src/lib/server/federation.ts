@@ -42,6 +42,7 @@ import {
 	updateNowPlaying,
 	type FederatedScrobblePayload
 } from './scrobble';
+import { assertPublicHttpUrl } from './url';
 
 if (typeof (globalThis as { Temporal?: unknown }).Temporal === 'undefined') {
 	(globalThis as { Temporal?: unknown }).Temporal = TemporalPolyfill;
@@ -260,7 +261,12 @@ export function parseIncomingListen(listen: Listen, audio: Audio) {
 
 async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
 	const remoteActor = await listen.getActor(ctx);
-	if (!remoteActor || !isActor(remoteActor)) return;
+	if (!remoteActor || !isActor(remoteActor) || !remoteActor.id) return;
+
+	// Verify Listen activity origin matches the claimed actor's origin when an ID is provided
+	if (listen.id && listen.id.origin !== remoteActor.id.origin) {
+		return;
+	}
 
 	const obj = await listen.getObject(ctx);
 	if (!(obj instanceof Audio)) return;
@@ -270,6 +276,12 @@ async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
 
 	const parsed = parseIncomingListen(listen, obj);
 	if (!parsed.trackName || !parsed.artistName) return;
+
+	// Clamp future-dated timestamps (> 10 minutes ahead) to prevent leaderboard pinning
+	const nowMs = Date.now();
+	if (parsed.listenedAt.getTime() > nowMs + 10 * 60 * 1000) {
+		parsed.listenedAt = new Date(nowMs);
+	}
 
 	const toIds = [...listen.toIds.map((u) => u.href), ...listen.ccIds.map((u) => u.href)];
 	const isPublic = toIds.includes(PUBLIC_COLLECTION.href);
@@ -284,7 +296,7 @@ async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
 		skipFederation: true
 	});
 
-	if (Date.now() - parsed.listenedAt.getTime() < 5 * 60 * 1000) {
+	if (Math.abs(nowMs - parsed.listenedAt.getTime()) < 5 * 60 * 1000) {
 		await updateNowPlaying(storedActor.id, parsed);
 	}
 }
@@ -295,6 +307,28 @@ federation
 		if (!row) return null;
 
 		const keys = await ctx.getActorKeyPairs(identifier);
+		const profileAttachments: PropertyValue[] = [
+			new PropertyValue({
+				name: 'Fediverse',
+				value: row.account.mastodonActorUri
+			})
+		];
+		if (row.actor.featuredItemJson) {
+			try {
+				const pin = JSON.parse(row.actor.featuredItemJson) as FeaturedPin;
+				if (pin?.title) {
+					profileAttachments.push(
+						new PropertyValue({
+							name: `Featured ${pin.type}`,
+							value: pin.subtitle ? `${pin.title} — ${pin.subtitle}` : pin.title
+						})
+					);
+				}
+			} catch {
+				// ignore malformed featured JSON
+			}
+		}
+
 		return new Person({
 			id: ctx.getActorUri(identifier),
 			preferredUsername: row.account.username,
@@ -306,12 +340,7 @@ federation
 			followers: ctx.getFollowersUri(identifier),
 			following: ctx.getFollowingUri(identifier),
 			featured: ctx.getFeaturedUri(identifier),
-			attachments: [
-				new PropertyValue({
-					name: 'Fediverse',
-					value: row.account.mastodonActorUri
-				})
-			],
+			attachments: profileAttachments,
 			endpoints: new Endpoints({
 				sharedInbox: ctx.getInboxUri()
 			}),
@@ -523,6 +552,8 @@ federation
 	.on(Accept, async (ctx, accept) => {
 		const obj = await accept.getObject(ctx);
 		if (!(obj instanceof Follow) || !obj.actorId || !obj.objectId) return;
+		// Guard against third-party forged Accept(Follow)
+		if (!accept.actorId || accept.actorId.href !== obj.objectId.href) return;
 
 		const parsedFollower = ctx.parseUri(obj.actorId);
 		if (parsedFollower?.type !== 'actor') return;
@@ -549,6 +580,8 @@ federation
 	.on(Undo, async (ctx, undo) => {
 		const obj = await undo.getObject(ctx);
 		if (!(obj instanceof Follow) || !obj.actorId || !obj.objectId) return;
+		// Guard against third-party forged Undo(Follow)
+		if (!undo.actorId || undo.actorId.href !== obj.actorId.href) return;
 
 		const parsedTarget = ctx.parseUri(obj.objectId);
 		if (parsedTarget?.type !== 'actor') return;
@@ -575,6 +608,20 @@ federation
 		await ingestRemoteListenActivity(ctx, listen);
 	})
 	.on(Announce, async (ctx, announce) => {
+		if (!announce.actorId) return;
+		// Only ingest relayed Announces from subscribed, enabled relays
+		const [relay] = await db
+			.select({ id: relaySubscriptions.id })
+			.from(relaySubscriptions)
+			.where(
+				and(
+					eq(relaySubscriptions.relayUri, announce.actorId.href),
+					eq(relaySubscriptions.enabled, true)
+				)
+			)
+			.limit(1);
+		if (!relay) return;
+
 		const inner = await announce.getObject(ctx);
 		if (inner instanceof Listen) {
 			await ingestRemoteListenActivity(ctx, inner);
@@ -587,7 +634,7 @@ federation.setNodeInfoDispatcher('/nodeinfo/2.1', async () => {
 	return {
 		software: {
 			name: 'fediscrobble',
-			version: '0.2.0',
+			version: '0.3.0',
 			homepage: new URL('https://fediscrobble.snakepit.us')
 		},
 		protocols: ['activitypub'],
@@ -680,12 +727,12 @@ export async function followActorByHandleOrUri(
 	}
 
 	const ctx = federation.createContext(new URL(origin), undefined);
-	const lookupArg =
-		trimmed.startsWith('http://') || trimmed.startsWith('https://')
-			? trimmed
-			: trimmed.startsWith('@')
-				? trimmed
-				: `@${trimmed}`;
+	let lookupArg: string;
+	if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+		lookupArg = assertPublicHttpUrl(trimmed, 'actor URL').href;
+	} else {
+		lookupArg = trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+	}
 
 	const remoteObj = await ctx.lookupObject(lookupArg);
 	if (!remoteObj || !isActor(remoteObj) || !remoteObj.id) {
@@ -723,19 +770,67 @@ export async function followActorByHandleOrUri(
 	return { targetHandle: storedTarget.handle, state: 'pending' };
 }
 
+export async function unfollowByFollowId(
+	localActorId: string,
+	localUsername: string,
+	followId: string
+): Promise<void> {
+	const [row] = await db
+		.select({
+			followId: apFollows.id,
+			target: actors
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+		.where(and(eq(apFollows.id, followId), eq(apFollows.followerActorId, localActorId)))
+		.limit(1);
+
+	if (!row) return;
+
+	await db
+		.delete(apFollows)
+		.where(and(eq(apFollows.id, followId), eq(apFollows.followerActorId, localActorId)));
+
+	if (
+		!row.target.isLocal &&
+		row.target.inboxUri &&
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+	) {
+		try {
+			const origin = getPublicOrigin();
+			const ctx = federation.createContext(new URL(origin), undefined);
+			const targetUri = new URL(row.target.uri);
+			const recipient: Recipient = {
+				id: targetUri,
+				inboxId: new URL(row.target.inboxUri),
+				endpoints: row.target.sharedInboxUri
+					? { sharedInbox: new URL(row.target.sharedInboxUri) }
+					: null
+			};
+			const undoActivity = new Undo({
+				id: new URL(
+					`/users/${encodeURIComponent(localUsername)}/undos/${crypto.randomUUID()}`,
+					origin
+				),
+				actor: ctx.getActorUri(localUsername),
+				to: targetUri,
+				object: new Follow({
+					actor: ctx.getActorUri(localUsername),
+					object: targetUri
+				})
+			});
+			await ctx.sendActivity({ identifier: localUsername }, recipient, undoActivity);
+		} catch {
+			// Best-effort Undo delivery
+		}
+	}
+}
+
 export async function subscribeMusicRelay(
 	localUsername: string,
 	rawRelayUri: string
 ): Promise<{ relayUri: string; inboxUri: string }> {
-	let parsed: URL;
-	try {
-		parsed = new URL(rawRelayUri.trim());
-	} catch {
-		throw new Error('Invalid relay URL');
-	}
-	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-		throw new Error('Relay URL must use https or http');
-	}
+	const parsed = assertPublicHttpUrl(rawRelayUri, 'relay URL');
 
 	const origin = getPublicOrigin();
 	const ctx = federation.createContext(new URL(origin), undefined);
@@ -775,6 +870,45 @@ export async function subscribeMusicRelay(
 	return { relayUri: relayObj.id.href, inboxUri };
 }
 
+export async function unsubscribeMusicRelay(localUsername: string, relayId: string): Promise<void> {
+	const [relay] = await db
+		.select()
+		.from(relaySubscriptions)
+		.where(eq(relaySubscriptions.id, relayId))
+		.limit(1);
+
+	if (!relay) return;
+
+	await db.delete(relaySubscriptions).where(eq(relaySubscriptions.id, relayId));
+
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		try {
+			const origin = getPublicOrigin();
+			const ctx = federation.createContext(new URL(origin), undefined);
+			const relayUri = new URL(relay.relayUri);
+			const recipient: Recipient = {
+				id: relayUri,
+				inboxId: new URL(relay.inboxUri)
+			};
+			const undoActivity = new Undo({
+				id: new URL(
+					`/users/${encodeURIComponent(localUsername)}/relays/undo-${crypto.randomUUID()}`,
+					origin
+				),
+				actor: ctx.getActorUri(localUsername),
+				to: relayUri,
+				object: new Follow({
+					actor: ctx.getActorUri(localUsername),
+					object: PUBLIC_COLLECTION
+				})
+			});
+			await ctx.sendActivity({ identifier: localUsername }, recipient, undoActivity);
+		} catch {
+			// Best-effort Undo delivery
+		}
+	}
+}
+
 export async function shareSpinToFediverse(params: {
 	actorId: string;
 	username: string;
@@ -805,7 +939,20 @@ export async function shareSpinToFediverse(params: {
 	const createId = new URL(`${noteId.href}/activity`);
 	const published = Temporal.Instant.fromEpochMilliseconds(Date.now());
 
-	const attachments = params.coverUrl ? [new Image({ url: new URL(params.coverUrl) })] : [];
+	const attachments: Image[] = [];
+	if (params.coverUrl) {
+		try {
+			const coverParsed = new URL(params.coverUrl);
+			attachments.push(
+				new Image({
+					url: coverParsed,
+					name: `Album artwork for ${params.albumName || params.trackName} by ${params.artistName}`
+				})
+			);
+		} catch {
+			// ignore invalid cover URL
+		}
+	}
 
 	const note = new Note({
 		id: noteId,
@@ -848,6 +995,118 @@ export async function shareSpinToFediverse(params: {
 		if (resp.ok) {
 			const data = (await resp.json()) as { url?: string };
 			mastodonUrl = data.url ?? null;
+		}
+	}
+
+	return { noteUri: noteId.href, mastodonUrl };
+}
+
+export async function publishCollageToFediverse(params: {
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+	size: 3 | 4 | 5;
+	period: '7d' | '30d' | 'all';
+	png: Buffer;
+	altText: string;
+	caption?: string;
+	postToMastodon?: boolean;
+}): Promise<{ noteUri: string; mastodonUrl: string | null }> {
+	const origin = getPublicOrigin();
+	const profileUrl = `${origin}/users/${encodeURIComponent(params.username)}`;
+	const collageUrl = `${origin}/api/v1/actors/${encodeURIComponent(params.username)}/collage.png?size=${params.size}&period=${params.period}`;
+	const periodText =
+		params.period === '7d' ? 'this week' : params.period === '30d' ? 'this month' : 'all time';
+	const defaultCaption = `My ${params.size}x${params.size} top albums (${periodText}) on FediScrobble`;
+	const heading = params.caption?.trim() || defaultCaption;
+	const plainStatus = `${heading}\n${profileUrl}`;
+
+	const ctx = federation.createContext(new URL(origin), undefined);
+	const followersUri = ctx.getFollowersUri(params.username);
+	const noteId = new URL(
+		`/users/${encodeURIComponent(params.username)}/notes/${crypto.randomUUID()}`,
+		origin
+	);
+	const createId = new URL(`${noteId.href}/activity`);
+	const published = Temporal.Instant.fromEpochMilliseconds(Date.now());
+
+	const imageAttachment = new Image({
+		url: new URL(collageUrl),
+		mediaType: 'image/png',
+		name: params.altText
+	});
+
+	const note = new Note({
+		id: noteId,
+		attribution: ctx.getActorUri(params.username),
+		content: `<p>${escapeHtml(heading)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`,
+		attachments: [imageAttachment],
+		published,
+		to: PUBLIC_COLLECTION,
+		ccs: [followersUri]
+	});
+
+	const createActivity = new Create({
+		id: createId,
+		actor: ctx.getActorUri(params.username),
+		object: note,
+		published,
+		to: PUBLIC_COLLECTION,
+		ccs: [followersUri]
+	});
+
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		await ctx.sendActivity({ identifier: params.username }, 'followers', createActivity, {
+			preferSharedInbox: true
+		});
+	}
+
+	let mastodonUrl: string | null = null;
+	if (params.postToMastodon && params.accessToken) {
+		try {
+			const mediaIds: string[] = [];
+			const form = new FormData();
+			form.append(
+				'file',
+				new Blob([new Uint8Array(params.png)], { type: 'image/png' }),
+				'collage.png'
+			);
+			form.append('description', params.altText.slice(0, 1500));
+
+			const mediaRes = await fetch(`https://${params.instanceDomain}/api/v2/media`, {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${params.accessToken}` },
+				body: form,
+				signal: AbortSignal.timeout(15000)
+			});
+
+			if (mediaRes.ok) {
+				const mediaBody = (await mediaRes.json()) as { id?: string };
+				if (mediaBody.id) {
+					mediaIds.push(mediaBody.id);
+				}
+			}
+
+			const statusRes = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${params.accessToken}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					status: plainStatus,
+					visibility: 'public',
+					...(mediaIds.length > 0 ? { media_ids: mediaIds } : {})
+				}),
+				signal: AbortSignal.timeout(10000)
+			});
+
+			if (statusRes.ok) {
+				const statusData = (await statusRes.json()) as { url?: string };
+				mastodonUrl = statusData.url ?? null;
+			}
+		} catch {
+			// Best-effort Mastodon cross-post
 		}
 	}
 

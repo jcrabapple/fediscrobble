@@ -1,0 +1,24 @@
+[Unit]
+Description=FediScrobble — Federated ActivityPub Music Scrobbler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jason/projects/fediscrobble
+EnvironmentFile=/home/jason/projects/fediscrobble/.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3042
+ExecStartPre=/usr/bin/env pnpm db:push --force
+ExecStart=/usr/bin/env node build/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Basic hardening compatible with user units
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

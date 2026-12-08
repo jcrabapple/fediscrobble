@@ -1,0 +1,8 @@
+fediscrobble.snakepit.us {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:3042 {
+		# Preserve SSE streaming without buffering
+		flush_interval -1
+	}
+}

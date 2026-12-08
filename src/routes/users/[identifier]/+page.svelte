@@ -19,6 +19,42 @@
 	let shareStatus = $state<string | null>(null);
 	let alsoPostMastodon = $state(true);
 
+	let collageSize = $state<3 | 4 | 5>(3);
+	let collageLabels = $state(true);
+	let postingCollage = $state(false);
+	let collageMsg = $state<string | null>(null);
+
+	let digestEnabled = $state(false);
+	let digestSize = $state<3 | 4 | 5>(3);
+	let digestMastodon = $state(false);
+	let digestSaving = $state(false);
+	let digestMsg = $state<string | null>(null);
+
+	let importMode = $state<'csv' | 'api'>('csv');
+	let lastfmFile = $state<File | null>(null);
+	let lastfmUsername = $state('');
+	let lastfmApiKey = $state('');
+	let importing = $state(false);
+	let importMsg = $state<string | null>(null);
+
+	$effect(() => {
+		if (data.weeklyDigest) {
+			digestEnabled = data.weeklyDigest.enabled;
+			digestSize = data.weeklyDigest.size;
+			digestMastodon = data.weeklyDigest.postToMastodon;
+		}
+	});
+
+	let collageImageUrl = $derived(
+		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}`
+	);
+	let badgeImageUrl = $derived(
+		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`
+	);
+	let nowPlayingApiUrl = $derived(
+		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/now-playing`
+	);
+
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
 		const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
@@ -113,11 +149,135 @@
 			sharingKey = null;
 		}
 	}
+
+	async function postCollage() {
+		postingCollage = true;
+		collageMsg = null;
+		try {
+			const res = await fetch('/api/collage/post', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					size: collageSize,
+					period: data.period,
+					showLabels: collageLabels,
+					postToMastodon: alsoPostMastodon
+				})
+			});
+			const body = (await res.json()) as {
+				mastodonUrl?: string | null;
+				albumCount?: number;
+				message?: string;
+			};
+			if (!res.ok) {
+				collageMsg = body.message || `Collage post failed (${res.status})`;
+				return;
+			}
+			collageMsg = body.mastodonUrl
+				? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to Fediverse & ${data.profile.instanceDomain}!`
+				: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to ActivityPub followers!`;
+		} catch (err) {
+			collageMsg = err instanceof Error ? err.message : 'Collage publish error';
+		} finally {
+			postingCollage = false;
+		}
+	}
+
+	async function saveWeeklyDigest() {
+		digestSaving = true;
+		digestMsg = null;
+		try {
+			const res = await fetch('/api/settings/weekly-digest', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					enabled: digestEnabled,
+					size: digestSize,
+					postToMastodon: digestMastodon
+				})
+			});
+			if (!res.ok) {
+				digestMsg = `Save failed (${res.status})`;
+				return;
+			}
+			digestMsg = digestEnabled
+				? `Weekly ${digestSize}x${digestSize} digest enabled (Sundays 18:00 UTC).`
+				: 'Weekly auto-digest paused.';
+			await invalidateAll();
+		} catch (err) {
+			digestMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			digestSaving = false;
+		}
+	}
+
+	async function runLastFmImport(e: SubmitEvent) {
+		e.preventDefault();
+		importing = true;
+		importMsg = null;
+		try {
+			let res: Response;
+			if (importMode === 'csv') {
+				if (!lastfmFile) {
+					importMsg = 'Choose a Last.fm CSV file first.';
+					return;
+				}
+				const form = new FormData();
+				form.append('file', lastfmFile);
+				res = await fetch('/api/import/lastfm', { method: 'POST', body: form });
+			} else {
+				res = await fetch('/api/import/lastfm', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						mode: 'api',
+						username: lastfmUsername.trim(),
+						apiKey: lastfmApiKey.trim() || undefined
+					})
+				});
+			}
+			const body = (await res.json()) as {
+				imported?: number;
+				duplicates?: number;
+				parsed?: number;
+				message?: string;
+			};
+			if (!res.ok) {
+				importMsg = body.message || `Import failed (${res.status})`;
+				return;
+			}
+			importMsg = `Imported ${body.imported} scrobbles (${body.duplicates} duplicates skipped out of ${body.parsed}).`;
+			lastfmFile = null;
+			await invalidateAll();
+		} catch (err) {
+			importMsg = err instanceof Error ? err.message : 'Import error';
+		} finally {
+			importing = false;
+		}
+	}
 </script>
 
 <svelte:head>
 	<title>{data.profile.displayName} — FediScrobble</title>
 	<link rel="alternate" type="application/activity+json" href={data.profile.uri} />
+	<meta property="og:type" content="profile" />
+	<meta
+		property="og:title"
+		content={`${data.profile.displayName} (${data.profile.handle}) — FediScrobble`}
+	/>
+	<meta
+		property="og:description"
+		content={`${data.stats.totalScrobbles} scrobbles on FediScrobble — federated music tracking across ActivityPub.`}
+	/>
+	<meta
+		property="og:url"
+		content={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}`}
+	/>
+	<meta
+		property="og:image"
+		content={`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=3&period=7d`}
+	/>
+	<meta name="twitter:card" content="summary_large_image" />
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-6 py-10 text-zinc-100">
@@ -454,5 +614,225 @@
 				{/each}
 			</ul>
 		{/if}
+	</section>
+
+	<section class="mt-10 grid gap-6 md:grid-cols-2">
+		<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">Album Collage</h2>
+				<div class="flex items-center gap-2 text-xs">
+					<select
+						bind:value={collageSize}
+						class="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
+					>
+						<option value={3}>3x3</option>
+						<option value={4}>4x4</option>
+						<option value={5}>5x5</option>
+					</select>
+					<label class="flex items-center gap-1 text-zinc-400">
+						<input type="checkbox" bind:checked={collageLabels} class="rounded border-zinc-700" />
+						Labels
+					</label>
+				</div>
+			</div>
+
+			<div class="mt-3 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+				<img
+					src={collageImageUrl}
+					alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
+					class="w-full"
+					loading="lazy"
+				/>
+			</div>
+
+			<div class="mt-3 flex flex-wrap items-center gap-2">
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={collageImageUrl}
+					download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
+					class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+				>
+					Download PNG
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				{#if data.isOwner}
+					<button
+						type="button"
+						disabled={postingCollage}
+						onclick={postCollage}
+						class="rounded-md bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+					>
+						{postingCollage ? 'Publishing...' : 'Post Collage to Fediverse'}
+					</button>
+				{/if}
+			</div>
+
+			{#if collageMsg}
+				<p class="mt-2 text-xs text-teal-300">{collageMsg}</p>
+			{/if}
+
+			{#if data.isOwner && data.weeklyDigest}
+				<div class="mt-5 border-t border-zinc-800 pt-4 text-xs">
+					<h3 class="font-semibold text-zinc-200">Weekly Auto-Digest</h3>
+					<p class="mt-0.5 text-[11px] text-zinc-400">
+						Opt in to automatically publish your 7-day collage every Sunday (18:00 UTC) with full
+						alt text.
+					</p>
+					<div class="mt-3 flex flex-wrap items-center gap-3">
+						<label class="flex items-center gap-1.5 text-zinc-200">
+							<input type="checkbox" bind:checked={digestEnabled} class="rounded border-zinc-700" />
+							Enable weekly digest
+						</label>
+						<select
+							bind:value={digestSize}
+							class="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-200"
+						>
+							<option value={3}>3x3</option>
+							<option value={4}>4x4</option>
+							<option value={5}>5x5</option>
+						</select>
+						<label class="flex items-center gap-1.5 text-zinc-300">
+							<input
+								type="checkbox"
+								bind:checked={digestMastodon}
+								class="rounded border-zinc-700"
+							/>
+							Cross-post to {data.profile.instanceDomain}
+						</label>
+						<button
+							type="button"
+							disabled={digestSaving}
+							onclick={saveWeeklyDigest}
+							class="rounded border border-teal-500/50 px-2.5 py-1 font-medium text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
+						>
+							Save
+						</button>
+					</div>
+					{#if digestMsg}
+						<p class="mt-2 text-[11px] text-teal-300">{digestMsg}</p>
+					{/if}
+				</div>
+			{/if}
+		</div>
+
+		<div class="space-y-6">
+			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+					Embeds &amp; CORS Read API
+				</h2>
+				<p class="mt-1 text-xs text-zinc-400">
+					Add your profile link to your Mastodon metadata fields (<code>rel="me"</code>) or embed
+					your live listening badge anywhere.
+				</p>
+				<div class="mt-3">
+					<img
+						src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
+						alt={`Live listening badge for ${data.profile.handle}`}
+						class="h-8"
+					/>
+				</div>
+				<div class="mt-3 space-y-1.5 text-[11px] text-zinc-400">
+					<p>
+						Badge SVG: <code class="break-all text-zinc-200">{badgeImageUrl}</code>
+					</p>
+					<p>
+						Now Playing JSON: <code class="break-all text-zinc-200">{nowPlayingApiUrl}</code>
+					</p>
+				</div>
+			</div>
+
+			{#if data.isOwner}
+				<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+					<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+						Import &amp; Data Portability
+					</h2>
+					<p class="mt-1 text-xs text-zinc-400">
+						Import historical plays from Last.fm (quietly, without spamming followers) or export
+						your entire history at any time.
+					</p>
+
+					<div class="mt-3 flex gap-2 text-xs">
+						<button
+							type="button"
+							onclick={() => (importMode = 'csv')}
+							class={`rounded px-2.5 py-1 ${
+								importMode === 'csv'
+									? 'bg-teal-500 font-semibold text-zinc-950'
+									: 'border border-zinc-700 text-zinc-300'
+							}`}
+						>
+							Last.fm CSV
+						</button>
+						<button
+							type="button"
+							onclick={() => (importMode = 'api')}
+							class={`rounded px-2.5 py-1 ${
+								importMode === 'api'
+									? 'bg-teal-500 font-semibold text-zinc-950'
+									: 'border border-zinc-700 text-zinc-300'
+							}`}
+						>
+							Last.fm API
+						</button>
+					</div>
+
+					<form onsubmit={runLastFmImport} class="mt-3 space-y-2 text-xs">
+						{#if importMode === 'csv'}
+							<input
+								type="file"
+								accept=".csv,text/csv"
+								onchange={(e) => {
+									const files = e.currentTarget.files;
+									lastfmFile = files && files.length > 0 ? files[0] : null;
+								}}
+								class="block w-full text-xs text-zinc-300 file:mr-3 file:rounded file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:text-zinc-200"
+							/>
+						{:else}
+							<input
+								type="text"
+								bind:value={lastfmUsername}
+								required
+								placeholder="Last.fm username"
+								class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+							/>
+							<input
+								type="password"
+								bind:value={lastfmApiKey}
+								placeholder="Last.fm API key (optional if set on server)"
+								class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+							/>
+						{/if}
+						<button
+							type="submit"
+							disabled={importing}
+							class="rounded-md bg-teal-500 px-3 py-1.5 font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+						>
+							{importing ? 'Importing...' : 'Import Last.fm History'}
+						</button>
+					</form>
+
+					{#if importMsg}
+						<p class="mt-2 text-xs text-teal-300">{importMsg}</p>
+					{/if}
+
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<div class="mt-5 flex flex-wrap gap-2 border-t border-zinc-800 pt-4 text-xs">
+						<a
+							href="/api/export?format=listenbrainz"
+							class="rounded-md border border-zinc-700 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
+						>
+							Export ListenBrainz JSON
+						</a>
+						<a
+							href="/api/export?format=activitystreams"
+							class="rounded-md border border-zinc-700 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800"
+						>
+							Export ActivityStreams JSON-LD
+						</a>
+					</div>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				</div>
+			{/if}
+		</div>
 	</section>
 </main>

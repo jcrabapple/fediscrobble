@@ -4,6 +4,8 @@ import type { PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
+import { getPublicOrigin } from '#lib/server/federation';
+import { parseAccountPrefs } from '#lib/server/scheduler';
 import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
 import { isAcceptedFollower } from '#lib/server/social';
 
@@ -19,6 +21,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			summary: actors.summary,
 			avatarUrl: actors.avatarUrl,
 			featuredItemJson: actors.featuredItemJson,
+			prefsJson: localAccounts.prefsJson,
 			uri: actors.uri
 		})
 		.from(localAccounts)
@@ -50,9 +53,24 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		}
 	}
 
+	const prefs = isOwner ? parseAccountPrefs(row.prefsJson) : null;
+	const publicOrigin = getPublicOrigin(url.origin);
+
 	return {
-		profile: row,
+		profile: {
+			actorId: row.actorId,
+			username: row.username,
+			instanceDomain: row.instanceDomain,
+			mastodonActorUri: row.mastodonActorUri,
+			handle: row.handle,
+			displayName: row.displayName,
+			summary: row.summary,
+			avatarUrl: row.avatarUrl,
+			uri: row.uri
+		},
+		publicOrigin,
 		featured,
+		weeklyDigest: prefs?.weeklyDigest ?? null,
 		period,
 		isOwner,
 		stats

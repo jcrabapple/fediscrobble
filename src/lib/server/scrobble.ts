@@ -3,6 +3,7 @@ import { db } from './db';
 import { actors, localAccounts, nowPlaying, releases, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import { normalizeAlbumKey, normalizeTrackKey, resolveReleaseArtwork } from './metadata';
+import { getStreamSubscriberCount, publishPublicListen } from './stream';
 
 export const DEDUP_WINDOW_MS = 120_000;
 const DEFAULT_NOW_PLAYING_TTL_MS = 4 * 60 * 1000;
@@ -211,9 +212,11 @@ export async function recordScrobble(
 	}
 
 	let releaseId: string | null = null;
+	let releaseCoverUrl: string | null = null;
 	if (albumName) {
 		const release = await upsertRelease(artistName, albumName, input.releaseMbid);
 		releaseId = release.id;
+		releaseCoverUrl = release.coverUrl;
 	}
 
 	const [inserted] = await db
@@ -258,6 +261,35 @@ export async function recordScrobble(
 			}
 		} catch {
 			// Best-effort federation enqueue; never fail local scrobble storage
+		}
+	}
+
+	if (visibility === 'public' && getStreamSubscriberCount() > 0) {
+		const [actorRow] = await db
+			.select({
+				handle: actors.handle,
+				displayName: actors.displayName,
+				uri: actors.uri
+			})
+			.from(actors)
+			.where(eq(actors.id, actorId))
+			.limit(1);
+
+		if (actorRow) {
+			publishPublicListen({
+				id: inserted.id,
+				track: trackName,
+				artist: artistName,
+				album: albumName,
+				cover_url: releaseCoverUrl,
+				listened_at: listenedAt.toISOString(),
+				source: input.source ?? 'listenbrainz',
+				actor: {
+					handle: actorRow.handle,
+					display_name: actorRow.displayName || actorRow.handle,
+					uri: actorRow.uri
+				}
+			});
 		}
 	}
 

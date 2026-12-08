@@ -11,6 +11,7 @@ interface ListenBrainzAdditionalInfo {
 	duration_ms?: number;
 	duration?: number;
 	release_mbid?: string;
+	recording_mbid?: string;
 	submission_client?: string;
 }
 
@@ -123,6 +124,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			albumName: meta.release_name ?? '',
 			durationMs: extractDurationMs(meta.additional_info),
 			releaseMbid: meta.additional_info?.release_mbid ?? null,
+			recordingMbid: meta.additional_info?.recording_mbid ?? null,
 			listenedAt,
 			source: meta.additional_info?.submission_client || 'listenbrainz',
 			visibility: defaultVisibility

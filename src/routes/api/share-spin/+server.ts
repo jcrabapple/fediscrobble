@@ -1,5 +1,5 @@
 import { error, json } from '@sveltejs/kit';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles } from '#lib/server/db/schema';
@@ -46,7 +46,9 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		const [np] = await db
 			.select()
 			.from(nowPlaying)
-			.where(eq(nowPlaying.actorId, locals.user.actor.id))
+			.where(
+				and(eq(nowPlaying.actorId, locals.user.actor.id), gte(nowPlaying.expiresAt, new Date()))
+			)
 			.limit(1);
 		if (!np) {
 			error(404, 'Nothing currently playing');

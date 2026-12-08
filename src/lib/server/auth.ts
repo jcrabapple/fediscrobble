@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Cookies } from '@sveltejs/kit';
-import { eq, gt, and } from 'drizzle-orm';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts, oauthApps, oauthStates, sessions } from './db/schema';
 
@@ -171,4 +171,37 @@ export async function destroySession(cookies: Cookies) {
 		await db.delete(sessions).where(eq(sessions.id, sessionId));
 	}
 	cookies.delete(SESSION_COOKIE_NAME, { path: '/' });
+}
+
+export async function isInstanceAdmin(
+	actorId: string,
+	username: string,
+	handle: string
+): Promise<boolean> {
+	const configured = (process.env.ADMIN_USERNAMES || process.env.ADMIN_HANDLES || '')
+		.split(',')
+		.map((s) => s.trim().toLowerCase())
+		.filter(Boolean);
+
+	if (configured.length > 0) {
+		const normUser = username.toLowerCase();
+		const normHandle = handle.toLowerCase();
+		const strippedHandle = normHandle.startsWith('@') ? normHandle.slice(1) : normHandle;
+		return configured.some(
+			(entry) =>
+				entry === normUser ||
+				entry === normHandle ||
+				entry === strippedHandle ||
+				entry.replace(/^@/, '') === strippedHandle
+		);
+	}
+
+	// Single-user / self-hosted fallback: first registered local account is admin
+	const [firstAccount] = await db
+		.select({ actorId: localAccounts.actorId })
+		.from(localAccounts)
+		.orderBy(asc(localAccounts.createdAt))
+		.limit(1);
+
+	return firstAccount?.actorId === actorId;
 }

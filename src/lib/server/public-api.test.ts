@@ -1,0 +1,170 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { db } from './db';
+import { actors, localAccounts } from './db/schema';
+import { recordScrobble, updateNowPlaying } from './scrobble';
+import {
+	GET as getWellKnown,
+	OPTIONS as optionsWellKnown
+} from '../../routes/.well-known/fediscrobble/+server';
+import { GET as getNowPlaying } from '../../routes/api/v1/actors/[handle]/now-playing/+server';
+import { GET as getTop } from '../../routes/api/v1/actors/[handle]/top/+server';
+import { GET as getBadge } from '../../routes/api/v1/actors/[handle]/badge.svg/+server';
+import { GET as getStream } from '../../routes/api/v1/stream/listens/+server';
+
+let apiActorId: string;
+
+beforeAll(async () => {
+	const [actor] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.snakepit.us/users/apiuser',
+			handle: '@apiuser@fediscrobble.snakepit.us',
+			displayName: 'API Listener',
+			isLocal: true
+		})
+		.returning({ id: actors.id });
+
+	apiActorId = actor.id;
+	await db.insert(localAccounts).values({
+		actorId: apiActorId,
+		username: 'apiuser',
+		instanceDomain: 'dmv.community',
+		mastodonActorUri: 'https://dmv.community/@apiuser',
+		accessToken: 'tok_api'
+	});
+
+	await recordScrobble(apiActorId, {
+		artistName: 'Coheed & Cambria',
+		trackName: 'Welcome Home',
+		albumName: 'Good Apollo',
+		visibility: 'public',
+		skipFederation: true
+	});
+	await recordScrobble(apiActorId, {
+		artistName: 'Private Artist',
+		trackName: 'Private Song',
+		albumName: 'Private Album',
+		visibility: 'followers',
+		skipFederation: true
+	});
+	await updateNowPlaying(apiActorId, {
+		artistName: 'Coheed & Cambria',
+		trackName: 'A Favor House Atlantic <Live>',
+		albumName: 'In Keeping Secrets',
+		durationMs: 240_000
+	});
+});
+
+describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
+	it('serves /.well-known/fediscrobble with CORS headers', async () => {
+		const preflight = await optionsWellKnown({} as Parameters<typeof optionsWellKnown>[0]);
+		expect(preflight.status).toBe(204);
+		expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+
+		const res = await getWellKnown({
+			url: new URL('https://fediscrobble.snakepit.us/.well-known/fediscrobble')
+		} as Parameters<typeof getWellKnown>[0]);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+		const body = (await res.json()) as {
+			software: string;
+			endpoint: string;
+			listenbrainz_api: string;
+			stream: string;
+		};
+		expect(body.software).toBe('fediscrobble');
+		expect(body.stream).toContain('/api/v1/stream/listens');
+	});
+
+	it('serves /api/v1/actors/{handle}/now-playing and /top with CORS and visibility filtering', async () => {
+		const npRes = await getNowPlaying({
+			params: { handle: '@apiuser@fediscrobble.snakepit.us' },
+			url: new URL(
+				'https://fediscrobble.snakepit.us/api/v1/actors/@apiuser@fediscrobble.snakepit.us/now-playing'
+			)
+		} as Parameters<typeof getNowPlaying>[0]);
+
+		expect(npRes.status).toBe(200);
+		expect(npRes.headers.get('access-control-allow-origin')).toBe('*');
+		const np = (await npRes.json()) as { playing: boolean; track: string; artist: string };
+		expect(np.playing).toBe(true);
+		expect(np.artist).toBe('Coheed & Cambria');
+		expect(np.track).toBe('A Favor House Atlantic <Live>');
+
+		const topRes = await getTop({
+			params: { handle: 'apiuser' },
+			url: new URL('https://fediscrobble.snakepit.us/api/v1/actors/apiuser/top?period=all')
+		} as Parameters<typeof getTop>[0]);
+
+		expect(topRes.status).toBe(200);
+		expect(topRes.headers.get('access-control-allow-origin')).toBe('*');
+		const top = (await topRes.json()) as {
+			total_scrobbles: number;
+			top_artists: Array<{ artist: string; plays: number }>;
+		};
+		expect(top.total_scrobbles).toBe(1);
+		expect(top.top_artists.map((a) => a.artist)).toEqual(['Coheed & Cambria']);
+	});
+
+	it('renders an XML-escaped SVG badge for live now playing', async () => {
+		const res = await getBadge({
+			params: { handle: 'apiuser' }
+		} as Parameters<typeof getBadge>[0]);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toContain('image/svg+xml');
+		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+		const svg = await res.text();
+		expect(svg).toContain('<svg');
+		expect(svg).toContain('LISTENING');
+		expect(svg).toContain('Coheed &amp; Cambria');
+		expect(svg).toContain('&lt;Live&gt;');
+	});
+
+	it('streams public listens via SSE and excludes followers-only plays', async () => {
+		const abort = new AbortController();
+		const req = new Request('https://fediscrobble.snakepit.us/api/v1/stream/listens', {
+			signal: abort.signal
+		});
+		const res = await getStream({
+			request: req,
+			url: new URL(req.url)
+		} as Parameters<typeof getStream>[0]);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toContain('text/event-stream');
+		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+
+		const reader = res.body!.getReader();
+		const decoder = new TextDecoder();
+
+		const firstChunk = await reader.read();
+		expect(decoder.decode(firstChunk.value)).toContain('event: hello');
+
+		// Followers-only play should NOT emit
+		await recordScrobble(apiActorId, {
+			artistName: 'Quiet Artist',
+			trackName: 'Secret Stream Track',
+			visibility: 'followers',
+			skipFederation: true
+		});
+
+		// Public play SHOULD emit
+		await recordScrobble(apiActorId, {
+			artistName: 'Rise Against',
+			trackName: 'Savior',
+			albumName: 'Appeal to Reason',
+			visibility: 'public',
+			skipFederation: true
+		});
+
+		const nextChunk = await reader.read();
+		const text = decoder.decode(nextChunk.value);
+		expect(text).toContain('event: listen');
+		expect(text).toContain('Savior');
+		expect(text).not.toContain('Secret Stream Track');
+
+		abort.abort();
+		await reader.cancel();
+	});
+});

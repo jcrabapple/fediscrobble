@@ -1,54 +1,62 @@
-# sv
+# FediScrobble
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+A lightweight, self-hostable ActivityPub music scrobbler and social listening-club app inspired by teal.fm.
 
-## Creating a project
+## Features (v1)
 
-If you're seeing this, you've probably already done this step. Congrats!
+- **Sign in with Fediverse**: Dynamic Mastodon / GoToSocial / Sharkey / Akkoma OAuth (`read:accounts`, `read:follows`, optional `write:statuses`) with zero new passwords.
+- **Universal Scrobbling**:
+  - ListenBrainz v1 compatible API (`POST /1/submit-listens`, `GET /1/validate-token`) for Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, `multi-scrobbler`, etc.
+  - Plex webhook (`POST /api/webhooks/plex`).
+  - +/-120s deduplication, edition-suffix normalization, MusicBrainz + Cover Art Archive + Deezer cover fallback, and manual release cover pinning.
+- **Dual-Layer ActivityPub Federation**:
+  - Structured `Listen(Audio)` activities aligned with `fm.teal.feed.play` + MusicBrainz IDs, with `Public` / `Unlisted` / `Followers-only` scopes and Music Relay fan-out.
+  - Human-friendly `Create(Note)` + `Image` posts for one-click **Share Spin** and opt-in **Weekly 3x3 / 4x4 / 5x5 Album Collages** with automatic alt text.
+  - Live **Listening Room** (`/friends`), global **Just Played** ticker, and weekly leaderboards (`/`).
+- **CORS Ecosystem Read API & Discovery**:
+  - `GET /.well-known/fediscrobble`
+  - `GET /api/v1/actors/{handle}/now-playing`
+  - `GET /api/v1/actors/{handle}/top?period=7d|30d|all`
+  - `GET /api/v1/actors/{handle}/badge.svg`
+  - `GET /api/v1/actors/{handle}/collage.png?size=3|4|5&period=7d|30d|all`
+  - `GET /api/v1/stream/listens` (public Server-Sent Events stream)
+- **Import & Data Portability**:
+  - Last.fm CSV & API historical importer (`POST /api/import/lastfm`, quiet import without spamming followers).
+  - One-click full export in ListenBrainz JSON and ActivityStreams 2.0 JSON-LD (`GET /api/export`).
 
-```sh
-# create a new project
-npx sv create my-app
+## Development
+
+```bash
+cp .env.example .env
+pnpm install
+pnpm db:push
+pnpm dev
 ```
 
-To recreate this project with the same configuration:
+## Verification
 
-```sh
-# recreate this project
-pnpm dlx sv@1.7.1 create --template minimal --types ts --add prettier eslint vitest="usages:unit" tailwindcss="plugins:none" sveltekit-adapter="adapter:node" drizzle="database:sqlite+sqlite:better-sqlite3" --no-download-check --install pnpm /home/jason/projects/fediscrobble
+```bash
+pnpm check
+pnpm lint
+pnpm test
+pnpm build
 ```
 
-## Adding features
+## Deployment
 
-Add features to your project with `sv add`:
+### Docker (single container)
 
-```sh
-npx sv add
+```bash
+docker compose up -d --build
 ```
 
-For example, to add Tailwind CSS:
+### systemd user service + Caddy
 
-```sh
-npx sv add tailwindcss
-```
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
-
-## Building
-
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
+1. Build the Node server: `pnpm install --frozen-lockfile && pnpm build`
+2. Configure `.env` (set `PUBLIC_ORIGIN`, `ORIGIN`, `DATABASE_URL`, and optionally `ADMIN_USERNAMES`, `CRON_SECRET`, `LASTFM_API_KEY`).
+3. Install `deploy/systemd/fediscrobble.service` into `~/.config/systemd/user/` and enable it:
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now fediscrobble.service
+   ```
+4. Proxy `fediscrobble.snakepit.us` to `127.0.0.1:3042` using `deploy/Caddyfile.example` or a Cloudflare Tunnel.

@@ -1,0 +1,133 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { db } from './db';
+import { actors, localAccounts } from './db/schema';
+import { buildCollageAltText, generateAlbumCollage } from './collage';
+import { getIsoWeekKey, runWeeklyDigestPass, updateWeeklyDigestPrefs } from './scheduler';
+import { recordScrobble } from './scrobble';
+import { GET as getCollagePng } from '../../routes/api/v1/actors/[handle]/collage.png/+server';
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+let collageActorId: string;
+
+beforeAll(async () => {
+	const [actor] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.snakepit.us/users/collageuser',
+			handle: '@collageuser@fediscrobble.snakepit.us',
+			displayName: 'Collage User',
+			isLocal: true
+		})
+		.returning({ id: actors.id });
+
+	collageActorId = actor.id;
+	await db.insert(localAccounts).values({
+		actorId: collageActorId,
+		username: 'collageuser',
+		instanceDomain: 'dmv.community',
+		mastodonActorUri: 'https://dmv.community/@collageuser',
+		accessToken: 'tok_collage'
+	});
+
+	const now = Date.now();
+	await recordScrobble(collageActorId, {
+		artistName: 'Deftones',
+		trackName: 'Digital Bath',
+		albumName: 'White Pony',
+		listenedAt: new Date(now - 60_000 * 10),
+		visibility: 'public',
+		skipFederation: true
+	});
+	await recordScrobble(collageActorId, {
+		artistName: 'Deftones',
+		trackName: 'Change (In the House of Flies)',
+		albumName: 'White Pony',
+		listenedAt: new Date(now - 60_000 * 20),
+		visibility: 'public',
+		skipFederation: true
+	});
+	await recordScrobble(collageActorId, {
+		artistName: 'Paramore',
+		trackName: 'Hard Times',
+		albumName: 'After Laughter',
+		listenedAt: new Date(now - 60_000 * 30),
+		visibility: 'unlisted',
+		skipFederation: true
+	});
+	await recordScrobble(collageActorId, {
+		artistName: 'Secret Band',
+		trackName: 'Hidden Track',
+		albumName: 'Private Vault',
+		listenedAt: new Date(now - 60_000 * 40),
+		visibility: 'followers',
+		skipFederation: true
+	});
+});
+
+describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
+	it('renders a valid 3x3 PNG collage with alt text excluding followers-only plays', async () => {
+		const res = await generateAlbumCollage({
+			actorId: collageActorId,
+			size: 3,
+			period: '7d',
+			showLabels: true
+		});
+
+		expect(res.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+		expect(res.png.byteLength).toBeGreaterThan(2000);
+		expect(res.albums.map((a) => a.albumName)).toEqual(['White Pony', 'After Laughter']);
+		expect(res.altText).toContain('Deftones - White Pony (2 plays)');
+		expect(res.altText).toContain('Paramore - After Laughter (1 play)');
+		expect(res.altText).not.toContain('Private Vault');
+	});
+
+	it('renders a valid 5x5 PNG collage via CORS endpoint with X-Alt-Text', async () => {
+		const url = new URL(
+			'https://fediscrobble.snakepit.us/api/v1/actors/collageuser/collage.png?size=5&period=7d&labels=0'
+		);
+		const res = await getCollagePng({
+			params: { handle: 'collageuser' },
+			url
+		} as Parameters<typeof getCollagePng>[0]);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+		expect(res.headers.get('content-type')).toBe('image/png');
+		expect(res.headers.get('x-alt-text')).toContain('5x5 collage');
+		const bytes = Buffer.from(await res.arrayBuffer());
+		expect(bytes.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+	});
+
+	it('formats alt text cleanly when empty', () => {
+		const alt = buildCollageAltText('@nobody@example.com', [], 3, '30d');
+		expect(alt).toContain('no album plays recorded yet');
+	});
+
+	it('runs scheduled weekly digest once per ISO week for opt-in accounts', async () => {
+		await updateWeeklyDigestPrefs(collageActorId, {
+			enabled: true,
+			size: 3,
+			postToMastodon: false,
+			dayOfWeekUtc: 0,
+			hourUtc: 18,
+			lastDigestIsoWeek: null
+		});
+
+		// Monday 10:00 UTC -> not scheduled window -> skipped
+		const monday = new Date('2026-12-07T10:00:00Z');
+		const skipRun = await runWeeklyDigestPass({ now: monday });
+		expect(skipRun.published).toBe(0);
+
+		// Sunday 19:00 UTC -> scheduled window -> published once
+		const sunday = new Date('2026-12-13T19:00:00Z');
+		expect(getIsoWeekKey(sunday)).toBe('2026-W50');
+
+		const firstRun = await runWeeklyDigestPass({ now: sunday });
+		expect(firstRun.published).toBeGreaterThanOrEqual(1);
+
+		// Running again in the same ISO week does not double-publish
+		const secondRun = await runWeeklyDigestPass({ now: new Date('2026-12-13T20:00:00Z') });
+		expect(secondRun.published).toBe(0);
+	});
+});

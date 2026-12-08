@@ -1,0 +1,8 @@
+[Unit]
+Description=FediScrobble Weekly Collage Digest Trigger
+After=fediscrobble.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/home/jason/projects/fediscrobble/.env
+ExecStart=/usr/bin/curl -fsS -X POST -H "Authorization: Bearer ${CRON_SECRET}" http://127.0.0.1:3042/api/cron/weekly-digest
