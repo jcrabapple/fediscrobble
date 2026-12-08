@@ -44,6 +44,7 @@ export const localAccounts = sqliteTable('local_accounts', {
 
 export const oauthApps = sqliteTable('oauth_apps', {
 	instanceDomain: text('instance_domain').primaryKey(),
+	redirectUri: text('redirect_uri').notNull().default(''),
 	clientId: text('client_id').notNull(),
 	clientSecret: text('client_secret').notNull(),
 	createdAt: integer('created_at', { mode: 'timestamp_ms' })
@@ -83,9 +84,7 @@ export const apFollows = sqliteTable(
 			.notNull()
 			.$defaultFn(() => new Date())
 	},
-	(table) => [
-		uniqueIndex('ap_follows_pair_idx').on(table.followerActorId, table.targetActorId)
-	]
+	(table) => [uniqueIndex('ap_follows_pair_idx').on(table.followerActorId, table.targetActorId)]
 );
 
 export const relaySubscriptions = sqliteTable('relay_subscriptions', {
@@ -113,6 +112,7 @@ export const releases = sqliteTable(
 		releaseYear: integer('release_year'),
 		coverUrl: text('cover_url'),
 		customCoverUrl: text('custom_cover_url'),
+		artworkCheckedAt: integer('artwork_checked_at', { mode: 'timestamp_ms' }),
 		metadataJson: text('metadata_json').notNull().default('{}')
 	},
 	(table) => [index('releases_norm_idx').on(table.normalizedKey)]

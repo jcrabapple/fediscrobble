@@ -7,7 +7,7 @@ import { localAccounts } from '#lib/server/db/schema';
 
 export const POST: RequestHandler = async ({ locals }) => {
 	if (!locals.user) {
-		throw error(401, 'Authentication required');
+		error(401, 'Authentication required');
 	}
 
 	const token = generateScrobbleToken();

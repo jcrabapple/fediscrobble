@@ -4,5 +4,5 @@ import { destroySession } from '#lib/server/auth';
 
 export const POST: RequestHandler = async ({ cookies }) => {
 	await destroySession(cookies);
-	throw redirect(302, '/');
+	redirect(302, '/');
 };

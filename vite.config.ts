@@ -23,6 +23,11 @@ export default defineConfig({
 				test: {
 					name: 'server',
 					environment: 'node',
+					globalSetup: ['./src/test/global-setup.ts'],
+					env: {
+						DATABASE_URL: './data/test.db',
+						FEDISCROBBLE_DISABLE_ARTWORK_FETCH: '1'
+					},
 					include: ['src/**/*.{test,spec}.{js,ts}'],
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 				}

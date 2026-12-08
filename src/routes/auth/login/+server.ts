@@ -5,18 +5,20 @@ import { getPublicOrigin } from '#lib/server/federation';
 
 export const POST: RequestHandler = async ({ request, url }) => {
 	const formData = await request.formData();
-	const rawHandle = String(formData.get('handle') ?? '');
+	const raw = formData.get('handle');
+	const rawHandle = typeof raw === 'string' ? raw : '';
 
 	let instanceDomain: string;
 	try {
 		instanceDomain = normalizeInstanceDomain(rawHandle);
 	} catch (err) {
-		throw error(400, err instanceof Error ? err.message : 'Invalid handle');
+		error(400, err instanceof Error ? err.message : 'Invalid handle');
 	}
 
-	const origin = url.hostname === 'localhost' || url.hostname === '127.0.0.1'
-		? url.origin
-		: getPublicOrigin(url.origin);
+	const origin =
+		url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+			? url.origin
+			: getPublicOrigin(url.origin);
 	const redirectUri = `${origin}/auth/callback`;
 
 	const app = await ensureOAuthApp(instanceDomain, redirectUri);
@@ -29,5 +31,5 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	authUrl.searchParams.set('response_type', 'code');
 	authUrl.searchParams.set('state', state);
 
-	throw redirect(302, authUrl.toString());
+	redirect(302, authUrl.toString());
 };

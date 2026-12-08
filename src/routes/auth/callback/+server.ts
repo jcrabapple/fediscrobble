@@ -25,12 +25,12 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const code = url.searchParams.get('code');
 	const state = url.searchParams.get('state');
 	if (!code || !state) {
-		throw error(400, 'Missing OAuth code or state');
+		error(400, 'Missing OAuth code or state');
 	}
 
 	const oauthState = await consumeOAuthState(state);
 	if (!oauthState) {
-		throw error(400, 'Invalid or expired OAuth state');
+		error(400, 'Invalid or expired OAuth state');
 	}
 
 	const { instanceDomain, redirectUri } = oauthState;
@@ -50,7 +50,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	});
 
 	if (!tokenResp.ok) {
-		throw error(502, `OAuth token exchange failed on ${instanceDomain}`);
+		error(502, `OAuth token exchange failed on ${instanceDomain}`);
 	}
 
 	const tokenData = (await tokenResp.json()) as { access_token: string };
@@ -59,7 +59,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	});
 
 	if (!credResp.ok) {
-		throw error(502, `Failed to verify account credentials on ${instanceDomain}`);
+		error(502, `Failed to verify account credentials on ${instanceDomain}`);
 	}
 
 	const profile = (await credResp.json()) as MastodonAccount;
@@ -129,5 +129,5 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	}
 
 	await createSession(actorId, cookies, url.protocol === 'https:');
-	throw redirect(302, '/');
+	redirect(302, '/');
 };

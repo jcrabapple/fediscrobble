@@ -51,7 +51,7 @@ export async function ensureOAuthApp(instanceDomain: string, redirectUri: string
 		.where(eq(oauthApps.instanceDomain, instanceDomain))
 		.limit(1);
 
-	if (existing) {
+	if (existing && existing.redirectUri === redirectUri) {
 		return existing;
 	}
 
@@ -68,26 +68,39 @@ export async function ensureOAuthApp(instanceDomain: string, redirectUri: string
 
 	if (!response.ok) {
 		const body = await response.text();
-		throw new Error(`Failed to register OAuth app on ${instanceDomain}: ${response.status} ${body}`);
+		throw new Error(
+			`Failed to register OAuth app on ${instanceDomain}: ${response.status} ${body}`
+		);
 	}
 
 	const data = (await response.json()) as { client_id: string; client_secret: string };
 	const record = {
 		instanceDomain,
+		redirectUri,
 		clientId: data.client_id,
 		clientSecret: data.client_secret,
 		createdAt: new Date()
 	};
 
-	await db.insert(oauthApps).values(record).onConflictDoUpdate({
-		target: oauthApps.instanceDomain,
-		set: { clientId: record.clientId, clientSecret: record.clientSecret }
-	});
+	await db
+		.insert(oauthApps)
+		.values(record)
+		.onConflictDoUpdate({
+			target: oauthApps.instanceDomain,
+			set: {
+				redirectUri: record.redirectUri,
+				clientId: record.clientId,
+				clientSecret: record.clientSecret
+			}
+		});
 
 	return record;
 }
 
-export async function createOAuthState(instanceDomain: string, redirectUri: string): Promise<string> {
+export async function createOAuthState(
+	instanceDomain: string,
+	redirectUri: string
+): Promise<string> {
 	const state = randomBytes(24).toString('hex');
 	await db.insert(oauthStates).values({
 		state,

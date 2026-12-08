@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -87,7 +88,7 @@
 								: 'Generate Scrobble Token'}
 					</button>
 					<a
-						href={`/users/${encodeURIComponent(data.user.username)}`}
+						href={resolve('/users/[identifier]', { identifier: data.user.username })}
 						class="text-xs text-zinc-400 underline hover:text-zinc-200"
 					>
 						View public actor profile
@@ -99,11 +100,21 @@
 				{/if}
 
 				{#if generatedToken}
-					<div class="mt-3 rounded-md border border-teal-500/40 bg-zinc-950 p-3">
+					<div class="mt-3 space-y-2 rounded-md border border-teal-500/40 bg-zinc-950 p-3">
 						<p class="text-xs text-zinc-400">Copy this token now (it will not be shown again):</p>
-						<code class="mt-1 block break-all font-mono text-xs text-teal-300"
-							>{generatedToken}</code
-						>
+						<code class="block font-mono text-xs break-all text-teal-300">{generatedToken}</code>
+						<div class="border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
+							<p>
+								ListenBrainz API URL:
+								<code class="text-zinc-200">https://fediscrobble.snakepit.us</code>
+							</p>
+							<p class="mt-1">
+								Plex Webhook URL:
+								<code class="break-all text-zinc-200">
+									https://fediscrobble.snakepit.us/api/webhooks/plex?token={generatedToken}
+								</code>
+							</p>
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -134,7 +145,9 @@
 	{/if}
 
 	<section class="mt-10">
-		<h2 class="text-sm font-medium tracking-wide text-zinc-400 uppercase">Listeners on this node</h2>
+		<h2 class="text-sm font-medium tracking-wide text-zinc-400 uppercase">
+			Listeners on this node
+		</h2>
 		{#if data.recentUsers.length === 0}
 			<p class="mt-3 text-sm text-zinc-500">No listeners connected yet.</p>
 		{:else}
@@ -142,7 +155,7 @@
 				{#each data.recentUsers as listener (listener.username)}
 					<li>
 						<a
-							href={`/users/${encodeURIComponent(listener.username)}`}
+							href={resolve('/users/[identifier]', { identifier: listener.username })}
 							class="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3 hover:border-zinc-700"
 						>
 							{#if listener.avatarUrl}

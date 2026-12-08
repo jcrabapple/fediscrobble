@@ -1,9 +1,4 @@
-import {
-	createFederation,
-	exportJwk,
-	generateCryptoKeyPair,
-	importJwk
-} from '@fedify/fedify';
+import { createFederation, exportJwk, generateCryptoKeyPair, importJwk } from '@fedify/fedify';
 import { Endpoints, Image, Person } from '@fedify/vocab';
 import { SqliteKvStore, SqliteMessageQueue } from '@fedify/sqlite';
 import { eq } from 'drizzle-orm';
@@ -11,10 +6,11 @@ import { db, fedifySqlite } from './db';
 import { actors, localAccounts } from './db/schema';
 
 export function getPublicOrigin(fallbackOrigin?: string): string {
-	return (process.env.PUBLIC_ORIGIN || fallbackOrigin || 'https://fediscrobble.snakepit.us').replace(
-		/\/+$/,
-		''
-	);
+	return (
+		process.env.PUBLIC_ORIGIN ||
+		fallbackOrigin ||
+		'https://fediscrobble.snakepit.us'
+	).replace(/\/+$/, '');
 }
 
 export const federation = createFederation<void>({
@@ -74,12 +70,21 @@ federation
 		) {
 			return [
 				{
-					publicKey: await importJwk(JSON.parse(row.actor.rsaPublicKeyJwk), 'public'),
-					privateKey: await importJwk(JSON.parse(row.actor.rsaPrivateKeyJwk), 'private')
+					publicKey: await importJwk(JSON.parse(row.actor.rsaPublicKeyJwk) as JsonWebKey, 'public'),
+					privateKey: await importJwk(
+						JSON.parse(row.actor.rsaPrivateKeyJwk) as JsonWebKey,
+						'private'
+					)
 				},
 				{
-					publicKey: await importJwk(JSON.parse(row.actor.ed25519PublicKeyJwk), 'public'),
-					privateKey: await importJwk(JSON.parse(row.actor.ed25519PrivateKeyJwk), 'private')
+					publicKey: await importJwk(
+						JSON.parse(row.actor.ed25519PublicKeyJwk) as JsonWebKey,
+						'public'
+					),
+					privateKey: await importJwk(
+						JSON.parse(row.actor.ed25519PrivateKeyJwk) as JsonWebKey,
+						'private'
+					)
 				}
 			];
 		}
