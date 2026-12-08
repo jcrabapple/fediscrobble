@@ -308,6 +308,13 @@ export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move)
 	if (move.actorId.href !== move.objectId.href) return false;
 	if (move.objectId.href === move.targetId.href) return false;
 
+	// SSRF guard before fetching remote target actor
+	try {
+		assertPublicHttpUrl(move.targetId.href, 'move target URI');
+	} catch {
+		return false;
+	}
+
 	const [oldActor] = await db
 		.select()
 		.from(actors)

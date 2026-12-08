@@ -4,6 +4,7 @@ import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { mirrors } from '#lib/server/db/schema';
 import { encryptMirrorSecret, resolveAtProtoIdentity } from '#lib/server/atproto';
+import { assertPublicHttpUrl } from '#lib/server/url';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	if (!locals.user) {
@@ -65,6 +66,11 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			handle = resolved.handle;
 			did = resolved.did;
 			pdsUrl = resolved.pdsUrl;
+		} else {
+			if (!/^did:[a-z]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
+				error(400, 'Invalid DID format');
+			}
+			pdsUrl = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
 		}
 
 		const [existing] = await db

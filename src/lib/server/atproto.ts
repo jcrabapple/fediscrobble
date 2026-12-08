@@ -113,7 +113,11 @@ export function tealPlayRecordToScrobbleInput(
 	if (!trackName || !artistName) return null;
 
 	const parsedTime = record.playedTime ? new Date(record.playedTime) : new Date();
-	const listenedAt = Number.isNaN(parsedTime.getTime()) ? new Date() : parsedTime;
+	const nowMs = Date.now();
+	let listenedAt = Number.isNaN(parsedTime.getTime()) ? new Date(nowMs) : parsedTime;
+	if (listenedAt.getTime() > nowMs + 10 * 60 * 1000) {
+		listenedAt = new Date(nowMs);
+	}
 	const durationMs =
 		typeof record.duration === 'number' && Number.isFinite(record.duration) && record.duration > 0
 			? Math.round(record.duration * 1000)
@@ -394,6 +398,13 @@ export async function importAtProtoFriendPlays(
 			})
 			.returning();
 		friendActor = inserted;
+	} else if (friendActor.handle !== friendHandle) {
+		const [updated] = await db
+			.update(actors)
+			.set({ handle: friendHandle, displayName: identity.handle, updatedAt: new Date() })
+			.where(eq(actors.id, friendActor.id))
+			.returning();
+		friendActor = updated;
 	}
 
 	// Follow the ATProto friend so their plays appear in the viewer's Listening Room

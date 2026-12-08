@@ -12,6 +12,7 @@ import {
 	TEAL_PLAY_COLLECTION
 } from './atproto';
 import { getFriendsFeed } from './social';
+import { POST as saveAtProtoRoute } from '../../routes/api/mirrors/atproto/+server';
 
 let bridgeActorId: string;
 
@@ -234,5 +235,27 @@ describe('ATProto <-> ActivityPub scrobble bridge (fm.teal.feed.play)', () => {
 		} finally {
 			fetchMock.mockRestore();
 		}
+	});
+
+	it('rejects private PDS URLs and malformed DIDs on POST /api/mirrors/atproto', async () => {
+		await expect(
+			saveAtProtoRoute({
+				locals: {
+					user: {
+						actor: { id: bridgeActorId } as NonNullable<App.Locals['user']>['actor'],
+						account: { actorId: bridgeActorId } as NonNullable<App.Locals['user']>['account']
+					}
+				},
+				request: new Request('https://fediscrobble.snakepit.us/api/mirrors/atproto', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						handle: 'evil.bsky.social',
+						did: 'did:plc:evil123',
+						pdsUrl: 'http://127.0.0.1:9000'
+					})
+				})
+			} as Parameters<typeof saveAtProtoRoute>[0])
+		).rejects.toMatchObject({ status: 400 });
 	});
 });

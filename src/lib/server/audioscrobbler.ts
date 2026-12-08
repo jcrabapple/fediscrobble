@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, lastfmSessions, localAccounts, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
@@ -66,7 +66,11 @@ export async function createMobileSession(username: string, passwordToken: strin
 		.limit(1);
 
 	if (!row || !row.account.scrobbleTokenHash) return null;
-	if (hashScrobbleToken(cleanedPass) !== row.account.scrobbleTokenHash) return null;
+	const expectedBuf = Buffer.from(row.account.scrobbleTokenHash, 'utf8');
+	const actualBuf = Buffer.from(hashScrobbleToken(cleanedPass), 'utf8');
+	if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+		return null;
+	}
 
 	const sessionKey = `lfm_${randomBytes(24).toString('hex')}`;
 	await db.insert(lastfmSessions).values({
@@ -104,6 +108,16 @@ export async function findAccountByLastFmSessionKey(sk: string) {
 	return findAccountByScrobbleToken(trimmed);
 }
 
+function parseScrobbleTimestamp(tsRaw: string | null): Date {
+	const nowMs = Date.now();
+	if (!tsRaw) return new Date(nowMs);
+	const parsed = Number.parseInt(tsRaw, 10);
+	if (!Number.isFinite(parsed) || parsed <= 0) return new Date(nowMs);
+	const ms = parsed > 10_000_000_000 ? parsed : parsed * 1000;
+	if (ms > nowMs + 10 * 60 * 1000) return new Date(nowMs);
+	return new Date(ms);
+}
+
 export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudioscrobblerTrack[] {
 	const tracks: ParsedAudioscrobblerTrack[] = [];
 
@@ -115,9 +129,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 		if (!artist || !track) continue;
 
 		const album = params.get(`album[${i}]`)?.trim() || '';
-		const tsRaw = params.get(`timestamp[${i}]`);
-		const tsSec = tsRaw ? Number.parseInt(tsRaw, 10) : NaN;
-		const listenedAt = Number.isFinite(tsSec) && tsSec > 0 ? new Date(tsSec * 1000) : new Date();
+		const listenedAt = parseScrobbleTimestamp(params.get(`timestamp[${i}]`));
 		const durRaw = params.get(`duration[${i}]`);
 		const durSec = durRaw ? Number.parseInt(durRaw, 10) : NaN;
 		const durationMs = Number.isFinite(durSec) && durSec > 0 ? durSec * 1000 : null;
@@ -140,9 +152,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 	const track = params.get('track')?.trim();
 	if (artist && track) {
 		const album = params.get('album')?.trim() || '';
-		const tsRaw = params.get('timestamp');
-		const tsSec = tsRaw ? Number.parseInt(tsRaw, 10) : NaN;
-		const listenedAt = Number.isFinite(tsSec) && tsSec > 0 ? new Date(tsSec * 1000) : new Date();
+		const listenedAt = parseScrobbleTimestamp(params.get('timestamp'));
 		const durRaw = params.get('duration');
 		const durSec = durRaw ? Number.parseInt(durRaw, 10) : NaN;
 		const durationMs = Number.isFinite(durSec) && durSec > 0 ? durSec * 1000 : null;
@@ -206,10 +216,16 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 			return lfmErrorResponse(6, 'User not found', asJson, 404);
 		}
 
+		const countWhere = sk
+			? eq(scrobbles.actorId, resolved.actor.id)
+			: and(
+					eq(scrobbles.actorId, resolved.actor.id),
+					inArray(scrobbles.visibility, ['public', 'unlisted'])
+				);
 		const [countRow] = await db
 			.select({ c: sql<number>`count(*)` })
 			.from(scrobbles)
-			.where(eq(scrobbles.actorId, resolved.actor.id));
+			.where(countWhere);
 		const playcount = Number(countRow?.c ?? 0);
 
 		if (asJson) {
