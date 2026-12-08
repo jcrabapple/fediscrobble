@@ -1,0 +1,38 @@
+import { eq } from 'drizzle-orm';
+import type { RequestHandler } from './$types';
+import { db } from '#lib/server/db';
+import { actors, localAccounts } from '#lib/server/db/schema';
+import { getPublicOrigin } from '#lib/server/federation';
+import { CORS_HEADERS, corsPreflight } from '#lib/server/public-api';
+import { buildRotationOrderedCollection, getRotationCrate } from '#lib/server/taste';
+
+export const OPTIONS: RequestHandler = () => corsPreflight();
+
+export const GET: RequestHandler = async ({ params, url }) => {
+	const [row] = await db
+		.select({
+			actor: actors,
+			username: localAccounts.username
+		})
+		.from(localAccounts)
+		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
+		.where(eq(localAccounts.username, params.identifier))
+		.limit(1);
+
+	if (!row) {
+		return new Response('Actor not found', { status: 404, headers: CORS_HEADERS });
+	}
+
+	const origin = getPublicOrigin(url.origin);
+	const items = await getRotationCrate(row.actor.id);
+	const collection = buildRotationOrderedCollection(origin, row.username, row.actor.uri, items);
+
+	return new Response(JSON.stringify(collection, null, 2), {
+		status: 200,
+		headers: {
+			...CORS_HEADERS,
+			'Content-Type': 'application/activity+json; charset=utf-8',
+			'Cache-Control': 'public, max-age=60'
+		}
+	});
+};

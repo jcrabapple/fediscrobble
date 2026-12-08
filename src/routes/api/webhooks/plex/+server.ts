@@ -67,7 +67,9 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName,
 			artistName,
 			albumName,
-			durationMs
+			durationMs,
+			visibility: (match.account.defaultVisibility || 'public') as
+				'public' | 'unlisted' | 'followers'
 		});
 		return json({ status: 'ok', action: 'now_playing' });
 	}

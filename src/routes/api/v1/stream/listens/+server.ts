@@ -3,7 +3,13 @@ import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors, releases, scrobbles } from '#lib/server/db/schema';
 import { CORS_HEADERS, corsPreflight } from '#lib/server/public-api';
-import { subscribePublicListens, type PublicListenEvent } from '#lib/server/stream';
+import {
+	getStreamSubscriberCount,
+	subscribePublicListens,
+	type PublicListenEvent
+} from '#lib/server/stream';
+
+const MAX_SSE_SUBSCRIBERS = 200;
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
@@ -12,6 +18,12 @@ function formatSse(event: string, data: unknown): Uint8Array {
 }
 
 export const GET: RequestHandler = async ({ request, url }) => {
+	if (getStreamSubscriberCount() >= MAX_SSE_SUBSCRIBERS) {
+		return new Response('Too many concurrent stream connections', {
+			status: 503,
+			headers: CORS_HEADERS
+		});
+	}
 	const replayParam = Number.parseInt(url.searchParams.get('replay') || '0', 10);
 	const replayCount = Number.isFinite(replayParam) ? Math.min(10, Math.max(0, replayParam)) : 0;
 

@@ -93,7 +93,8 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName: meta.track_name,
 			albumName: meta.release_name ?? '',
 			durationMs: extractDurationMs(meta.additional_info),
-			releaseMbid: meta.additional_info?.release_mbid ?? null
+			releaseMbid: meta.additional_info?.release_mbid ?? null,
+			visibility: defaultVisibility
 		});
 		return json({ status: 'ok' });
 	}

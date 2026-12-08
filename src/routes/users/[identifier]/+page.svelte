@@ -37,11 +37,37 @@
 	let importing = $state(false);
 	let importMsg = $state<string | null>(null);
 
+	let rotArtist = $state('');
+	let rotAlbum = $state('');
+	let rotNote = $state('');
+	let rotSaving = $state(false);
+	let rotMsg = $state<string | null>(null);
+
+	let atHandle = $state('');
+	let atAppPassword = $state('');
+	let atSyncOutbound = $state(false);
+	let atSyncInbound = $state(true);
+	let atSaving = $state(false);
+	let atMsg = $state<string | null>(null);
+
+	let akaInput = $state('');
+	let moveTargetInput = $state('');
+	let migrationSaving = $state(false);
+	let migrationMsg = $state<string | null>(null);
+
 	$effect(() => {
 		if (data.weeklyDigest) {
 			digestEnabled = data.weeklyDigest.enabled;
 			digestSize = data.weeklyDigest.size;
 			digestMastodon = data.weeklyDigest.postToMastodon;
+		}
+		if (data.atprotoMirror) {
+			atHandle = data.atprotoMirror.handle;
+			atSyncOutbound = data.atprotoMirror.syncOutbound;
+			atSyncInbound = data.atprotoMirror.syncInbound;
+		}
+		if (data.alsoKnownAs) {
+			akaInput = data.alsoKnownAs.join('\n');
 		}
 	});
 
@@ -255,6 +281,176 @@
 			importing = false;
 		}
 	}
+
+	async function addToRotation(e: SubmitEvent) {
+		e.preventDefault();
+		if (!rotArtist.trim() || !rotAlbum.trim()) return;
+		rotSaving = true;
+		rotMsg = null;
+		try {
+			const res = await fetch('/api/rotation', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					artistName: rotArtist.trim(),
+					albumName: rotAlbum.trim(),
+					note: rotNote.trim()
+				})
+			});
+			const body = (await res.json()) as { message?: string };
+			if (!res.ok) {
+				rotMsg = body.message || `Add failed (${res.status})`;
+				return;
+			}
+			rotArtist = '';
+			rotAlbum = '';
+			rotNote = '';
+			await invalidateAll();
+		} catch (err) {
+			rotMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			rotSaving = false;
+		}
+	}
+
+	async function removeFromRotation(id: string) {
+		await fetch('/api/rotation', {
+			method: 'DELETE',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id })
+		});
+		await invalidateAll();
+	}
+
+	async function saveAtProtoBridge(e: SubmitEvent) {
+		e.preventDefault();
+		atSaving = true;
+		atMsg = null;
+		try {
+			const res = await fetch('/api/mirrors/atproto', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					handle: atHandle.trim(),
+					appPassword: atAppPassword.trim() || undefined,
+					syncOutbound: atSyncOutbound,
+					syncInbound: atSyncInbound,
+					enabled: true
+				})
+			});
+			const body = (await res.json()) as { mirror?: { handle: string }; message?: string };
+			if (!res.ok) {
+				atMsg = body.message || `Save failed (${res.status})`;
+				return;
+			}
+			atAppPassword = '';
+			atMsg = `Connected ATProto bridge for ${body.mirror?.handle ?? atHandle}!`;
+			await invalidateAll();
+		} catch (err) {
+			atMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			atSaving = false;
+		}
+	}
+
+	async function syncAtProtoNow() {
+		atSaving = true;
+		atMsg = null;
+		try {
+			const res = await fetch('/api/mirrors/atproto/sync', { method: 'POST' });
+			const body = (await res.json()) as {
+				imported?: number;
+				duplicates?: number;
+				message?: string;
+			};
+			if (!res.ok) {
+				atMsg = body.message || `Sync failed (${res.status})`;
+				return;
+			}
+			atMsg = `Synced ATProto plays: ${body.imported ?? 0} imported (${body.duplicates ?? 0} already present).`;
+			await invalidateAll();
+		} catch (err) {
+			atMsg = err instanceof Error ? err.message : 'Sync error';
+		} finally {
+			atSaving = false;
+		}
+	}
+
+	async function disconnectAtProto() {
+		atSaving = true;
+		try {
+			await fetch('/api/mirrors/atproto', { method: 'DELETE' });
+			atHandle = '';
+			atAppPassword = '';
+			atMsg = 'Disconnected ATProto bridge.';
+			await invalidateAll();
+		} finally {
+			atSaving = false;
+		}
+	}
+
+	async function saveAlsoKnownAs() {
+		migrationSaving = true;
+		migrationMsg = null;
+		try {
+			const uris = akaInput
+				.split('\n')
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const res = await fetch('/api/settings/migration', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'set_aka', alsoKnownAs: uris })
+			});
+			const body = (await res.json()) as { message?: string };
+			if (!res.ok) {
+				migrationMsg = body.message || `Save failed (${res.status})`;
+				return;
+			}
+			migrationMsg = 'Saved alsoKnownAs aliases on your ActivityPub actor.';
+			await invalidateAll();
+		} finally {
+			migrationSaving = false;
+		}
+	}
+
+	async function triggerAccountMove() {
+		if (!moveTargetInput.trim()) return;
+		migrationSaving = true;
+		migrationMsg = null;
+		try {
+			const res = await fetch('/api/settings/migration', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'move', targetUri: moveTargetInput.trim() })
+			});
+			const body = (await res.json()) as { movedToUri?: string; message?: string };
+			if (!res.ok) {
+				migrationMsg = body.message || `Move failed (${res.status})`;
+				return;
+			}
+			migrationMsg = `Broadcasted ActivityPub Move to ${body.movedToUri}.`;
+			moveTargetInput = '';
+			await invalidateAll();
+		} finally {
+			migrationSaving = false;
+		}
+	}
+
+	async function cancelMove() {
+		migrationSaving = true;
+		try {
+			await fetch('/api/settings/migration', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'cancel_move' })
+			});
+			migrationMsg = 'Cleared movedTo redirect.';
+			await invalidateAll();
+		} finally {
+			migrationSaving = false;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -300,6 +496,45 @@
 	{/if}
 
 	<section class="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/70 p-6">
+		{#if data.profile.movedToUri}
+			<div
+				class="mb-4 rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200"
+			>
+				This listener has migrated via ActivityPub <code>Move</code> to
+				<a href={data.profile.movedToUri} rel="external" class="underline">
+					{data.profile.movedToUri}
+				</a>.
+			</div>
+		{/if}
+
+		{#if data.tasteWithViewer && data.viewerUsername}
+			<div
+				class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-500/30 bg-teal-950/25 px-4 py-2.5 text-xs"
+			>
+				<div>
+					<span class="font-semibold text-teal-300">
+						{data.tasteWithViewer.score}% Taste Match ({data.tasteWithViewer.label})
+					</span>
+					{#if data.tasteWithViewer.sharedArtists.length > 0}
+						<span class="ml-2 text-zinc-400">
+							Shared: {data.tasteWithViewer.sharedArtists
+								.slice(0, 3)
+								.map((a) => a.artistName)
+								.join(', ')}
+						</span>
+					{/if}
+				</div>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={`/compare?a=${encodeURIComponent(data.viewerUsername)}&b=${encodeURIComponent(data.profile.username)}`}
+					class="font-medium text-teal-400 hover:underline"
+				>
+					Full comparison &rarr;
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+		{/if}
+
 		<div class="flex flex-wrap items-center justify-between gap-4">
 			<div class="flex items-center gap-4">
 				{#if data.profile.avatarUrl}
@@ -444,7 +679,142 @@
 				{/if}
 			</div>
 		{/if}
+
+		<div class="mt-5 grid gap-3 border-t border-zinc-800 pt-4 sm:grid-cols-4">
+			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
+				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Current Streak</p>
+				<p class="text-base font-semibold text-teal-300">{data.milestones.currentStreakDays}d</p>
+			</div>
+			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
+				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Best Streak</p>
+				<p class="text-base font-semibold text-zinc-100">{data.milestones.longestStreakDays}d</p>
+			</div>
+			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
+				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Unique Artists</p>
+				<p class="text-base font-semibold text-zinc-100">{data.milestones.uniqueArtists}</p>
+			</div>
+			<div class="rounded-lg border border-zinc-800/80 bg-zinc-950/50 px-3 py-2">
+				<p class="text-[10px] tracking-wide text-zinc-500 uppercase">Active Days</p>
+				<p class="text-base font-semibold text-zinc-100">{data.milestones.activeDaysTotal}</p>
+			</div>
+		</div>
+
+		{#if data.milestones.badges.length > 0}
+			<div class="mt-3 flex flex-wrap gap-2">
+				{#each data.milestones.badges as badge (badge.id)}
+					<span
+						title={badge.detail}
+						class="rounded-full border border-teal-500/30 bg-teal-950/30 px-2.5 py-0.5 text-[11px] font-medium text-teal-300"
+					>
+						{badge.title} · <span class="text-zinc-400">{badge.detail}</span>
+					</span>
+				{/each}
+			</div>
+		{/if}
 	</section>
+
+	{#if data.rotation.length > 0 || data.isOwner}
+		<section class="mt-8 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+						Current Rotation Crate
+					</h2>
+					<p class="text-xs text-zinc-400">
+						Curated shelf (up to 10 albums) federated as an ActivityStreams OrderedCollection.
+					</p>
+				</div>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={`/users/${encodeURIComponent(data.profile.username)}/rotation`}
+					class="text-[11px] text-teal-400 hover:underline"
+				>
+					ActivityStreams JSON-LD
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+
+			{#if data.rotation.length > 0}
+				<div class="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-5">
+					{#each data.rotation as item (item.id)}
+						<div class="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/70">
+							{#if item.coverUrl}
+								<img
+									src={item.coverUrl}
+									alt={`${item.artistName} - ${item.albumName}`}
+									class="aspect-square w-full object-cover"
+								/>
+							{:else}
+								<div
+									class="flex aspect-square w-full items-center justify-center bg-zinc-800 p-2 text-center text-[11px] text-zinc-400"
+								>
+									{item.albumName}
+								</div>
+							{/if}
+							<div class="p-2">
+								<p class="truncate text-xs font-medium text-zinc-100">{item.albumName}</p>
+								<p class="truncate text-[11px] text-zinc-400">{item.artistName}</p>
+								{#if item.note}
+									<p class="mt-1 line-clamp-2 text-[10px] text-zinc-500">{item.note}</p>
+								{/if}
+								{#if data.isOwner}
+									<button
+										type="button"
+										onclick={() => removeFromRotation(item.id)}
+										class="mt-1 text-[10px] text-zinc-400 hover:text-rose-400"
+									>
+										Remove
+									</button>
+								{/if}
+							</div>
+						</div>
+					{/each}
+				</div>
+			{:else}
+				<p class="mt-3 text-xs text-zinc-500">
+					Your rotation shelf is empty — add favorite albums below.
+				</p>
+			{/if}
+
+			{#if data.isOwner && data.rotation.length < 10}
+				<form
+					onsubmit={addToRotation}
+					class="mt-4 grid gap-2 border-t border-zinc-800 pt-4 sm:grid-cols-12"
+				>
+					<input
+						type="text"
+						bind:value={rotArtist}
+						required
+						placeholder="Artist"
+						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-3"
+					/>
+					<input
+						type="text"
+						bind:value={rotAlbum}
+						required
+						placeholder="Album"
+						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-4"
+					/>
+					<input
+						type="text"
+						bind:value={rotNote}
+						placeholder="Liner note (optional)"
+						class="rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 sm:col-span-3"
+					/>
+					<button
+						type="submit"
+						disabled={rotSaving}
+						class="rounded bg-teal-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50 sm:col-span-2"
+					>
+						Add Album
+					</button>
+				</form>
+				{#if rotMsg}
+					<p class="mt-2 text-xs text-rose-400">{rotMsg}</p>
+				{/if}
+			{/if}
+		</section>
+	{/if}
 
 	<div class="mt-8 flex items-center justify-between">
 		<h2 class="text-sm font-semibold tracking-wide text-zinc-300 uppercase">Charts</h2>
@@ -835,4 +1205,157 @@
 			{/if}
 		</div>
 	</section>
+
+	{#if data.isOwner}
+		<section class="mt-8 grid gap-6 md:grid-cols-2">
+			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+					ATProto &harr; ActivityPub Bridge
+				</h2>
+				<p class="mt-1 text-xs text-zinc-400">
+					Two-way sync between <code>fm.teal.feed.play</code> on your ATProto/Bluesky PDS and FediScrobble.
+				</p>
+
+				<form onsubmit={saveAtProtoBridge} class="mt-3 space-y-2.5 text-xs">
+					<input
+						type="text"
+						bind:value={atHandle}
+						required
+						placeholder="you.bsky.social or did:plc:..."
+						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+					/>
+					<input
+						type="password"
+						bind:value={atAppPassword}
+						placeholder={data.atprotoMirror?.hasAppPassword
+							? 'App Password saved (leave blank to keep)'
+							: 'ATProto App Password (needed for outbound mirror)'}
+						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+					/>
+					<div class="flex flex-wrap gap-4 text-zinc-300">
+						<label class="flex items-center gap-1.5">
+							<input type="checkbox" bind:checked={atSyncInbound} class="rounded border-zinc-700" />
+							Pull inbound plays
+						</label>
+						<label class="flex items-center gap-1.5">
+							<input
+								type="checkbox"
+								bind:checked={atSyncOutbound}
+								class="rounded border-zinc-700"
+							/>
+							Mirror public plays outbound
+						</label>
+					</div>
+					<div class="flex flex-wrap gap-2">
+						<button
+							type="submit"
+							disabled={atSaving}
+							class="rounded-md bg-teal-500 px-3 py-1.5 font-semibold text-zinc-950 hover:bg-teal-400 disabled:opacity-50"
+						>
+							Save Bridge
+						</button>
+						{#if data.atprotoMirror}
+							<button
+								type="button"
+								disabled={atSaving}
+								onclick={syncAtProtoNow}
+								class="rounded-md border border-teal-500/50 px-3 py-1.5 font-medium text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
+							>
+								Sync Now
+							</button>
+							<button
+								type="button"
+								disabled={atSaving}
+								onclick={disconnectAtProto}
+								class="rounded-md border border-zinc-700 px-3 py-1.5 text-rose-400 hover:bg-zinc-800"
+							>
+								Disconnect
+							</button>
+						{/if}
+					</div>
+				</form>
+
+				{#if data.atprotoMirror?.lastError}
+					<p class="mt-2 text-[11px] text-rose-400">Last error: {data.atprotoMirror.lastError}</p>
+				{/if}
+				{#if atMsg}
+					<p class="mt-2 text-xs text-teal-300">{atMsg}</p>
+				{/if}
+			</div>
+
+			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+				<h2 class="text-sm font-semibold tracking-wide text-zinc-200 uppercase">
+					ActivityPub Migration &amp; Legacy Scrobblers
+				</h2>
+				<p class="mt-1 text-xs text-zinc-400">
+					Set <code>alsoKnownAs</code> to migrate into this account, or emit a standard
+					<code>Move</code> activity to migrate followers to another instance.
+				</p>
+
+				<div class="mt-3 space-y-2 text-xs">
+					<label for="aka-uris" class="block text-[11px] font-medium text-zinc-300">
+						alsoKnownAs Actor URIs (one per line)
+					</label>
+					<textarea
+						id="aka-uris"
+						rows={2}
+						bind:value={akaInput}
+						placeholder="https://old.scrobble.example/users/you"
+						class="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+					></textarea>
+					<button
+						type="button"
+						disabled={migrationSaving}
+						onclick={saveAlsoKnownAs}
+						class="rounded border border-zinc-700 px-3 py-1 text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+					>
+						Save Aliases
+					</button>
+				</div>
+
+				<div class="mt-4 space-y-2 border-t border-zinc-800 pt-3 text-xs">
+					<label for="move-target" class="block text-[11px] font-medium text-zinc-300">
+						Move Followers To New Actor URI
+					</label>
+					<div class="flex gap-2">
+						<input
+							id="move-target"
+							type="url"
+							bind:value={moveTargetInput}
+							placeholder="https://new.scrobble.example/users/you"
+							class="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+						/>
+						<button
+							type="button"
+							disabled={migrationSaving || !moveTargetInput.trim()}
+							onclick={triggerAccountMove}
+							class="rounded border border-amber-500/50 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-950/40 disabled:opacity-50"
+						>
+							Move
+						</button>
+					</div>
+					{#if data.profile.movedToUri}
+						<button
+							type="button"
+							disabled={migrationSaving}
+							onclick={cancelMove}
+							class="text-[11px] text-zinc-400 hover:text-zinc-200"
+						>
+							Cancel Move Redirect
+						</button>
+					{/if}
+					{#if migrationMsg}
+						<p class="text-xs text-teal-300">{migrationMsg}</p>
+					{/if}
+				</div>
+
+				<div class="mt-4 border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
+					<p>
+						Legacy Last.fm Audioscrobbler 2.0 endpoint:
+						<code class="text-zinc-200">{data.publicOrigin}/2.0/</code>
+					</p>
+				</div>
+			</div>
+		</section>
+	{/if}
 </main>

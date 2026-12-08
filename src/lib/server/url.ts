@@ -34,3 +34,30 @@ export function assertPublicHttpUrl(raw: string, label = 'URL'): URL {
 	}
 	return parsed;
 }
+
+export async function safePublicFetch(
+	rawUrl: string,
+	init: RequestInit = {},
+	maxRedirects = 3
+): Promise<Response> {
+	let currentUrl = assertPublicHttpUrl(rawUrl).href;
+
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		const res = await fetch(currentUrl, {
+			...init,
+			redirect: 'manual'
+		});
+
+		if (res.status >= 300 && res.status < 400) {
+			const location = res.headers.get('location');
+			if (!location) return res;
+			const nextUrl = new URL(location, currentUrl).href;
+			currentUrl = assertPublicHttpUrl(nextUrl, 'redirect URL').href;
+			continue;
+		}
+
+		return res;
+	}
+
+	throw new Error('Too many redirects');
+}

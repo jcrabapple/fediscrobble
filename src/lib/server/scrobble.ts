@@ -53,6 +53,13 @@ export function registerScrobbleFederationHook(hook: ScrobbleFederationHook) {
 	federationHook = hook;
 }
 
+type ScrobbleMirrorHook = (payload: FederatedScrobblePayload & { source: string }) => Promise<void>;
+let mirrorHook: ScrobbleMirrorHook | null = null;
+
+export function registerScrobbleMirrorHook(hook: ScrobbleMirrorHook) {
+	mirrorHook = hook;
+}
+
 export function extractAuthToken(request: Request, url?: URL): string | null {
 	const authHeader = request.headers.get('authorization');
 	if (authHeader) {
@@ -125,12 +132,13 @@ export async function updateNowPlaying(
 	actorId: string,
 	input: Pick<
 		ScrobbleInput,
-		'trackName' | 'artistName' | 'albumName' | 'durationMs' | 'releaseMbid'
+		'trackName' | 'artistName' | 'albumName' | 'durationMs' | 'releaseMbid' | 'visibility'
 	>
 ) {
 	const trackName = input.trackName.trim();
 	const artistName = input.artistName.trim();
 	const albumName = (input.albumName ?? '').trim();
+	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
 
 	let coverUrl: string | null = null;
 	if (albumName) {
@@ -151,6 +159,7 @@ export async function updateNowPlaying(
 			artistName,
 			albumName,
 			coverUrl,
+			visibility,
 			expiresAt
 		})
 		.onConflictDoUpdate({
@@ -160,6 +169,7 @@ export async function updateNowPlaying(
 				artistName,
 				albumName,
 				coverUrl,
+				visibility,
 				expiresAt
 			}
 		});
@@ -264,6 +274,32 @@ export async function recordScrobble(
 		}
 	}
 
+	if (
+		!input.skipFederation &&
+		mirrorHook &&
+		visibility === 'public' &&
+		input.source !== 'atproto' &&
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+	) {
+		try {
+			await mirrorHook({
+				scrobbleId: inserted.id,
+				actorId,
+				trackName,
+				artistName,
+				albumName,
+				durationMs: input.durationMs ?? null,
+				releaseMbid: input.releaseMbid ?? null,
+				recordingMbid: input.recordingMbid ?? null,
+				visibility,
+				listenedAt,
+				source: input.source ?? 'listenbrainz'
+			});
+		} catch {
+			// Best-effort outbound ATProto mirror
+		}
+	}
+
 	if (visibility === 'public' && getStreamSubscriberCount() > 0) {
 		const [actorRow] = await db
 			.select({
@@ -332,7 +368,13 @@ export async function getProfileStats(
 	const [current] = await db
 		.select()
 		.from(nowPlaying)
-		.where(and(eq(nowPlaying.actorId, actorId), gte(nowPlaying.expiresAt, now)))
+		.where(
+			and(
+				eq(nowPlaying.actorId, actorId),
+				gte(nowPlaying.expiresAt, now),
+				inArray(nowPlaying.visibility, allowedVisibilities)
+			)
+		)
 		.limit(1);
 
 	const recent = await db

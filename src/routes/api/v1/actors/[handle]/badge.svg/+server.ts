@@ -21,7 +21,13 @@ export const GET: RequestHandler = async ({ params }) => {
 	const [current] = await db
 		.select()
 		.from(nowPlaying)
-		.where(and(eq(nowPlaying.actorId, resolved.actor.id), gte(nowPlaying.expiresAt, now)))
+		.where(
+			and(
+				eq(nowPlaying.actorId, resolved.actor.id),
+				gte(nowPlaying.expiresAt, now),
+				inArray(nowPlaying.visibility, ['public', 'unlisted'])
+			)
+		)
 		.limit(1);
 
 	let svg: string;

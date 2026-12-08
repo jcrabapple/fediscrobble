@@ -2,23 +2,29 @@
 
 A lightweight, self-hostable ActivityPub music scrobbler and social listening-club app inspired by teal.fm.
 
-## Features (v1)
+## Features
 
 - **Sign in with Fediverse**: Dynamic Mastodon / GoToSocial / Sharkey / Akkoma OAuth (`read:accounts`, `read:follows`, optional `write:statuses`) with zero new passwords.
 - **Universal Scrobbling**:
   - ListenBrainz v1 compatible API (`POST /1/submit-listens`, `GET /1/validate-token`) for Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, `multi-scrobbler`, etc.
+  - Legacy Last.fm Audioscrobbler 2.0 endpoint (`POST/GET /2.0/` supporting `auth.getMobileSession`, `track.updateNowPlaying`, `track.scrobble`, and `user.getInfo`).
   - Plex webhook (`POST /api/webhooks/plex`).
   - +/-120s deduplication, edition-suffix normalization, MusicBrainz + Cover Art Archive + Deezer cover fallback, and manual release cover pinning.
-- **Dual-Layer ActivityPub Federation**:
+- **Dual-Layer ActivityPub Federation & Bridges**:
   - Structured `Listen(Audio)` activities aligned with `fm.teal.feed.play` + MusicBrainz IDs, with `Public` / `Unlisted` / `Followers-only` scopes and Music Relay fan-out.
   - Human-friendly `Create(Note)` + `Image` posts for one-click **Share Spin** and opt-in **Weekly 3x3 / 4x4 / 5x5 Album Collages** with automatic alt text.
+  - Standard ActivityPub `Move` account migration (`alsoKnownAs` + `movedTo` + inbound follower migration).
+  - Two-way **ATProto (`fm.teal.feed.play`) <-> ActivityPub** scrobble bridge (outbound PDS mirroring + inbound sync + pulling Bluesky/teal.fm friends into the Listening Room).
+- **Social Discovery & Profile Features**:
   - Live **Listening Room** (`/friends`), global **Just Played** ticker, and weekly leaderboards (`/`).
+  - **Taste Compatibility** (`/compare` & `GET /api/v1/taste/compare`), **Milestones & Streaks**, and federated **Current Rotation** album crates (`/users/{username}/rotation`).
 - **CORS Ecosystem Read API & Discovery**:
   - `GET /.well-known/fediscrobble`
   - `GET /api/v1/actors/{handle}/now-playing`
   - `GET /api/v1/actors/{handle}/top?period=7d|30d|all`
   - `GET /api/v1/actors/{handle}/badge.svg`
   - `GET /api/v1/actors/{handle}/collage.png?size=3|4|5&period=7d|30d|all`
+  - `GET /api/v1/taste/compare?a={handleA}&b={handleB}&period=30d|all`
   - `GET /api/v1/stream/listens` (public Server-Sent Events stream)
 - **Import & Data Portability**:
   - Last.fm CSV & API historical importer (`POST /api/import/lastfm`, quiet import without spamming followers).

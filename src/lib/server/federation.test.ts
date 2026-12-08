@@ -1,12 +1,16 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { Audio, PUBLIC_COLLECTION } from '@fedify/vocab';
+import { Audio, Move, PUBLIC_COLLECTION, Person } from '@fedify/vocab';
+import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { actors, localAccounts, nowPlaying, relaySubscriptions } from './db/schema';
+import { actors, apFollows, localAccounts, nowPlaying, relaySubscriptions } from './db/schema';
 import {
 	buildListenActivity,
 	emitListenForScrobble,
 	federation,
-	parseIncomingListen
+	handleIncomingMoveActivity,
+	initiateAccountMove,
+	parseIncomingListen,
+	setActorAlsoKnownAs
 } from './federation';
 import { recordScrobble } from './scrobble';
 import { assertPublicHttpUrl } from './url';
@@ -296,5 +300,119 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 				})
 			} as Parameters<typeof postShareSpin>[0])
 		).rejects.toMatchObject({ status: 404 });
+	});
+
+	it('supports ActivityPub Move migration (outbound alsoKnownAs verification and inbound follower migration)', async () => {
+		const savedAka = await setActorAlsoKnownAs(actorId, ['https://old.example/users/apuser']);
+		expect(savedAka).toEqual(['https://old.example/users/apuser']);
+
+		const actorRes = await federation.fetch(
+			new Request('https://fediscrobble.snakepit.us/users/apuser', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(await actorRes.text()).toContain('https://old.example/users/apuser');
+
+		// Outbound move requires target actor's alsoKnownAs to include our local actor URI
+		const targetWithoutAka = new Person({
+			id: new URL('https://new.example/users/apuser'),
+			preferredUsername: 'apuser',
+			inbox: new URL('https://new.example/users/apuser/inbox')
+		});
+		const targetWithAka = new Person({
+			id: new URL('https://new.example/users/apuser'),
+			preferredUsername: 'apuser',
+			inbox: new URL('https://new.example/users/apuser/inbox'),
+			aliases: [new URL('https://fediscrobble.snakepit.us/users/apuser')]
+		});
+
+		const lookupObject = vi
+			.fn()
+			.mockResolvedValueOnce(targetWithoutAka)
+			.mockResolvedValueOnce(targetWithAka);
+		const sendActivity = vi.fn().mockResolvedValue(undefined);
+		const spy = vi.spyOn(federation, 'createContext').mockReturnValue({
+			getActorUri: (u: string) => new URL(`https://fediscrobble.snakepit.us/users/${u}`),
+			getFollowersUri: (u: string) =>
+				new URL(`https://fediscrobble.snakepit.us/users/${u}/followers`),
+			lookupObject,
+			sendActivity
+		} as unknown as ReturnType<typeof federation.createContext>);
+
+		try {
+			await expect(
+				initiateAccountMove(actorId, 'apuser', 'https://new.example/users/apuser')
+			).rejects.toThrow(/alsoKnownAs/);
+
+			const moved = await initiateAccountMove(
+				actorId,
+				'apuser',
+				'https://new.example/users/apuser'
+			);
+			expect(moved.movedToUri).toBe('https://new.example/users/apuser');
+		} finally {
+			spy.mockRestore();
+		}
+
+		// Inbound Move migrates local user's follow from oldRemote -> newRemote
+		const [oldRemote] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://old-remote.example/users/dj',
+				handle: '@dj@old-remote.example',
+				displayName: 'Remote DJ',
+				inboxUri: 'https://old-remote.example/users/dj/inbox',
+				isLocal: false
+			})
+			.returning();
+
+		await db.insert(apFollows).values({
+			followerActorId: actorId,
+			targetActorId: oldRemote.id,
+			state: 'accepted'
+		});
+
+		const newRemotePerson = new Person({
+			id: new URL('https://new-remote.example/users/dj'),
+			preferredUsername: 'dj',
+			name: 'Remote DJ New',
+			inbox: new URL('https://new-remote.example/users/dj/inbox'),
+			aliases: [new URL('https://old-remote.example/users/dj')]
+		});
+
+		const fakeCtx = {
+			origin: 'https://fediscrobble.snakepit.us',
+			getActorUri: (u: string) => new URL(`https://fediscrobble.snakepit.us/users/${u}`),
+			lookupObject: vi.fn().mockResolvedValue(newRemotePerson),
+			sendActivity: vi.fn().mockResolvedValue(undefined)
+		} as unknown as Parameters<typeof handleIncomingMoveActivity>[0];
+
+		// Forged Move (actor != object) is rejected
+		const forged = new Move({
+			actor: new URL('https://evil.example/users/attacker'),
+			object: new URL('https://old-remote.example/users/dj'),
+			target: new URL('https://new-remote.example/users/dj')
+		});
+		expect(await handleIncomingMoveActivity(fakeCtx, forged)).toBe(false);
+
+		// Valid Move migrates follow to new-remote.example
+		const validMove = new Move({
+			actor: new URL('https://old-remote.example/users/dj'),
+			object: new URL('https://old-remote.example/users/dj'),
+			target: new URL('https://new-remote.example/users/dj')
+		});
+		expect(await handleIncomingMoveActivity(fakeCtx, validMove)).toBe(true);
+
+		const [updatedOld] = await db.select().from(actors).where(eq(actors.id, oldRemote.id));
+		expect(updatedOld.movedToUri).toBe('https://new-remote.example/users/dj');
+
+		const migratedFollows = await db
+			.select({ uri: actors.uri })
+			.from(apFollows)
+			.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+			.where(eq(apFollows.followerActorId, actorId));
+		expect(migratedFollows.map((f) => f.uri)).toContain('https://new-remote.example/users/dj');
+		expect(migratedFollows.map((f) => f.uri)).not.toContain('https://old-remote.example/users/dj');
 	});
 });

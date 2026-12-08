@@ -13,12 +13,15 @@ export const GET: RequestHandler = ({ url }) => {
 			software: 'fediscrobble',
 			endpoint: origin,
 			listenbrainz_api: origin,
+			audioscrobbler_api: `${origin}/2.0/`,
 			stream: `${origin}/api/v1/stream/listens`,
+			taste_compare: `${origin}/api/v1/taste/compare?a={handleA}&b={handleB}`,
 			actors: {
 				now_playing: `${origin}/api/v1/actors/{handle}/now-playing`,
 				top: `${origin}/api/v1/actors/{handle}/top`,
 				badge: `${origin}/api/v1/actors/{handle}/badge.svg`,
-				collage: `${origin}/api/v1/actors/{handle}/collage.png`
+				collage: `${origin}/api/v1/actors/{handle}/collage.png`,
+				rotation: `${origin}/users/{username}/rotation`
 			}
 		},
 		{

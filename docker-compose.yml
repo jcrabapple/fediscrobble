@@ -14,5 +14,6 @@ services:
       ADMIN_USERNAMES: '${ADMIN_USERNAMES:-}'
       CRON_SECRET: '${CRON_SECRET:-}'
       LASTFM_API_KEY: '${LASTFM_API_KEY:-}'
+      ENCRYPTION_KEY: '${ENCRYPTION_KEY:-}'
     volumes:
       - ./data:/app/data

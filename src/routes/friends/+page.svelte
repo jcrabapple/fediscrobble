@@ -12,6 +12,10 @@
 	let relayLoading = $state(false);
 	let relayMsg = $state<string | null>(null);
 
+	let atprotoFriendInput = $state('');
+	let atprotoLoading = $state(false);
+	let atprotoMsg = $state<string | null>(null);
+
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
 		const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
@@ -93,6 +97,36 @@
 			body: JSON.stringify({ id })
 		});
 		await invalidateAll();
+	}
+
+	async function pullAtProtoFriend(e: SubmitEvent) {
+		e.preventDefault();
+		if (!atprotoFriendInput.trim()) return;
+		atprotoLoading = true;
+		atprotoMsg = null;
+		try {
+			const res = await fetch('/api/mirrors/atproto/sync', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ friendHandle: atprotoFriendInput.trim() })
+			});
+			const body = (await res.json()) as {
+				friendHandle?: string;
+				imported?: number;
+				message?: string;
+			};
+			if (!res.ok) {
+				atprotoMsg = body.message || `ATProto pull failed (${res.status})`;
+				return;
+			}
+			atprotoMsg = `Pulled ${body.imported ?? 0} plays from ${body.friendHandle} into your Listening Room!`;
+			atprotoFriendInput = '';
+			await invalidateAll();
+		} catch (err) {
+			atprotoMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			atprotoLoading = false;
+		}
 	}
 </script>
 
@@ -252,6 +286,32 @@
 							</li>
 						{/each}
 					</ul>
+				{/if}
+			</div>
+
+			<div class="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
+				<h2 class="text-sm font-semibold text-zinc-200">Pull Bluesky / teal.fm Friend</h2>
+				<p class="mt-1 text-xs text-zinc-400">
+					Pull public <code>fm.teal.feed.play</code> records from any ATProto handle into your Listening
+					Room.
+				</p>
+				<form onsubmit={pullAtProtoFriend} class="mt-3 flex gap-2">
+					<input
+						type="text"
+						bind:value={atprotoFriendInput}
+						placeholder="alice.bsky.social"
+						class="flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+					/>
+					<button
+						type="submit"
+						disabled={atprotoLoading}
+						class="rounded-md border border-teal-500/50 px-3 py-1.5 text-xs font-semibold text-teal-300 hover:bg-teal-950/50 disabled:opacity-50"
+					>
+						Pull
+					</button>
+				</form>
+				{#if atprotoMsg}
+					<p class="mt-2 text-xs text-teal-300">{atprotoMsg}</p>
 				{/if}
 			</div>
 

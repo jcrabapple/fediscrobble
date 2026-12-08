@@ -15,6 +15,8 @@ export const actors = sqliteTable(
 		inboxUri: text('inbox_uri'),
 		sharedInboxUri: text('shared_inbox_uri'),
 		featuredItemJson: text('featured_item_json'),
+		alsoKnownAsJson: text('also_known_as_json'),
+		movedToUri: text('moved_to_uri'),
 		rsaPublicKeyJwk: text('rsa_public_key_jwk'),
 		rsaPrivateKeyJwk: text('rsa_private_key_jwk'),
 		ed25519PublicKeyJwk: text('ed25519_public_key_jwk'),
@@ -153,5 +155,64 @@ export const nowPlaying = sqliteTable('now_playing', {
 	artistName: text('artist_name').notNull(),
 	albumName: text('album_name').notNull().default(''),
 	coverUrl: text('cover_url'),
+	visibility: text('visibility').notNull().default('public'),
 	expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
+});
+
+export const rotationItems = sqliteTable(
+	'rotation_items',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		artistName: text('artist_name').notNull(),
+		albumName: text('album_name').notNull(),
+		coverUrl: text('cover_url'),
+		note: text('note').notNull().default(''),
+		position: integer('position').notNull().default(0),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [index('rotation_items_actor_pos_idx').on(table.actorId, table.position)]
+);
+
+export const mirrors = sqliteTable(
+	'mirrors',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		provider: text('provider').notNull(), // 'atproto' | 'lastfm' | 'listenbrainz'
+		handle: text('handle').notNull().default(''),
+		pdsUrl: text('pds_url').notNull().default(''),
+		did: text('did').notNull().default(''),
+		credentialsEnc: text('credentials_enc').notNull().default(''),
+		syncOutbound: integer('sync_outbound', { mode: 'boolean' }).notNull().default(false),
+		syncInbound: integer('sync_inbound', { mode: 'boolean' }).notNull().default(true),
+		watermarkAt: integer('watermark_at', { mode: 'timestamp_ms' }),
+		enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+		lastSyncAt: integer('last_sync_at', { mode: 'timestamp_ms' }),
+		lastError: text('last_error'),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [uniqueIndex('mirrors_actor_provider_idx').on(table.actorId, table.provider)]
+);
+
+export const lastfmSessions = sqliteTable('lastfm_sessions', {
+	keyHash: text('key_hash').primaryKey(),
+	actorId: text('actor_id')
+		.notNull()
+		.references(() => actors.id, { onDelete: 'cascade' }),
+	createdAt: integer('created_at', { mode: 'timestamp_ms' })
+		.notNull()
+		.$defaultFn(() => new Date())
 });

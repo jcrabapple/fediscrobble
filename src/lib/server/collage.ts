@@ -6,7 +6,7 @@ import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, releases, scrobbles } from './db/schema';
 import type { ScrobbleVisibility, StatsPeriod } from './scrobble';
-import { assertPublicHttpUrl } from './url';
+import { safePublicFetch } from './url';
 
 const require = createRequire(import.meta.url);
 
@@ -66,9 +66,8 @@ async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
 		return null;
 	}
 	try {
-		const parsed = assertPublicHttpUrl(rawUrl, 'cover URL');
-		const res = await fetch(parsed.href, {
-			headers: { 'User-Agent': 'FediScrobble/0.3.0 (https://fediscrobble.snakepit.us)' },
+		const res = await safePublicFetch(rawUrl, {
+			headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.snakepit.us)' },
 			signal: AbortSignal.timeout(5000)
 		});
 		if (!res.ok) return null;

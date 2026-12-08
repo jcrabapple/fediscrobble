@@ -64,6 +64,12 @@
 			<p class="mt-1 text-sm text-zinc-400">Your music journey, federated across ActivityPub.</p>
 		</div>
 		<div class="flex items-center gap-3">
+			<a
+				href={resolve('/compare')}
+				class="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+			>
+				Taste Match
+			</a>
 			{#if data.user}
 				<a
 					href={resolve('/friends')}

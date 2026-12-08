@@ -25,8 +25,13 @@ export const GET: RequestHandler = async ({ params, url }) => {
 		includeFollowersOnly: false
 	});
 
-	// Sanitize header value (strip newlines / non-ASCII control chars)
-	const safeAltHeader = collage.altText.replace(/[\r\n]+/g, ' ').slice(0, 1000);
+	// Sanitize header value to visible ASCII (HTTP headers reject non-ISO-8859-1 chars like CJK/emoji)
+	const safeAltHeader = collage.altText
+		.normalize('NFKD')
+		.replace(/[\r\n]+/g, ' ')
+		.replace(/[^\x20-\x7e]/g, '')
+		.trim()
+		.slice(0, 1000);
 
 	return new Response(new Uint8Array(collage.png), {
 		status: 200,

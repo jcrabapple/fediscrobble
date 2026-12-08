@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
+import { runAtProtoInboundSyncPass } from './atproto';
 import { generateAlbumCollage, type CollageGridSize } from './collage';
 import { publishCollageToFediverse } from './federation';
 
@@ -201,10 +202,11 @@ export function startWeeklyDigestScheduler() {
 		return;
 	}
 
-	// Check every 30 minutes whether any opt-in users are due for their weekly digest
+	// Check every 30 minutes whether any opt-in users are due for their weekly digest or ATProto sync
 	schedulerTimer = setInterval(
 		() => {
 			void runWeeklyDigestPass();
+			void runAtProtoInboundSyncPass();
 		},
 		30 * 60 * 1000
 	);

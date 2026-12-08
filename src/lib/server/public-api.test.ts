@@ -9,6 +9,7 @@ import {
 import { GET as getNowPlaying } from '../../routes/api/v1/actors/[handle]/now-playing/+server';
 import { GET as getTop } from '../../routes/api/v1/actors/[handle]/top/+server';
 import { GET as getBadge } from '../../routes/api/v1/actors/[handle]/badge.svg/+server';
+import { GET as getCollagePng } from '../../routes/api/v1/actors/[handle]/collage.png/+server';
 import { GET as getStream } from '../../routes/api/v1/stream/listens/+server';
 
 let apiActorId: string;
@@ -166,5 +167,63 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 		abort.abort();
 		await reader.cancel();
+	});
+
+	it('hides followers-only nowPlaying on public endpoints and handles Unicode album names in X-Alt-Text', async () => {
+		const [privActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.snakepit.us/users/privnp',
+				handle: '@privnp@fediscrobble.snakepit.us',
+				displayName: 'Private Listener',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		await db.insert(localAccounts).values({
+			actorId: privActor.id,
+			username: 'privnp',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@privnp',
+			accessToken: 'tok_priv',
+			defaultVisibility: 'followers'
+		});
+
+		await updateNowPlaying(privActor.id, {
+			artistName: 'Guilty Pleasure',
+			trackName: 'Secret Track',
+			visibility: 'followers'
+		});
+
+		const npRes = await getNowPlaying({
+			params: { handle: 'privnp' },
+			url: new URL('https://fediscrobble.snakepit.us/api/v1/actors/privnp/now-playing')
+		} as Parameters<typeof getNowPlaying>[0]);
+		const npBody = (await npRes.json()) as { playing: boolean; track: string | null };
+		expect(npBody.playing).toBe(false);
+		expect(npBody.track).toBeNull();
+
+		const badgeRes = await getBadge({
+			params: { handle: 'privnp' }
+		} as Parameters<typeof getBadge>[0]);
+		expect(await badgeRes.text()).not.toContain('Secret Track');
+
+		// Unicode album title should not crash X-Alt-Text header generation
+		await recordScrobble(privActor.id, {
+			artistName: 'Sigur Rós',
+			trackName: 'Svefn-g-englar',
+			albumName: 'Ágætis byrjun — 東京',
+			visibility: 'public',
+			skipFederation: true
+		});
+
+		const collageRes = await getCollagePng({
+			params: { handle: 'privnp' },
+			url: new URL(
+				'https://fediscrobble.snakepit.us/api/v1/actors/privnp/collage.png?size=3&period=7d'
+			)
+		} as Parameters<typeof getCollagePng>[0]);
+		expect(collageRes.status).toBe(200);
+		expect(collageRes.headers.get('x-alt-text')).toContain('Sigur Ros');
 	});
 });

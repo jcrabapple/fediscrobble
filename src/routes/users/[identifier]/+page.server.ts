@@ -1,13 +1,18 @@
 import { error } from '@sveltejs/kit';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
-import { actors, localAccounts } from '#lib/server/db/schema';
+import { actors, localAccounts, mirrors } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { parseAccountPrefs } from '#lib/server/scheduler';
 import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
 import { isAcceptedFollower } from '#lib/server/social';
+import {
+	computeTasteCompatibility,
+	getActorMilestonesAndStreaks,
+	getRotationCrate
+} from '#lib/server/taste';
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const [row] = await db
@@ -21,6 +26,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			summary: actors.summary,
 			avatarUrl: actors.avatarUrl,
 			featuredItemJson: actors.featuredItemJson,
+			alsoKnownAsJson: actors.alsoKnownAsJson,
+			movedToUri: actors.movedToUri,
 			prefsJson: localAccounts.prefsJson,
 			uri: actors.uri
 		})
@@ -40,9 +47,56 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const canViewFollowersOnly =
 		isOwner || (await isAcceptedFollower(locals.user?.actor.id, row.actorId));
 
-	const stats = await getProfileStats(row.actorId, period, {
-		includeFollowersOnly: canViewFollowersOnly
-	});
+	const [stats, milestones, rotation] = await Promise.all([
+		getProfileStats(row.actorId, period, {
+			includeFollowersOnly: canViewFollowersOnly
+		}),
+		getActorMilestonesAndStreaks(row.actorId, canViewFollowersOnly),
+		getRotationCrate(row.actorId)
+	]);
+
+	let tasteWithViewer = null;
+	if (locals.user && !isOwner) {
+		tasteWithViewer = await computeTasteCompatibility(locals.user.actor.id, row.actorId, {
+			period: '30d',
+			includeFollowersOnlyA: true,
+			includeFollowersOnlyB: canViewFollowersOnly
+		});
+	}
+
+	let atprotoMirror = null;
+	if (isOwner) {
+		const [mirrorRow] = await db
+			.select()
+			.from(mirrors)
+			.where(and(eq(mirrors.actorId, row.actorId), eq(mirrors.provider, 'atproto')))
+			.limit(1);
+		if (mirrorRow) {
+			atprotoMirror = {
+				handle: mirrorRow.handle,
+				did: mirrorRow.did,
+				pdsUrl: mirrorRow.pdsUrl,
+				hasAppPassword: Boolean(mirrorRow.credentialsEnc),
+				syncOutbound: mirrorRow.syncOutbound,
+				syncInbound: mirrorRow.syncInbound,
+				enabled: mirrorRow.enabled,
+				lastSyncAt: mirrorRow.lastSyncAt,
+				lastError: mirrorRow.lastError
+			};
+		}
+	}
+
+	let alsoKnownAs: string[] = [];
+	if (row.alsoKnownAsJson) {
+		try {
+			const parsedAka = JSON.parse(row.alsoKnownAsJson) as unknown;
+			if (Array.isArray(parsedAka)) {
+				alsoKnownAs = parsedAka.filter((u): u is string => typeof u === 'string');
+			}
+		} catch {
+			alsoKnownAs = [];
+		}
+	}
 
 	let featured: FeaturedPin | null = null;
 	if (row.featuredItemJson) {
@@ -66,11 +120,18 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			displayName: row.displayName,
 			summary: row.summary,
 			avatarUrl: row.avatarUrl,
+			movedToUri: row.movedToUri,
 			uri: row.uri
 		},
 		publicOrigin,
 		featured,
 		weeklyDigest: prefs?.weeklyDigest ?? null,
+		milestones,
+		rotation,
+		tasteWithViewer,
+		viewerUsername: locals.user?.account.username ?? null,
+		atprotoMirror,
+		alsoKnownAs,
 		period,
 		isOwner,
 		stats

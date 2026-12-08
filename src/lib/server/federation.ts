@@ -16,6 +16,7 @@ import {
 	Follow,
 	Image,
 	Listen,
+	Move,
 	Note,
 	PUBLIC_COLLECTION,
 	Person,
@@ -297,8 +298,83 @@ async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
 	});
 
 	if (Math.abs(nowMs - parsed.listenedAt.getTime()) < 5 * 60 * 1000) {
-		await updateNowPlaying(storedActor.id, parsed);
+		await updateNowPlaying(storedActor.id, { ...parsed, visibility });
 	}
+}
+
+export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move): Promise<boolean> {
+	if (!move.actorId || !move.objectId || !move.targetId) return false;
+	// Anti-spoofing: the moving actor must be the object being moved, and cannot move to itself
+	if (move.actorId.href !== move.objectId.href) return false;
+	if (move.objectId.href === move.targetId.href) return false;
+
+	const [oldActor] = await db
+		.select()
+		.from(actors)
+		.where(eq(actors.uri, move.objectId.href))
+		.limit(1);
+	if (!oldActor || oldActor.isLocal) return false;
+
+	const targetObj = await ctx.lookupObject(move.targetId);
+	if (!targetObj || !isActor(targetObj) || !targetObj.id) return false;
+
+	// Per Mastodon/ActivityPub Move spec, target must list oldActor in alsoKnownAs (aliases)
+	const targetAkaIds = targetObj.aliasIds.map((u: URL) => u.href);
+	if (!targetAkaIds.includes(move.objectId.href)) {
+		return false;
+	}
+
+	const newActor = await upsertRemoteActor(targetObj);
+	if (!newActor) return false;
+
+	await db
+		.update(actors)
+		.set({ movedToUri: targetObj.id.href, updatedAt: new Date() })
+		.where(eq(actors.id, oldActor.id));
+
+	// Migrate all local users who followed oldActor to follow newActor
+	const localFollowers = await db
+		.select({
+			followId: apFollows.id,
+			followerActorId: apFollows.followerActorId,
+			username: localAccounts.username
+		})
+		.from(apFollows)
+		.innerJoin(localAccounts, eq(apFollows.followerActorId, localAccounts.actorId))
+		.where(eq(apFollows.targetActorId, oldActor.id));
+
+	for (const follower of localFollowers) {
+		await db.delete(apFollows).where(eq(apFollows.id, follower.followId));
+		if (follower.followerActorId === newActor.id) continue;
+
+		await db
+			.insert(apFollows)
+			.values({
+				followerActorId: follower.followerActorId,
+				targetActorId: newActor.id,
+				state: newActor.isLocal ? 'accepted' : 'pending'
+			})
+			.onConflictDoNothing();
+
+		if (!newActor.isLocal && process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+			try {
+				const followActivity = new Follow({
+					id: new URL(
+						`/users/${encodeURIComponent(follower.username)}/follows/${crypto.randomUUID()}`,
+						ctx.origin
+					),
+					actor: ctx.getActorUri(follower.username),
+					object: targetObj.id,
+					to: targetObj.id
+				});
+				await ctx.sendActivity({ identifier: follower.username }, targetObj, followActivity);
+			} catch {
+				// Best-effort follow migration delivery
+			}
+		}
+	}
+
+	return true;
 }
 
 federation
@@ -311,6 +387,10 @@ federation
 			new PropertyValue({
 				name: 'Fediverse',
 				value: row.account.mastodonActorUri
+			}),
+			new PropertyValue({
+				name: 'Current Rotation',
+				value: `${ctx.origin}/users/${encodeURIComponent(identifier)}/rotation`
 			})
 		];
 		if (row.actor.featuredItemJson) {
@@ -329,6 +409,20 @@ federation
 			}
 		}
 
+		let alsoKnownAs: URL[] = [];
+		if (row.actor.alsoKnownAsJson) {
+			try {
+				const parsedAka = JSON.parse(row.actor.alsoKnownAsJson) as unknown;
+				if (Array.isArray(parsedAka)) {
+					alsoKnownAs = parsedAka
+						.filter((u): u is string => typeof u === 'string' && u.startsWith('http'))
+						.map((u) => new URL(u));
+				}
+			} catch {
+				alsoKnownAs = [];
+			}
+		}
+
 		return new Person({
 			id: ctx.getActorUri(identifier),
 			preferredUsername: row.account.username,
@@ -340,6 +434,8 @@ federation
 			followers: ctx.getFollowersUri(identifier),
 			following: ctx.getFollowingUri(identifier),
 			featured: ctx.getFeaturedUri(identifier),
+			aliases: alsoKnownAs.length > 0 ? alsoKnownAs : undefined,
+			successor: row.actor.movedToUri ? new URL(row.actor.movedToUri) : undefined,
 			attachments: profileAttachments,
 			endpoints: new Endpoints({
 				sharedInbox: ctx.getInboxUri()
@@ -626,6 +722,9 @@ federation
 		if (inner instanceof Listen) {
 			await ingestRemoteListenActivity(ctx, inner);
 		}
+	})
+	.on(Move, async (ctx, move) => {
+		await handleIncomingMoveActivity(ctx, move);
 	});
 
 federation.setNodeInfoDispatcher('/nodeinfo/2.1', async () => {
@@ -634,7 +733,7 @@ federation.setNodeInfoDispatcher('/nodeinfo/2.1', async () => {
 	return {
 		software: {
 			name: 'fediscrobble',
-			version: '0.3.0',
+			version: '0.4.0',
 			homepage: new URL('https://fediscrobble.snakepit.us')
 		},
 		protocols: ['activitypub'],
@@ -1111,6 +1210,94 @@ export async function publishCollageToFediverse(params: {
 	}
 
 	return { noteUri: noteId.href, mastodonUrl };
+}
+
+export async function setActorAlsoKnownAs(actorId: string, rawUris: string[]): Promise<string[]> {
+	const cleaned = [
+		...new Set(
+			rawUris
+				.map((u) => u.trim())
+				.filter(Boolean)
+				.slice(0, 5)
+				.map((u) => assertPublicHttpUrl(u, 'alsoKnownAs actor URI').href)
+		)
+	];
+
+	await db
+		.update(actors)
+		.set({
+			alsoKnownAsJson: cleaned.length > 0 ? JSON.stringify(cleaned) : null,
+			updatedAt: new Date()
+		})
+		.where(eq(actors.id, actorId));
+
+	return cleaned;
+}
+
+export async function initiateAccountMove(
+	actorId: string,
+	username: string,
+	rawTargetUri: string
+): Promise<{ movedToUri: string; moveActivityUri: string }> {
+	const targetParsed = assertPublicHttpUrl(rawTargetUri, 'target actor URI');
+	const origin = getPublicOrigin();
+	const ctx = federation.createContext(new URL(origin), undefined);
+	const localActorUri = ctx.getActorUri(username);
+
+	if (targetParsed.href === localActorUri.href) {
+		throw new Error('Cannot migrate an account to itself');
+	}
+
+	const targetObj = await ctx.lookupObject(targetParsed);
+	if (!targetObj || !isActor(targetObj) || !targetObj.id) {
+		throw new Error('Could not resolve target ActivityPub actor');
+	}
+
+	const targetAka = targetObj.aliasIds.map((u: URL) => u.href);
+	if (!targetAka.includes(localActorUri.href)) {
+		throw new Error(
+			`Target actor must list ${localActorUri.href} in its alsoKnownAs before moving`
+		);
+	}
+
+	await db
+		.update(actors)
+		.set({
+			movedToUri: targetObj.id.href,
+			updatedAt: new Date()
+		})
+		.where(eq(actors.id, actorId));
+
+	const moveId = new URL(
+		`/users/${encodeURIComponent(username)}/moves/${crypto.randomUUID()}`,
+		origin
+	);
+	const moveActivity = new Move({
+		id: moveId,
+		actor: localActorUri,
+		object: localActorUri,
+		target: targetObj.id,
+		to: ctx.getFollowersUri(username),
+		published: Temporal.Instant.fromEpochMilliseconds(Date.now())
+	});
+
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		await ctx.sendActivity({ identifier: username }, 'followers', moveActivity, {
+			preferSharedInbox: true
+		});
+	}
+
+	return {
+		movedToUri: targetObj.id.href,
+		moveActivityUri: moveId.href
+	};
+}
+
+export async function cancelAccountMove(actorId: string): Promise<void> {
+	await db
+		.update(actors)
+		.set({ movedToUri: null, updatedAt: new Date() })
+		.where(eq(actors.id, actorId));
 }
 
 function escapeHtml(text: string): string {
