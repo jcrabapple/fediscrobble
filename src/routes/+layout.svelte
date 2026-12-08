@@ -173,7 +173,7 @@
 				</a>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 				<a
-					href="https://github.com/jcrabapple/fediscrobbler"
+					href="https://github.com/jcrabapple/fediscrobble"
 					target="_blank"
 					rel="noopener noreferrer"
 					class="hover:text-[var(--fs-ink)]"

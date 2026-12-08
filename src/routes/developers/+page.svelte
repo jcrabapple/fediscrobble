@@ -193,7 +193,7 @@ watchEffect(async () => {
 		}
 
 		if (activeSnippet === 'swift') {
-			return `// Copy docs/examples/FediScrobbleClient.swift from github.com/jcrabapple/fediscrobbler
+			return `// Copy docs/examples/FediScrobbleClient.swift from github.com/jcrabapple/fediscrobble
 let allowed = FediScrobbleDiscovery.shouldShowPostPill(
     visibility: status.visibility,
     inReplyToID: status.inReplyToId,
@@ -215,7 +215,7 @@ if allowed,
 }`;
 		}
 
-		return `// Copy docs/examples/FediScrobbleClient.kt from github.com/jcrabapple/fediscrobbler
+		return `// Copy docs/examples/FediScrobbleClient.kt from github.com/jcrabapple/fediscrobble
 val allowed = FediScrobbleDiscovery.shouldShowPostPill(
     visibility = status.visibility,
     inReplyToId = status.inReplyToId,
@@ -265,7 +265,7 @@ if (allowed) {
 
 			<div class="flex flex-wrap items-center gap-3">
 				<a
-					href="https://github.com/jcrabapple/fediscrobbler/blob/master/docs/fediverse-client-integration.md"
+					href="https://github.com/jcrabapple/fediscrobble/blob/master/docs/fediverse-client-integration.md"
 					target="_blank"
 					rel="noopener noreferrer"
 					class="fs-btn-ghost"

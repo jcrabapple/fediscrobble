@@ -289,8 +289,8 @@ FediScrobble is designed to be effortless to self-host:
 
 1. Clone the repository and create your `.env` file:
    ```bash
-   git clone https://github.com/jcrabapple/fediscrobbler.git
-   cd fediscrobbler
+   git clone https://github.com/jcrabapple/fediscrobble.git
+   cd fediscrobble
    cp .env.example .env
    ```
 2. Generate two random 32-byte secrets for `ENCRYPTION_KEY` and `CRON_SECRET`:
