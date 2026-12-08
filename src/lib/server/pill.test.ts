@@ -165,6 +165,15 @@ describe('fediscrobble-pill open-source client SDK', () => {
 			verified: true
 		});
 
+		const shortProfile = discoverFediScrobbleProfile([
+			{
+				name: 'Listening',
+				value: '<a href="https://fediscrobble.snakepit.us/@jason" rel="me">@jason</a>',
+				verified_at: '2026-12-08T12:00:00Z'
+			}
+		]);
+		expect(shortProfile?.handle).toBe('jason');
+
 		expect(
 			discoverFediScrobbleProfile(
 				[{ name: 'Listening', value: 'https://fediscrobble.snakepit.us/users/jason' }],

@@ -54,7 +54,7 @@ const LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
 const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/i;
-const USER_PATH_RE = /^\/users\/([^/?#]+)\/?$/;
+const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
 
 function extractUrlFromFieldValue(rawValue: string): string | null {
 	const hrefMatch = rawValue.match(HREF_RE);

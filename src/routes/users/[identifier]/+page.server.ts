@@ -14,7 +14,12 @@ import {
 	getRotationCrate
 } from '#lib/server/taste';
 
-export const load: PageServerLoad = async ({ params, url, locals }) => {
+export async function _loadProfilePageData(args: {
+	identifier: string;
+	url: URL;
+	locals: App.Locals;
+}) {
+	const { identifier, url, locals } = args;
 	const [row] = await db
 		.select({
 			actorId: actors.id,
@@ -33,7 +38,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		})
 		.from(localAccounts)
 		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-		.where(eq(localAccounts.username, params.identifier))
+		.where(eq(localAccounts.username, identifier))
 		.limit(1);
 
 	if (!row) {
@@ -136,4 +141,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		isOwner,
 		stats
 	};
-};
+}
+
+export const load: PageServerLoad = ({ params, url, locals }) =>
+	_loadProfilePageData({ identifier: params.identifier, url, locals });
