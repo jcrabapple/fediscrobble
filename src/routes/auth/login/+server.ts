@@ -1,4 +1,4 @@
-import { redirect, error } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createOAuthState, ensureOAuthApp, normalizeInstanceDomain } from '#lib/server/auth';
 import { getPublicOrigin } from '#lib/server/federation';
@@ -31,5 +31,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	authUrl.searchParams.set('response_type', 'code');
 	authUrl.searchParams.set('state', state);
 
-	redirect(302, authUrl.toString());
+	return new Response(null, {
+		status: 302,
+		headers: {
+			Location: authUrl.toString()
+		}
+	});
 };
