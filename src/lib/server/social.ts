@@ -46,7 +46,7 @@ export async function getGlobalDiscovery() {
 			actorAvatarUrl: actors.avatarUrl,
 			actorUri: actors.uri,
 			isLocal: actors.isLocal,
-			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+			coverUrl: releases.coverUrl
 		})
 		.from(scrobbles)
 		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
@@ -174,7 +174,7 @@ export async function getFriendsFeed(viewerActorId: string) {
 						actorAvatarUrl: actors.avatarUrl,
 						actorUri: actors.uri,
 						isLocal: actors.isLocal,
-						coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+						coverUrl: releases.coverUrl
 					})
 					.from(scrobbles)
 					.innerJoin(actors, eq(scrobbles.actorId, actors.id))

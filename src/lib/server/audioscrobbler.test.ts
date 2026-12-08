@@ -11,8 +11,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/lfmuser',
-			handle: '@lfmuser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/lfmuser',
+			handle: '@lfmuser@fediscrobble.app',
 			displayName: 'Legacy Scrobbler',
 			isLocal: true
 		})
@@ -30,7 +30,7 @@ beforeAll(async () => {
 
 function makeFormRequest(fields: Record<string, string>) {
 	const body = new URLSearchParams(fields).toString();
-	return new Request('https://fediscrobble.snakepit.us/2.0/', {
+	return new Request('https://fediscrobble.app/2.0/', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 		body
@@ -128,7 +128,7 @@ describe('Legacy Last.fm Audioscrobbler /2.0/ endpoint', () => {
 
 		// user.getInfo via GET
 		const infoUrl = new URL(
-			'https://fediscrobble.snakepit.us/2.0/?method=user.getInfo&user=lfmuser&format=json'
+			'https://fediscrobble.app/2.0/?method=user.getInfo&user=lfmuser&format=json'
 		);
 		const infoRes = await audioscrobblerGet({
 			request: new Request(infoUrl),

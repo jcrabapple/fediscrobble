@@ -23,8 +23,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/apuser',
-			handle: '@apuser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/apuser',
+			handle: '@apuser@fediscrobble.app',
 			displayName: 'AP Listener',
 			featuredItemJson: JSON.stringify({
 				type: 'album',
@@ -57,7 +57,7 @@ beforeAll(async () => {
 describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 	it('serves NodeInfo 2.1 metadata for fediscrobble', async () => {
 		const res = await federation.fetch(
-			new Request('https://fediscrobble.snakepit.us/nodeinfo/2.1', {
+			new Request('https://fediscrobble.app/nodeinfo/2.1', {
 				headers: { Accept: 'application/json' }
 			}),
 			{ contextData: undefined }
@@ -74,14 +74,14 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 	it('resolves WebFinger, Person actor, Featured collection, and Outbox', async () => {
 		const wfRes = await federation.fetch(
 			new Request(
-				'https://fediscrobble.snakepit.us/.well-known/webfinger?resource=acct:apuser@fediscrobble.snakepit.us'
+				'https://fediscrobble.app/.well-known/webfinger?resource=acct:apuser@fediscrobble.app'
 			),
 			{ contextData: undefined }
 		);
 		expect(wfRes.status).toBe(200);
 
 		const actorRes = await federation.fetch(
-			new Request('https://fediscrobble.snakepit.us/users/apuser', {
+			new Request('https://fediscrobble.app/users/apuser', {
 				headers: { Accept: 'application/activity+json' }
 			}),
 			{ contextData: undefined }
@@ -100,7 +100,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		expect(JSON.stringify(actorJson)).toContain('Peripheral Vision');
 
 		const featRes = await federation.fetch(
-			new Request('https://fediscrobble.snakepit.us/users/apuser/featured', {
+			new Request('https://fediscrobble.app/users/apuser/featured', {
 				headers: { Accept: 'application/activity+json' }
 			}),
 			{ contextData: undefined }
@@ -110,7 +110,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		expect(featText).toContain('Peripheral Vision');
 
 		const outboxRes = await federation.fetch(
-			new Request('https://fediscrobble.snakepit.us/users/apuser/outbox', {
+			new Request('https://fediscrobble.app/users/apuser/outbox', {
 				headers: { Accept: 'application/activity+json' }
 			}),
 			{ contextData: undefined }
@@ -120,7 +120,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 
 	it('builds Listen(Audio) with visibility scopes and parses incoming Listen cleanly', async () => {
 		const listenedAt = new Date('2026-12-08T11:00:00Z');
-		const pubListen = buildListenActivity('https://fediscrobble.snakepit.us', 'apuser', {
+		const pubListen = buildListenActivity('https://fediscrobble.app', 'apuser', {
 			scrobbleId: 'scrob-1',
 			actorId,
 			trackName: 'Holy Roller',
@@ -135,7 +135,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 
 		expect(pubListen.toIds.map((u) => u.href)).toContain(PUBLIC_COLLECTION.href);
 
-		const followersListen = buildListenActivity('https://fediscrobble.snakepit.us', 'apuser', {
+		const followersListen = buildListenActivity('https://fediscrobble.app', 'apuser', {
 			scrobbleId: 'scrob-2',
 			actorId,
 			trackName: 'Secret Demo',
@@ -167,7 +167,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 	it('returns 404 for unknown WebFinger resource', async () => {
 		const res = await federation.fetch(
 			new Request(
-				'https://fediscrobble.snakepit.us/.well-known/webfinger?resource=acct:nobody@fediscrobble.snakepit.us'
+				'https://fediscrobble.app/.well-known/webfinger?resource=acct:nobody@fediscrobble.app'
 			),
 			{ contextData: undefined }
 		);
@@ -244,13 +244,13 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 				postRelay({
 					locals: {
 						user: {
-							actor: { id: actorId, handle: '@apuser@fediscrobble.snakepit.us' } as NonNullable<
+							actor: { id: actorId, handle: '@apuser@fediscrobble.app' } as NonNullable<
 								App.Locals['user']
 							>['actor'],
 							account: { actorId, username: 'apuser' } as NonNullable<App.Locals['user']>['account']
 						}
 					},
-					request: new Request('https://fediscrobble.snakepit.us/api/relays', {
+					request: new Request('https://fediscrobble.app/api/relays', {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
 						body: JSON.stringify({ relayUri: 'https://relay.example/actor' })
@@ -293,7 +293,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 						} as NonNullable<App.Locals['user']>['account']
 					}
 				},
-				request: new Request('https://fediscrobble.snakepit.us/api/share-spin', {
+				request: new Request('https://fediscrobble.app/api/share-spin', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({ useNowPlaying: true })
@@ -307,7 +307,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		expect(savedAka).toEqual(['https://old.example/users/apuser']);
 
 		const actorRes = await federation.fetch(
-			new Request('https://fediscrobble.snakepit.us/users/apuser', {
+			new Request('https://fediscrobble.app/users/apuser', {
 				headers: { Accept: 'application/activity+json' }
 			}),
 			{ contextData: undefined }
@@ -324,7 +324,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			id: new URL('https://new.example/users/apuser'),
 			preferredUsername: 'apuser',
 			inbox: new URL('https://new.example/users/apuser/inbox'),
-			aliases: [new URL('https://fediscrobble.snakepit.us/users/apuser')]
+			aliases: [new URL('https://fediscrobble.app/users/apuser')]
 		});
 
 		const lookupObject = vi
@@ -333,9 +333,8 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			.mockResolvedValueOnce(targetWithAka);
 		const sendActivity = vi.fn().mockResolvedValue(undefined);
 		const spy = vi.spyOn(federation, 'createContext').mockReturnValue({
-			getActorUri: (u: string) => new URL(`https://fediscrobble.snakepit.us/users/${u}`),
-			getFollowersUri: (u: string) =>
-				new URL(`https://fediscrobble.snakepit.us/users/${u}/followers`),
+			getActorUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}`),
+			getFollowersUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}/followers`),
 			lookupObject,
 			sendActivity
 		} as unknown as ReturnType<typeof federation.createContext>);
@@ -382,8 +381,8 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		});
 
 		const fakeCtx = {
-			origin: 'https://fediscrobble.snakepit.us',
-			getActorUri: (u: string) => new URL(`https://fediscrobble.snakepit.us/users/${u}`),
+			origin: 'https://fediscrobble.app',
+			getActorUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}`),
 			lookupObject: vi.fn().mockResolvedValue(newRemotePerson),
 			sendActivity: vi.fn().mockResolvedValue(undefined)
 		} as unknown as Parameters<typeof handleIncomingMoveActivity>[0];

@@ -170,12 +170,12 @@
 						<div class="border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
 							<p>
 								ListenBrainz API URL:
-								<code class="text-zinc-200">https://fediscrobble.snakepit.us</code>
+								<code class="text-zinc-200">{data.publicOrigin}</code>
 							</p>
 							<p class="mt-1">
 								Plex Webhook URL:
 								<code class="break-all text-zinc-200">
-									https://fediscrobble.snakepit.us/api/webhooks/plex?token={generatedToken}
+									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
 								</code>
 							</p>
 						</div>

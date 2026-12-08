@@ -7,18 +7,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		error(401, 'Authentication required');
 	}
 
-	const body = (await request.json().catch(() => ({}))) as {
-		friendHandle?: string;
-		pdsUrl?: string;
-	};
+	const rawBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+	const friendHandle =
+		rawBody && typeof rawBody.friendHandle === 'string' ? rawBody.friendHandle.trim() : '';
 
 	try {
-		if (body.friendHandle?.trim()) {
-			const res = await importAtProtoFriendPlays(
-				locals.user.actor.id,
-				body.friendHandle,
-				body.pdsUrl
-			);
+		if (friendHandle) {
+			const res = await importAtProtoFriendPlays(locals.user.actor.id, friendHandle);
 			return json({ status: 'ok', mode: 'friend', ...res });
 		}
 

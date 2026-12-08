@@ -1,4 +1,4 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors, releases, scrobbles } from '#lib/server/db/schema';
@@ -40,7 +40,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				actorHandle: actors.handle,
 				actorDisplayName: actors.displayName,
 				actorUri: actors.uri,
-				coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+				coverUrl: releases.coverUrl
 			})
 			.from(scrobbles)
 			.innerJoin(actors, eq(scrobbles.actorId, actors.id))

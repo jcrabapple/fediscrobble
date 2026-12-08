@@ -15,13 +15,32 @@ export const DEFAULT_FEDISCROBBLE_PREFERENCES = {
     followingOnly: false
 };
 const FIELD_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b/i;
-/** Tighter hint used for bio text right before a link so generic "I love music" bios never false-positive. */
-const BIO_LABEL_HINT_RE = /\b(fediscrobble|scrobbl\w*)\b/i;
+/**
+ * Tighter hint for bio text immediately preceding a link: must end with a FediScrobble/scrobble
+ * label within the same clause/line so unrelated mentions never false-positive.
+ */
+const BIO_LABEL_HINT_RE = /(?:^|[\s(>])(?:fediscrobble|scrobbl\w*)(?:\s+(?:at|on|profile))?\s*(?:[:—–\-@]\s*)?$/i;
+const BIO_BOUNDARY_SPLIT_RE = /(?:<\/a>|<\/p>|<p\b[^>]*>|<br\s*\/?>|<\/?li\b[^>]*>|\r?\n|[|•·])/i;
 const HOST_HINT_RE = /(?:^|\.)fediscrobble\./i;
 const HREF_RE = /href=["'](https?:\/\/[^"']+)["']/i;
 const ANCHOR_TAG_RE = /<a\b[^>]*\bhref=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
 const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/gi;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
+const MAX_CACHE_ENTRIES = 2000;
+function sanitizeHttpUrl(rawUrl, fallback) {
+    if (typeof rawUrl === 'string' && rawUrl.trim()) {
+        try {
+            const parsed = new URL(rawUrl.trim());
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                return parsed.href;
+            }
+        }
+        catch {
+            // Fall through to safe fallback
+        }
+    }
+    return fallback;
+}
 function normalizeHostEntry(entry) {
     const trimmed = entry.trim().toLowerCase();
     if (!trimmed)
@@ -49,6 +68,11 @@ function stripTags(html) {
         .replace(/\s+/g, ' ')
         .trim();
 }
+function extractImmediatePrecedingClause(htmlBeforeLink) {
+    const segments = htmlBeforeLink.split(BIO_BOUNDARY_SPLIT_RE);
+    const tail = segments[segments.length - 1] ?? '';
+    return stripTags(tail).slice(-60);
+}
 function extractBioLinkCandidates(html) {
     const candidates = [];
     for (const match of html.matchAll(ANCHOR_TAG_RE)) {
@@ -56,8 +80,8 @@ function extractBioLinkCandidates(html) {
         if (!url)
             continue;
         const idx = match.index ?? 0;
-        const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
-        candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
+        const precedingRaw = html.slice(Math.max(0, idx - 160), idx);
+        candidates.push({ url, precedingText: extractImmediatePrecedingClause(precedingRaw) });
     }
     if (candidates.length === 0) {
         for (const match of html.matchAll(PLAIN_URL_RE)) {
@@ -65,8 +89,8 @@ function extractBioLinkCandidates(html) {
             if (!url)
                 continue;
             const idx = match.index ?? 0;
-            const precedingRaw = html.slice(Math.max(0, idx - 120), idx);
-            candidates.push({ url, precedingText: stripTags(precedingRaw).slice(-60) });
+            const precedingRaw = html.slice(Math.max(0, idx - 160), idx);
+            candidates.push({ url, precedingText: extractImmediatePrecedingClause(precedingRaw) });
         }
     }
     return candidates;
@@ -282,6 +306,7 @@ export class FediScrobbleClient {
                 return null;
             }
             const data = (await res.json());
+            const fallbackProfileUrl = `${origin}/users/${encodeURIComponent(profile.handle)}`;
             const value = data.playing && data.track && data.artist
                 ? {
                     matched: true,
@@ -292,9 +317,14 @@ export class FediScrobbleClient {
                     cover_url: data.cover_url ?? null,
                     listened_at: null,
                     delta_seconds: 0,
-                    url: data.url || `${origin}/users/${encodeURIComponent(profile.handle)}`
+                    url: sanitizeHttpUrl(data.url, fallbackProfileUrl)
                 }
                 : null;
+            if (this.nowPlayingCache.size >= MAX_CACHE_ENTRIES) {
+                const oldestKey = this.nowPlayingCache.keys().next().value;
+                if (oldestKey !== undefined)
+                    this.nowPlayingCache.delete(oldestKey);
+            }
             this.nowPlayingCache.set(key, { value, expiresAt: Date.now() + this.liveCacheTtlMs });
             return value;
         }
@@ -384,18 +414,18 @@ export class FediScrobbleClient {
                 if (chunk.length === 1) {
                     const single = (await res.json());
                     const val = single.matched && single.track && single.artist
-                        ? { ...single, url: single.url || profileUrl }
+                        ? { ...single, url: sanitizeHttpUrl(single.url, profileUrl) }
                         : null;
                     this.cacheAt(origin, profile.handle, chunk[0], val);
                     out.set(chunk[0], val);
                 }
                 else {
                     const batchBody = (await res.json());
-                    const baseUrl = batchBody.actor?.url || profileUrl;
+                    const baseUrl = sanitizeHttpUrl(batchBody.actor?.url, profileUrl);
                     for (const ts of chunk) {
                         const item = batchBody.results?.[ts] ?? null;
                         const val = item && item.matched && item.track && item.artist
-                            ? { ...item, url: item.url || baseUrl }
+                            ? { ...item, url: sanitizeHttpUrl(item.url, baseUrl) }
                             : null;
                         this.cacheAt(origin, profile.handle, ts, val);
                         out.set(ts, val);
@@ -414,6 +444,11 @@ export class FediScrobbleClient {
         const parsedMs = Date.parse(ts);
         const isHistorical = !Number.isNaN(parsedMs) && Date.now() - parsedMs > 10 * 60 * 1000;
         const ttl = isHistorical ? this.historicalCacheTtlMs : this.liveCacheTtlMs;
+        if (this.atCache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = this.atCache.keys().next().value;
+            if (oldestKey !== undefined)
+                this.atCache.delete(oldestKey);
+        }
         this.atCache.set(`${origin}::${handle}::${ts}`, {
             value,
             expiresAt: Date.now() + ttl
@@ -453,7 +488,7 @@ function escapeHtml(str) {
  * Registers the `<fediscrobble-pill>` Web Component.
  *
  * Attributes:
- * - `origin`: FediScrobble origin (e.g. `https://fediscrobble.snakepit.us`)
+ * - `origin`: FediScrobble origin (e.g. `https://fediscrobble.app`)
  * - `handle`: listener username or handle (e.g. `jason`)
  * - `ts`: optional ISO 8601 post timestamp (omit to show live Now Playing)
  * - `hide-artwork`: optional boolean attribute to skip remote cover images
@@ -506,6 +541,8 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
             }
             this.hidden = false;
             const label = `${track.artist} — ${track.track}`;
+            const fallbackHref = `${origin.replace(/\/+$/, '')}/users/${encodeURIComponent(handle)}`;
+            const safeHref = sanitizeHttpUrl(track.url, fallbackHref);
             const coverHtml = !hideArtwork && track.cover_url && /^https?:\/\//i.test(track.cover_url)
                 ? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
                 : `<span class="note" aria-hidden="true">&#9835;</span>`;
@@ -570,7 +607,7 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 				</style>
 				<a
 					class="pill"
-					href="${escapeHtml(track.url)}"
+					href="${escapeHtml(safeHref)}"
 					target="_blank"
 					rel="noopener noreferrer"
 					aria-label="${track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"

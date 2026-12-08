@@ -1,24 +1,63 @@
 import { error, redirect } from '@sveltejs/kit';
-import { eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import {
+	OAUTH_STATE_COOKIE_NAME,
 	consumeOAuthState,
 	createSession,
 	ensureOAuthApp,
+	isInstanceAllowed,
 	sanitizeUsername
 } from '#lib/server/auth';
+import { encryptSecret } from '#lib/server/crypto';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
+import { isPrivateHost, safePublicFetch } from '#lib/server/url';
 
 interface MastodonAccount {
-	id: string;
-	username: string;
-	acct: string;
+	id?: string;
+	username?: string;
+	acct?: string;
 	display_name?: string;
 	avatar?: string;
 	url?: string;
 	note?: string;
+}
+
+function validateSameOriginActorUrl(
+	rawUrl: string | undefined,
+	instanceDomain: string,
+	username: string
+): string {
+	const fallback = `https://${instanceDomain}/@${encodeURIComponent(username)}`;
+	if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+	try {
+		const parsed = new URL(rawUrl.trim());
+		if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== instanceDomain) {
+			error(403, `OAuth profile URL hostname does not match ${instanceDomain}`);
+		}
+		return parsed.href;
+	} catch (err) {
+		if (err && typeof err === 'object' && 'status' in err) throw err;
+		return fallback;
+	}
+}
+
+function sanitizeAvatarUrl(rawAvatar: string | undefined): string | null {
+	if (!rawAvatar || typeof rawAvatar !== 'string') return null;
+	try {
+		const parsed = new URL(rawAvatar.trim());
+		if (
+			(parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+			isPrivateHost(parsed.hostname)
+		) {
+			return null;
+		}
+		return parsed.href;
+	} catch {
+		return null;
+	}
 }
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
@@ -28,106 +67,186 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		error(400, 'Missing OAuth code or state');
 	}
 
+	const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
+	cookies.delete(OAUTH_STATE_COOKIE_NAME, { path: '/auth/callback' });
+	if (!cookieState || cookieState !== state) {
+		error(400, 'OAuth state mismatch — please try signing in again');
+	}
+
 	const oauthState = await consumeOAuthState(state);
 	if (!oauthState) {
 		error(400, 'Invalid or expired OAuth state');
 	}
 
 	const { instanceDomain, redirectUri } = oauthState;
-	const app = await ensureOAuthApp(instanceDomain, redirectUri);
+	if (!isInstanceAllowed(instanceDomain) || isPrivateHost(instanceDomain)) {
+		error(403, `Logins from ${instanceDomain} are not allowed`);
+	}
 
-	const tokenResp = await fetch(`https://${instanceDomain}/oauth/token`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({
-			client_id: app.clientId,
-			client_secret: app.clientSecret,
-			redirect_uri: redirectUri,
-			grant_type: 'authorization_code',
-			code,
-			scope: 'read:accounts read:follows write:statuses'
-		})
-	});
+	const publicOrigin = getPublicOrigin(url.origin);
+	const app = await ensureOAuthApp(instanceDomain, redirectUri, publicOrigin);
+
+	let tokenResp: Response;
+	try {
+		tokenResp = await safePublicFetch(
+			`https://${instanceDomain}/oauth/token`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					client_id: app.clientId,
+					client_secret: app.clientSecret,
+					redirect_uri: redirectUri,
+					grant_type: 'authorization_code',
+					code,
+					scope: 'read:accounts read:follows write:statuses'
+				})
+			},
+			0
+		);
+	} catch {
+		error(502, `OAuth token exchange failed on ${instanceDomain}`);
+	}
 
 	if (!tokenResp.ok) {
 		error(502, `OAuth token exchange failed on ${instanceDomain}`);
 	}
 
-	const tokenData = (await tokenResp.json()) as { access_token: string };
-	const credResp = await fetch(`https://${instanceDomain}/api/v1/accounts/verify_credentials`, {
-		headers: { Authorization: `Bearer ${tokenData.access_token}` }
-	});
+	const tokenData = (await tokenResp.json()) as { access_token?: string };
+	if (typeof tokenData.access_token !== 'string' || !tokenData.access_token.trim()) {
+		error(502, `Invalid OAuth access token from ${instanceDomain}`);
+	}
+
+	let credResp: Response;
+	try {
+		credResp = await safePublicFetch(
+			`https://${instanceDomain}/api/v1/accounts/verify_credentials`,
+			{
+				headers: { Authorization: `Bearer ${tokenData.access_token}` }
+			},
+			0
+		);
+	} catch {
+		error(502, `Failed to verify account credentials on ${instanceDomain}`);
+	}
 
 	if (!credResp.ok) {
 		error(502, `Failed to verify account credentials on ${instanceDomain}`);
 	}
 
 	const profile = (await credResp.json()) as MastodonAccount;
-	const mastodonActorUri = profile.url || `https://${instanceDomain}/@${profile.username}`;
-	const publicOrigin = getPublicOrigin(url.origin);
+	if (typeof profile.username !== 'string' || !profile.username.trim()) {
+		error(502, `Account profile from ${instanceDomain} is missing a username`);
+	}
 
-	const [existingAccount] = await db
-		.select()
-		.from(localAccounts)
-		.where(eq(localAccounts.mastodonActorUri, mastodonActorUri))
-		.limit(1);
+	const mastodonAccountId =
+		typeof profile.id === 'string' && profile.id.trim() ? profile.id.trim() : null;
+	const mastodonActorUri = validateSameOriginActorUrl(
+		profile.url,
+		instanceDomain,
+		profile.username
+	);
+	const avatarUrl = sanitizeAvatarUrl(profile.avatar);
+	const encryptedToken = encryptSecret(tokenData.access_token);
+	const localDomain = new URL(publicOrigin).host;
+
+	// Strictly scope lookup to `instanceDomain` to prevent cross-instance profile.url spoofing
+	const matchCondition = mastodonAccountId
+		? and(
+				eq(localAccounts.instanceDomain, instanceDomain),
+				or(
+					eq(localAccounts.mastodonAccountId, mastodonAccountId),
+					eq(localAccounts.mastodonActorUri, mastodonActorUri)
+				)
+			)
+		: and(
+				eq(localAccounts.instanceDomain, instanceDomain),
+				eq(localAccounts.mastodonActorUri, mastodonActorUri)
+			);
+
+	const [existingAccount] = await db.select().from(localAccounts).where(matchCondition).limit(1);
 
 	let actorId: string;
 
 	if (existingAccount) {
 		actorId = existingAccount.actorId;
-		await db
-			.update(actors)
-			.set({
-				displayName: profile.display_name || existingAccount.username,
-				avatarUrl: profile.avatar || null,
-				updatedAt: new Date()
-			})
-			.where(eq(actors.id, actorId));
-		await db
-			.update(localAccounts)
-			.set({ accessToken: tokenData.access_token })
-			.where(eq(localAccounts.actorId, actorId));
+		const localUri = `${publicOrigin}/users/${encodeURIComponent(existingAccount.username)}`;
+		db.transaction((tx) => {
+			tx.update(actors)
+				.set({
+					uri: localUri,
+					handle: `@${existingAccount.username}@${localDomain}`,
+					displayName: profile.display_name || existingAccount.username,
+					avatarUrl,
+					inboxUri: `${localUri}/inbox`,
+					sharedInboxUri: `${publicOrigin}/inbox`,
+					updatedAt: new Date()
+				})
+				.where(eq(actors.id, actorId))
+				.run();
+			tx.update(localAccounts)
+				.set({
+					mastodonAccountId: mastodonAccountId ?? existingAccount.mastodonAccountId,
+					mastodonActorUri,
+					accessToken: encryptedToken
+				})
+				.where(eq(localAccounts.actorId, actorId))
+				.run();
+		});
 	} else {
-		let candidate = sanitizeUsername(profile.username);
-		const [collision] = await db
-			.select({ username: localAccounts.username })
-			.from(localAccounts)
-			.where(eq(localAccounts.username, candidate))
-			.limit(1);
+		actorId = db.transaction((tx) => {
+			const baseUser = sanitizeUsername(profile.username!);
+			const domainSlug = sanitizeUsername(instanceDomain.replace(/\./g, '_'));
+			let candidate = baseUser;
+			let attempt = 0;
 
-		if (collision) {
-			candidate = sanitizeUsername(`${profile.username}_${instanceDomain.replace(/\./g, '_')}`);
-		}
+			while (true) {
+				const taken = tx
+					.select({ username: localAccounts.username })
+					.from(localAccounts)
+					.where(eq(localAccounts.username, candidate))
+					.limit(1)
+					.get();
+				if (!taken) break;
+				attempt += 1;
+				candidate =
+					attempt === 1
+						? sanitizeUsername(`${baseUser}_${domainSlug}`)
+						: sanitizeUsername(`${baseUser}_${domainSlug}_${attempt}`);
+			}
 
-		const localUri = `${publicOrigin}/users/${encodeURIComponent(candidate)}`;
-		const localDomain = new URL(publicOrigin).host;
+			const localUri = `${publicOrigin}/users/${encodeURIComponent(candidate)}`;
+			const insertedActor = tx
+				.insert(actors)
+				.values({
+					uri: localUri,
+					handle: `@${candidate}@${localDomain}`,
+					displayName: profile.display_name || candidate,
+					summary: `Music scrobbler for @${profile.username}@${instanceDomain}`,
+					avatarUrl,
+					isLocal: true,
+					inboxUri: `${localUri}/inbox`,
+					sharedInboxUri: `${publicOrigin}/inbox`
+				})
+				.returning({ id: actors.id })
+				.get();
 
-		const [insertedActor] = await db
-			.insert(actors)
-			.values({
-				uri: localUri,
-				handle: `@${candidate}@${localDomain}`,
-				displayName: profile.display_name || candidate,
-				summary: `Music scrobbler for @${profile.username}@${instanceDomain}`,
-				avatarUrl: profile.avatar || null,
-				isLocal: true,
-				inboxUri: `${localUri}/inbox`,
-				sharedInboxUri: `${publicOrigin}/inbox`
-			})
-			.returning({ id: actors.id });
+			tx.insert(localAccounts)
+				.values({
+					actorId: insertedActor.id,
+					username: candidate,
+					instanceDomain,
+					mastodonAccountId,
+					mastodonActorUri,
+					accessToken: encryptedToken
+				})
+				.run();
 
-		actorId = insertedActor.id;
-
-		await db.insert(localAccounts).values({
-			actorId,
-			username: candidate,
-			instanceDomain,
-			mastodonActorUri,
-			accessToken: tokenData.access_token
+			return insertedActor.id;
 		});
 	}
 
-	await createSession(actorId, cookies, url.protocol === 'https:');
+	const isSecure = publicOrigin.startsWith('https://') || url.protocol === 'https:';
+	await createSession(actorId, cookies, isSecure);
 	redirect(302, '/');
 };

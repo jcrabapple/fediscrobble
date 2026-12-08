@@ -1,10 +1,10 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from './db';
 import { nowPlaying, releases } from './db/schema';
 
 const EDITION_PATTERNS = [
 	/\s*[([](?:[^()[\]]*?\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus|explicit|clean|edition|version|mono|stereo|live)\b[^()[\]]*?)[)\]]/gi,
-	/\s*-\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus\s+track|explicit|single|ep).*$/i
+	/\s*-\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus\s+track|explicit|single|ep)\b.*$/i
 ];
 
 export function stripEditionSuffixes(raw: string): string {
@@ -16,12 +16,19 @@ export function stripEditionSuffixes(raw: string): string {
 }
 
 export function normalizeKeyPart(raw: string): string {
-	return stripEditionSuffixes(raw)
+	const stripped = stripEditionSuffixes(raw);
+	const unicodeClean = stripped
 		.toLowerCase()
 		.normalize('NFKD')
 		.replace(/[\u0300-\u036f]/g, '')
-		.replace(/[^a-z0-9]+/g, ' ')
+		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim();
+
+	if (unicodeClean.length > 0) {
+		return unicodeClean;
+	}
+	// Preserve distinct punctuation/symbol-only artist or track names (e.g. "!!!")
+	return stripped.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
 export function normalizeTrackKey(artist: string, track: string): string {
@@ -35,6 +42,7 @@ export function normalizeAlbumKey(artist: string, album: string): string {
 let lastMusicBrainzCall = 0;
 let rateLimitChain: Promise<void> = Promise.resolve();
 const inFlightReleases = new Set<string>();
+const MAX_PENDING_ARTWORK_LOOKUPS = 150;
 
 function waitMusicBrainzRateLimit(): Promise<void> {
 	const next = rateLimitChain.then(async () => {
@@ -58,7 +66,7 @@ async function fetchMusicBrainzRelease(
 	const url = `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(query)}&fmt=json&limit=3`;
 	const res = await fetch(url, {
 		headers: {
-			'User-Agent': 'FediScrobble/0.1.0 (https://fediscrobble.snakepit.us)'
+			'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)'
 		},
 		signal: AbortSignal.timeout(8000)
 	});
@@ -80,7 +88,7 @@ async function fetchMusicBrainzRelease(
 async function fetchCoverArtArchiveUrl(mbid: string): Promise<string | null> {
 	const res = await fetch(`https://coverartarchive.org/release/${encodeURIComponent(mbid)}`, {
 		headers: {
-			'User-Agent': 'FediScrobble/0.1.0 (https://fediscrobble.snakepit.us)'
+			'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)'
 		},
 		signal: AbortSignal.timeout(8000)
 	});
@@ -117,12 +125,13 @@ async function fetchDeezerAlbumCover(artist: string, album: string): Promise<str
 export async function resolveReleaseArtwork(releaseId: string): Promise<void> {
 	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') return;
 	if (inFlightReleases.has(releaseId)) return;
+	if (inFlightReleases.size >= MAX_PENDING_ARTWORK_LOOKUPS) return;
 
 	inFlightReleases.add(releaseId);
 	try {
 		const [release] = await db.select().from(releases).where(eq(releases.id, releaseId)).limit(1);
 
-		if (!release || release.customCoverUrl || release.coverUrl || release.artworkCheckedAt) {
+		if (!release || release.coverUrl || release.artworkCheckedAt) {
 			return;
 		}
 
@@ -164,8 +173,8 @@ export async function resolveReleaseArtwork(releaseId: string): Promise<void> {
 				.set({ coverUrl })
 				.where(
 					and(
-						eq(nowPlaying.artistName, release.artistName),
-						eq(nowPlaying.albumName, release.albumName),
+						sql`lower(${nowPlaying.artistName}) = lower(${release.artistName})`,
+						sql`lower(${nowPlaying.albumName}) = lower(${release.albumName})`,
 						isNull(nowPlaying.coverUrl)
 					)
 				);

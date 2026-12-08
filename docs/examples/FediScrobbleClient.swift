@@ -86,7 +86,11 @@ public enum FediScrobbleDiscovery {
         options: [.caseInsensitive]
     )
     private static let bioHintRegex = try! NSRegularExpression(
-        pattern: #"\b(fediscrobble|scrobbl\w*)\b"#,
+        pattern: #"(?:^|[\s(>])(?:fediscrobble|scrobbl\w*)(?:\s+(?:at|on|profile))?\s*(?:[:—–\-@]\s*)?$"#,
+        options: [.caseInsensitive]
+    )
+    private static let bioBoundaryRegex = try! NSRegularExpression(
+        pattern: #"(?:</a>|</p>|<p\b[^>]*>|<br\s*/?>|</?li\b[^>]*>|\r?\n|[|•·])"#,
         options: [.caseInsensitive]
     )
     private static let hostHintRegex = try! NSRegularExpression(
@@ -149,9 +153,19 @@ public enum FediScrobbleDiscovery {
                 let rawURL = nsBio.substring(with: match.range(at: 1))
                 guard let comps = parseProfileURL(rawURL) else { continue }
 
-                let prefixStart = max(0, match.range.location - 120)
+                let prefixStart = max(0, match.range.location - 160)
                 let prefixRaw = nsBio.substring(with: NSRange(location: prefixStart, length: match.range.location - prefixStart))
-                let prefixPlain = prefixRaw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                let boundaryMatches = bioBoundaryRegex.matches(in: prefixRaw, range: NSRange(location: 0, length: (prefixRaw as NSString).length))
+                let tailRaw: String
+                if let lastBoundary = boundaryMatches.last {
+                    let afterIdx = lastBoundary.range.location + lastBoundary.range.length
+                    tailRaw = (prefixRaw as NSString).substring(from: afterIdx)
+                } else {
+                    tailRaw = prefixRaw
+                }
+                let prefixPlain = tailRaw
+                    .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
 
                 let matchesHost = matches(hostHintRegex, in: comps.host) || normalizedKnown.contains(comps.host)
                 let matchesBioLabel = matches(bioHintRegex, in: prefixPlain)

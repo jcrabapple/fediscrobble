@@ -1,5 +1,11 @@
-fediscrobble.snakepit.us {
+fediscrobble.app {
 	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+	}
 
 	reverse_proxy 127.0.0.1:3042 {
 		# Preserve SSE streaming without buffering

@@ -2,9 +2,10 @@ import type { PageServerLoad } from './$types';
 import { desc, eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
+import { getPublicOrigin } from '#lib/server/federation';
 import { getGlobalDiscovery } from '#lib/server/social';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
 	const [recentUsers, discovery] = await Promise.all([
 		db
 			.select({
@@ -32,6 +33,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 					hasScrobbleToken: Boolean(locals.user.account.scrobbleTokenHash)
 				}
 			: null,
+		publicOrigin: getPublicOrigin(url.origin),
 		recentUsers,
 		discovery
 	};

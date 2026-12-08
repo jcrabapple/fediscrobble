@@ -20,8 +20,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/atbridge',
-			handle: '@atbridge@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/atbridge',
+			handle: '@atbridge@fediscrobble.app',
 			displayName: 'Bridge User',
 			isLocal: true
 		})
@@ -246,7 +246,7 @@ describe('ATProto <-> ActivityPub scrobble bridge (fm.teal.feed.play)', () => {
 						account: { actorId: bridgeActorId } as NonNullable<App.Locals['user']>['account']
 					}
 				},
-				request: new Request('https://fediscrobble.snakepit.us/api/mirrors/atproto', {
+				request: new Request('https://fediscrobble.app/api/mirrors/atproto', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({

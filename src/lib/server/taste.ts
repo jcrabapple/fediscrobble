@@ -84,7 +84,7 @@ async function getArtistAndAlbumVectors(
 			.select({
 				artistName: releases.artistName,
 				albumName: releases.albumName,
-				coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`,
+				coverUrl: releases.coverUrl,
 				plays: sql<number>`count(*)`.as('plays')
 			})
 			.from(scrobbles)
@@ -531,7 +531,7 @@ export async function addRotationItem(
 		const key = normalizeAlbumKey(artistName, albumName);
 		const [rel] = await db
 			.select({
-				coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+				coverUrl: releases.coverUrl
 			})
 			.from(releases)
 			.where(eq(releases.normalizedKey, key))

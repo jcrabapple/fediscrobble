@@ -18,4 +18,18 @@ describe('metadata normalization', () => {
 			normalizeAlbumKey('sleep token', 'Take Me Back to Eden')
 		);
 	});
+
+	it('preserves non-Latin Unicode scripts and avoids truncating Episode/Epilogue titles', () => {
+		expect(stripEditionSuffixes('Star Wars - Episode IV')).toBe('Star Wars - Episode IV');
+		expect(stripEditionSuffixes('STARSET - Epilogue')).toBe('STARSET - Epilogue');
+		expect(stripEditionSuffixes('New Track - EP')).toBe('New Track');
+
+		const jpA = normalizeAlbumKey('宇多田ヒカル', 'First Love');
+		const jpB = normalizeAlbumKey('椎名林檎', '無罪モラトリアム');
+		expect(jpA).not.toBe('::');
+		expect(jpB).not.toBe('::');
+		expect(jpA).not.toBe(jpB);
+
+		expect(normalizeTrackKey('!!!', 'Chk Chk Chk')).not.toBe('::chk chk chk');
+	});
 });

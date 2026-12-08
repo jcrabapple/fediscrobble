@@ -34,6 +34,7 @@ export const localAccounts = sqliteTable('local_accounts', {
 		.references(() => actors.id, { onDelete: 'cascade' }),
 	username: text('username').notNull().unique(),
 	instanceDomain: text('instance_domain').notNull(),
+	mastodonAccountId: text('mastodon_account_id'),
 	mastodonActorUri: text('mastodon_actor_uri').notNull().unique(),
 	accessToken: text('access_token').notNull(),
 	scrobbleTokenHash: text('scrobble_token_hash'),
@@ -113,7 +114,6 @@ export const releases = sqliteTable(
 		normalizedKey: text('normalized_key').notNull(),
 		releaseYear: integer('release_year'),
 		coverUrl: text('cover_url'),
-		customCoverUrl: text('custom_cover_url'),
 		artworkCheckedAt: integer('artwork_checked_at', { mode: 'timestamp_ms' }),
 		metadataJson: text('metadata_json').notNull().default('{}')
 	},
@@ -143,7 +143,7 @@ export const scrobbles = sqliteTable(
 	(table) => [
 		index('scrobbles_actor_time_idx').on(table.actorId, table.listenedAt),
 		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
-		index('scrobbles_ap_uri_idx').on(table.apActivityUri)
+		uniqueIndex('scrobbles_ap_uri_idx').on(table.apActivityUri)
 	]
 );
 

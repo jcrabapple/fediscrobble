@@ -24,6 +24,7 @@ export interface ScrobbleInput {
 	visibility?: ScrobbleVisibility;
 	apActivityUri?: string | null;
 	skipFederation?: boolean;
+	skipStream?: boolean;
 }
 
 export interface ScrobbleResult {
@@ -118,13 +119,13 @@ async function upsertRelease(
 	if (releaseMbid && !existing.mbid) {
 		await db.update(releases).set({ mbid: releaseMbid }).where(eq(releases.id, existing.id));
 	}
-	if (!existing.customCoverUrl && !existing.coverUrl && !existing.artworkCheckedAt) {
+	if (!existing.coverUrl && !existing.artworkCheckedAt) {
 		void resolveReleaseArtwork(existing.id);
 	}
 
 	return {
 		id: existing.id,
-		coverUrl: existing.customCoverUrl ?? existing.coverUrl ?? null
+		coverUrl: existing.coverUrl ?? null
 	};
 }
 
@@ -300,7 +301,13 @@ export async function recordScrobble(
 		}
 	}
 
-	if (visibility === 'public' && getStreamSubscriberCount() > 0) {
+	const isRecentPlay = Date.now() - listenedAt.getTime() <= 15 * 60 * 1000;
+	if (
+		!input.skipStream &&
+		isRecentPlay &&
+		visibility === 'public' &&
+		getStreamSubscriberCount() > 0
+	) {
 		const [actorRow] = await db
 			.select({
 				handle: actors.handle,
@@ -387,7 +394,7 @@ export async function getProfileStats(
 			source: scrobbles.source,
 			listenedAt: scrobbles.listenedAt,
 			releaseId: scrobbles.releaseId,
-			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+			coverUrl: releases.coverUrl
 		})
 		.from(scrobbles)
 		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
@@ -411,8 +418,7 @@ export async function getProfileStats(
 			releaseId: releases.id,
 			artistName: releases.artistName,
 			albumName: releases.albumName,
-			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`,
-			customCoverUrl: releases.customCoverUrl,
+			coverUrl: releases.coverUrl,
 			playCount: sql<number>`count(*)`.as('play_count')
 		})
 		.from(scrobbles)

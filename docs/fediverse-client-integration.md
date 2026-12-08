@@ -7,7 +7,7 @@ This specification defines a lightweight, CORS-enabled, zero-fork protocol for F
 
 All endpoints are unauthenticated, read-only, `Access-Control-Allow-Origin: *` JSON endpoints that strictly exclude `followers`-only plays.
 
-> **Interactive Playground**: Test live lookups, preview light/dark pills, and copy starter snippets at **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**.
+> **Interactive Playground**: Test live lookups, preview light/dark pills, and copy starter snippets at **[fediscrobble.app/developers](https://fediscrobble.app/developers)**.
 
 ---
 
@@ -60,13 +60,13 @@ GET https://{origin}/.well-known/fediscrobble
 {
 	"version": "1.0",
 	"software": "fediscrobble",
-	"endpoint": "https://fediscrobble.snakepit.us",
+	"endpoint": "https://fediscrobble.app",
 	"actors": {
-		"now_playing": "https://fediscrobble.snakepit.us/api/v1/actors/{handle}/now-playing",
-		"at": "https://fediscrobble.snakepit.us/api/v1/actors/{handle}/at?ts={iso8601}",
-		"top": "https://fediscrobble.snakepit.us/api/v1/actors/{handle}/top",
-		"badge": "https://fediscrobble.snakepit.us/api/v1/actors/{handle}/badge.svg",
-		"collage": "https://fediscrobble.snakepit.us/api/v1/actors/{handle}/collage.png"
+		"now_playing": "https://fediscrobble.app/api/v1/actors/{handle}/now-playing",
+		"at": "https://fediscrobble.app/api/v1/actors/{handle}/at?ts={iso8601}",
+		"top": "https://fediscrobble.app/api/v1/actors/{handle}/top",
+		"badge": "https://fediscrobble.app/api/v1/actors/{handle}/badge.svg",
+		"collage": "https://fediscrobble.app/api/v1/actors/{handle}/collage.png"
 	}
 }
 ```
@@ -92,7 +92,7 @@ Response (`200 OK`, `Cache-Control: public, max-age=30`):
 	"artist": "STARSET",
 	"album": "SILOS",
 	"cover_url": "https://cdn-images.dzcdn.net/...",
-	"url": "https://fediscrobble.snakepit.us/users/jcrabapple"
+	"url": "https://fediscrobble.app/users/jcrabapple"
 }
 ```
 
@@ -115,9 +115,9 @@ Response (`200 OK`):
 	"ts": "2026-12-08T17:15:00.000Z",
 	"window_seconds": 300,
 	"actor": {
-		"handle": "@jason@fediscrobble.snakepit.us",
+		"handle": "@jason@fediscrobble.app",
 		"display_name": "Jason",
-		"url": "https://fediscrobble.snakepit.us/users/jason"
+		"url": "https://fediscrobble.app/users/jason"
 	},
 	"track": "Digital Bath",
 	"artist": "Deftones",
@@ -125,7 +125,7 @@ Response (`200 OK`):
 	"cover_url": "https://coverartarchive.org/...",
 	"listened_at": "2026-12-08T17:14:12.000Z",
 	"delta_seconds": 48,
-	"url": "https://fediscrobble.snakepit.us/users/jason"
+	"url": "https://fediscrobble.app/users/jason"
 }
 ```
 
@@ -155,9 +155,9 @@ Response (`200 OK`):
 ```json
 {
 	"actor": {
-		"handle": "@jason@fediscrobble.snakepit.us",
+		"handle": "@jason@fediscrobble.app",
 		"display_name": "Jason",
-		"url": "https://fediscrobble.snakepit.us/users/jason"
+		"url": "https://fediscrobble.app/users/jason"
 	},
 	"window_seconds": 300,
 	"results": {
@@ -251,20 +251,20 @@ if (shouldShowPostListeningPill(status, userPrefs)) {
 
 ```html
 <script type="module">
-	import { registerFediScrobblePillElement } from 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js';
+	import { registerFediScrobblePillElement } from 'https://fediscrobble.app/sdk/fediscrobble-pill.js';
 	registerFediScrobblePillElement();
 </script>
 
 <!-- Post-time pill -->
 <fediscrobble-pill
-	origin="https://fediscrobble.snakepit.us"
+	origin="https://fediscrobble.app"
 	handle="jason"
 	ts="2026-12-08T17:15:00Z"
 ></fediscrobble-pill>
 
 <!-- Live profile pill without remote cover art -->
 <fediscrobble-pill
-	origin="https://fediscrobble.snakepit.us"
+	origin="https://fediscrobble.app"
 	handle="jason"
 	hide-artwork
 ></fediscrobble-pill>

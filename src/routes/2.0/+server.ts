@@ -1,6 +1,8 @@
 import type { RequestHandler } from './$types';
 import { handleAudioscrobblerRequest } from '#lib/server/audioscrobbler';
 
+export const trailingSlash = 'ignore';
+
 async function collectParams(request: Request, url: URL): Promise<URLSearchParams> {
 	const merged = new URLSearchParams(url.searchParams);
 	if (request.method === 'POST') {

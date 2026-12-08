@@ -200,23 +200,30 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 	if (method === 'user.getinfo') {
 		const userParam = (params.get('user') || '').trim().toLowerCase();
 		const sk = params.get('sk') || '';
-		const resolved = sk
-			? await findAccountByLastFmSessionKey(sk)
-			: userParam
-				? await db
-						.select({ actor: actors, account: localAccounts })
-						.from(localAccounts)
-						.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-						.where(eq(localAccounts.username, userParam))
-						.limit(1)
-						.then((r) => r[0] ?? null)
-				: null;
+		const sessionOwner = sk ? await findAccountByLastFmSessionKey(sk) : null;
+
+		const lookupTargetByUsername = async (uname: string) =>
+			db
+				.select({ actor: actors, account: localAccounts })
+				.from(localAccounts)
+				.innerJoin(actors, eq(localAccounts.actorId, actors.id))
+				.where(eq(localAccounts.username, uname))
+				.limit(1)
+				.then((r) => r[0] ?? null);
+
+		const resolved = userParam
+			? sessionOwner && sessionOwner.account.username.toLowerCase() === userParam
+				? sessionOwner
+				: await lookupTargetByUsername(userParam)
+			: sessionOwner;
 
 		if (!resolved) {
 			return lfmErrorResponse(6, 'User not found', asJson, 404);
 		}
 
-		const countWhere = sk
+		const isSelfAuthenticated =
+			Boolean(sessionOwner) && sessionOwner!.actor.id === resolved.actor.id;
+		const countWhere = isSelfAuthenticated
 			? eq(scrobbles.actorId, resolved.actor.id)
 			: and(
 					eq(scrobbles.actorId, resolved.actor.id),

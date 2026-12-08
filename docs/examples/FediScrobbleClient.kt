@@ -50,7 +50,8 @@ data class ListeningTrack(
 
 object FediScrobbleDiscovery {
     private val fieldHintRe = Regex("""\b(fediscrobble|scrobbl\w*|listening|now\s*playing|music)\b""", RegexOption.IGNORE_CASE)
-    private val bioHintRe = Regex("""\b(fediscrobble|scrobbl\w*)\b""", RegexOption.IGNORE_CASE)
+    private val bioHintRe = Regex("""(?:^|[\s(>])(?:fediscrobble|scrobbl\w*)(?:\s+(?:at|on|profile))?\s*(?:[:—–\-@]\s*)?$""", RegexOption.IGNORE_CASE)
+    private val bioBoundaryRe = Regex("""(?:</a>|</p>|<p\b[^>]*>|<br\s*/?>|</?li\b[^>]*>|\r?\n|[|•·])""", RegexOption.IGNORE_CASE)
     private val hostHintRe = Regex("""(?:^|\.)fediscrobble\.""", RegexOption.IGNORE_CASE)
     private val hrefRe = Regex("""href=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
     private val userPathRe = Regex("""^/(?:users/|@)([^/?#]+)/?$""")
@@ -96,9 +97,10 @@ object FediScrobbleDiscovery {
                 val rawUrl = match.groupValues[1]
                 val parsed = parseProfileUrl(rawUrl) ?: continue
 
-                val prefixStart = (match.range.first - 120).coerceAtLeast(0)
-                val precedingText = bioHtml.substring(prefixStart, match.range.first)
-                    .replace(Regex("<[^>]+>"), " ")
+                val prefixStart = (match.range.first - 160).coerceAtLeast(0)
+                val prefixRaw = bioHtml.substring(prefixStart, match.range.first)
+                val tailClause = prefixRaw.split(bioBoundaryRe).lastOrNull() ?: ""
+                val precedingText = tailClause.replace(Regex("<[^>]+>"), " ").trim()
 
                 val matchesHost = hostHintRe.containsMatchIn(parsed.host) || normalizedKnown.contains(parsed.host)
                 val matchesLabel = bioHintRe.containsMatchIn(precedingText)

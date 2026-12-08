@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { and, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles } from '#lib/server/db/schema';
@@ -9,6 +9,7 @@ import {
 	corsPreflight,
 	parseQueryTimestamp,
 	resolvePublicActor,
+	resolvePublicProfileWebUrl,
 	type ListeningAtMatch
 } from '#lib/server/public-api';
 
@@ -42,9 +43,10 @@ async function resolveMatchesForTimestamps(
 	let maxMs = -Infinity;
 	let hasRecentQuery = false;
 
+	const maxTrackSpanMs = 30 * 60 * 1000;
 	for (const { date } of timestamps) {
 		const ms = date.getTime();
-		if (ms - windowMs < minMs) minMs = ms - windowMs;
+		if (ms - windowMs - maxTrackSpanMs < minMs) minMs = ms - windowMs - maxTrackSpanMs;
 		if (ms + windowMs > maxMs) maxMs = ms + windowMs;
 		if (Math.abs(nowMs - ms) <= windowMs) {
 			hasRecentQuery = true;
@@ -57,8 +59,9 @@ async function resolveMatchesForTimestamps(
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
+				durationMs: scrobbles.durationMs,
 				listenedAt: scrobbles.listenedAt,
-				coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+				coverUrl: releases.coverUrl
 			})
 			.from(scrobbles)
 			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
@@ -94,18 +97,29 @@ async function resolveMatchesForTimestamps(
 		let bestDeltaMs = Infinity;
 
 		for (const row of candidateScrobbles) {
-			const delta = Math.abs(row.listenedAt.getTime() - targetMs);
+			const startMs = row.listenedAt.getTime();
+			const trackSpanMs =
+				typeof row.durationMs === 'number' && row.durationMs > 0
+					? Math.min(row.durationMs, maxTrackSpanMs)
+					: 0;
+			const endMs = startMs + trackSpanMs;
+			const delta =
+				targetMs >= startMs && targetMs <= endMs
+					? 0
+					: Math.min(Math.abs(startMs - targetMs), Math.abs(endMs - targetMs));
 			if (delta <= windowMs && delta < bestDeltaMs) {
 				best = row;
 				bestDeltaMs = delta;
 			}
 		}
 
-		// Prefer live now_playing when querying right now (<= 60s ago) or when no scrobble matched within window
+		// Fall back to live now_playing only for posts made right now (within <= 3m) when no scrobble was recorded yet
+		const liveHorizonMs = Math.min(windowMs, 180_000);
 		const useLive =
-			currentNowPlaying &&
-			Math.abs(nowMs - targetMs) <= windowMs &&
-			(!best || Math.abs(nowMs - targetMs) <= 60_000);
+			Boolean(currentNowPlaying) &&
+			!best &&
+			targetMs <= nowMs + 30_000 &&
+			nowMs - targetMs <= liveHorizonMs;
 
 		if (useLive && currentNowPlaying) {
 			results.set(raw, {
@@ -165,9 +179,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 
 	const windowSec = clampWindowSeconds(url.searchParams.get('window'));
 	const origin = getPublicOrigin(url.origin);
-	const profileUrl = resolved.username
-		? `${origin}/users/${encodeURIComponent(resolved.username)}`
-		: resolved.actor.uri;
+	const profileUrl = resolvePublicProfileWebUrl(resolved.actor, resolved.username, origin);
 
 	const actorInfo = {
 		handle: resolved.actor.handle,
@@ -179,6 +191,13 @@ export const GET: RequestHandler = async ({ params, url }) => {
 		.split(',')
 		.map((s) => s.trim())
 		.filter(Boolean);
+
+	if (rawList.length === 0) {
+		return json(
+			{ error: 'Query parameter "ts" must contain at least one timestamp' },
+			{ status: 400, headers: CORS_HEADERS }
+		);
+	}
 
 	if (rawList.length > MAX_BATCH_TIMESTAMPS) {
 		return json(
@@ -197,7 +216,8 @@ export const GET: RequestHandler = async ({ params, url }) => {
 	}
 
 	const matches = await resolveMatchesForTimestamps(resolved.actor.id, parsedList, windowSec);
-	const isHistorical = parsedList.every((p) => Date.now() - p.date.getTime() > 10 * 60 * 1000);
+	const historicalCutoffMs = (windowSec + 120) * 1000;
+	const isHistorical = parsedList.every((p) => Date.now() - p.date.getTime() > historicalCutoffMs);
 	const cacheControl = isHistorical ? 'public, max-age=3600' : 'public, max-age=30';
 
 	if (parsedList.length === 1) {
@@ -281,11 +301,12 @@ export const POST: RequestHandler = async ({ params, request, url }) => {
 
 	const windowSec = clampWindowSeconds(body.window ?? url.searchParams.get('window'));
 	const origin = getPublicOrigin(url.origin);
-	const profileUrl = resolved.username
-		? `${origin}/users/${encodeURIComponent(resolved.username)}`
-		: resolved.actor.uri;
+	const profileUrl = resolvePublicProfileWebUrl(resolved.actor, resolved.username, origin);
 
 	const matches = await resolveMatchesForTimestamps(resolved.actor.id, parsedList, windowSec);
+	const historicalCutoffMs = (windowSec + 120) * 1000;
+	const isHistorical = parsedList.every((p) => Date.now() - p.date.getTime() > historicalCutoffMs);
+	const cacheControl = isHistorical ? 'public, max-age=3600' : 'public, max-age=30';
 	const resultsObj: Record<string, ListeningAtMatch | null> = {};
 	for (const { raw } of parsedList) {
 		const match = matches.get(raw);
@@ -302,6 +323,6 @@ export const POST: RequestHandler = async ({ params, request, url }) => {
 			window_seconds: windowSec,
 			results: resultsObj
 		},
-		{ headers: CORS_HEADERS }
+		{ headers: { ...CORS_HEADERS, 'Cache-Control': cacheControl } }
 	);
 };

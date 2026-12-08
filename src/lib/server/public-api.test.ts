@@ -18,8 +18,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/apiuser',
-			handle: '@apiuser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/apiuser',
+			handle: '@apiuser@fediscrobble.app',
 			displayName: 'API Listener',
 			isLocal: true
 		})
@@ -63,7 +63,7 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 		expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
 
 		const res = await getWellKnown({
-			url: new URL('https://fediscrobble.snakepit.us/.well-known/fediscrobble')
+			url: new URL('https://fediscrobble.app/.well-known/fediscrobble')
 		} as Parameters<typeof getWellKnown>[0]);
 		expect(res.status).toBe(200);
 		expect(res.headers.get('access-control-allow-origin')).toBe('*');
@@ -79,10 +79,8 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 	it('serves /api/v1/actors/{handle}/now-playing and /top with CORS and visibility filtering', async () => {
 		const npRes = await getNowPlaying({
-			params: { handle: '@apiuser@fediscrobble.snakepit.us' },
-			url: new URL(
-				'https://fediscrobble.snakepit.us/api/v1/actors/@apiuser@fediscrobble.snakepit.us/now-playing'
-			)
+			params: { handle: '@apiuser@fediscrobble.app' },
+			url: new URL('https://fediscrobble.app/api/v1/actors/@apiuser@fediscrobble.app/now-playing')
 		} as Parameters<typeof getNowPlaying>[0]);
 
 		expect(npRes.status).toBe(200);
@@ -94,7 +92,7 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 		const topRes = await getTop({
 			params: { handle: 'apiuser' },
-			url: new URL('https://fediscrobble.snakepit.us/api/v1/actors/apiuser/top?period=all')
+			url: new URL('https://fediscrobble.app/api/v1/actors/apiuser/top?period=all')
 		} as Parameters<typeof getTop>[0]);
 
 		expect(topRes.status).toBe(200);
@@ -124,7 +122,7 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 	it('streams public listens via SSE and excludes followers-only plays', async () => {
 		const abort = new AbortController();
-		const req = new Request('https://fediscrobble.snakepit.us/api/v1/stream/listens', {
+		const req = new Request('https://fediscrobble.app/api/v1/stream/listens', {
 			signal: abort.signal
 		});
 		const res = await getStream({
@@ -173,8 +171,8 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 		const [privActor] = await db
 			.insert(actors)
 			.values({
-				uri: 'https://fediscrobble.snakepit.us/users/privnp',
-				handle: '@privnp@fediscrobble.snakepit.us',
+				uri: 'https://fediscrobble.app/users/privnp',
+				handle: '@privnp@fediscrobble.app',
 				displayName: 'Private Listener',
 				isLocal: true
 			})
@@ -197,7 +195,7 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 		const npRes = await getNowPlaying({
 			params: { handle: 'privnp' },
-			url: new URL('https://fediscrobble.snakepit.us/api/v1/actors/privnp/now-playing')
+			url: new URL('https://fediscrobble.app/api/v1/actors/privnp/now-playing')
 		} as Parameters<typeof getNowPlaying>[0]);
 		const npBody = (await npRes.json()) as { playing: boolean; track: string | null };
 		expect(npBody.playing).toBe(false);
@@ -219,9 +217,7 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 		const collageRes = await getCollagePng({
 			params: { handle: 'privnp' },
-			url: new URL(
-				'https://fediscrobble.snakepit.us/api/v1/actors/privnp/collage.png?size=3&period=7d'
-			)
+			url: new URL('https://fediscrobble.app/api/v1/actors/privnp/collage.png?size=3&period=7d')
 		} as Parameters<typeof getCollagePng>[0]);
 		expect(collageRes.status).toBe(200);
 		expect(collageRes.headers.get('x-alt-text')).toContain('Sigur Ros');

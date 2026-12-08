@@ -18,8 +18,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/pilluser',
-			handle: '@pilluser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/pilluser',
+			handle: '@pilluser@fediscrobble.app',
 			displayName: 'Pill User',
 			isLocal: true
 		})
@@ -68,7 +68,7 @@ describe('Post-time /api/v1/actors/{handle}/at endpoint', () => {
 	it('matches closest public/unlisted play within +/-window, hides followers-only, and returns live nowPlaying', async () => {
 		// Within 90s of historical public scrobble
 		const hitUrl = new URL(
-			'https://fediscrobble.snakepit.us/api/v1/actors/pilluser/at?ts=2026-12-08T15:01:30Z'
+			'https://fediscrobble.app/api/v1/actors/pilluser/at?ts=2026-12-08T15:01:30Z'
 		);
 		const hitRes = await getAtRoute({
 			params: { handle: 'pilluser' },
@@ -94,7 +94,7 @@ describe('Post-time /api/v1/actors/{handle}/at endpoint', () => {
 
 		// Followers-only play at 14:00 must NOT match
 		const privUrl = new URL(
-			'https://fediscrobble.snakepit.us/api/v1/actors/pilluser/at?ts=2026-12-08T14:00:10Z'
+			'https://fediscrobble.app/api/v1/actors/pilluser/at?ts=2026-12-08T14:00:10Z'
 		);
 		const privRes = await getAtRoute({
 			params: { handle: 'pilluser' },
@@ -107,7 +107,7 @@ describe('Post-time /api/v1/actors/{handle}/at endpoint', () => {
 		// Live post created right now resolves active now_playing
 		const nowIso = new Date().toISOString();
 		const liveUrl = new URL(
-			`https://fediscrobble.snakepit.us/api/v1/actors/pilluser/at?ts=${encodeURIComponent(nowIso)}`
+			`https://fediscrobble.app/api/v1/actors/pilluser/at?ts=${encodeURIComponent(nowIso)}`
 		);
 		const liveRes = await getAtRoute({
 			params: { handle: 'pilluser' },
@@ -118,7 +118,7 @@ describe('Post-time /api/v1/actors/{handle}/at endpoint', () => {
 	});
 
 	it('supports batched POST /api/v1/actors/{handle}/at lookups for timelines', async () => {
-		const req = new Request('https://fediscrobble.snakepit.us/api/v1/actors/pilluser/at', {
+		const req = new Request('https://fediscrobble.app/api/v1/actors/pilluser/at', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
@@ -154,15 +154,15 @@ describe('fediscrobble-pill open-source client SDK', () => {
 			{
 				name: 'Listening',
 				value:
-					'<a href="https://fediscrobble.snakepit.us/users/jason" rel="me nofollow noopener">fediscrobble.snakepit.us/users/jason</a>',
+					'<a href="https://fediscrobble.app/users/jason" rel="me nofollow noopener">fediscrobble.app/users/jason</a>',
 				verified_at: '2026-12-08T12:00:00Z'
 			}
 		]);
 
 		expect(profile).toEqual({
-			origin: 'https://fediscrobble.snakepit.us',
+			origin: 'https://fediscrobble.app',
 			handle: 'jason',
-			profileUrl: 'https://fediscrobble.snakepit.us/users/jason',
+			profileUrl: 'https://fediscrobble.app/users/jason',
 			verified: true,
 			source: 'field'
 		});
@@ -170,7 +170,7 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		const shortProfile = discoverFediScrobbleProfile([
 			{
 				name: 'Listening',
-				value: '<a href="https://fediscrobble.snakepit.us/@jason" rel="me">@jason</a>',
+				value: '<a href="https://fediscrobble.app/@jason" rel="me">@jason</a>',
 				verified_at: '2026-12-08T12:00:00Z'
 			}
 		]);
@@ -178,7 +178,7 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		expect(shortProfile?.source).toBe('field');
 
 		const bioProfile = discoverFediScrobbleProfile([], {
-			note: '<p>Scrobbling at <a href="https://fediscrobble.snakepit.us/@jcrabapple">@jcrabapple</a></p>'
+			note: '<p>Scrobbling at <a href="https://fediscrobble.app/@jcrabapple">@jcrabapple</a></p>'
 		});
 		expect(bioProfile?.handle).toBe('jcrabapple');
 		expect(bioProfile?.source).toBe('bio');
@@ -201,6 +201,12 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		});
 		expect(genericBio).toBeNull();
 
+		// Mentioning FediScrobble in an earlier sentence/line must NOT bleed into an adjacent Mastodon link
+		const bleedBio = discoverFediScrobbleProfile([], {
+			note: '<p>Building FediScrobble! Follow my alt: <a href="https://dmv.community/@alt">@alt</a></p>'
+		});
+		expect(bleedBio).toBeNull();
+
 		// knownHosts accepts full origins as well as bare hostnames
 		const knownOriginBio = discoverFediScrobbleProfile([], {
 			note: '<p><a href="https://tunes.example.net/@bob">@bob</a></p>',
@@ -211,7 +217,7 @@ describe('fediscrobble-pill open-source client SDK', () => {
 
 		expect(
 			discoverFediScrobbleProfile(
-				[{ name: 'Listening', value: 'https://fediscrobble.snakepit.us/users/jason' }],
+				[{ name: 'Listening', value: 'https://fediscrobble.app/users/jason' }],
 				{ requireVerified: true }
 			)
 		).toBeNull();
@@ -297,12 +303,12 @@ describe('fediscrobble-pill open-source client SDK', () => {
 	it('coalesces concurrent timeline lookups into one batched POST request and caches results', async () => {
 		const mockFetch = vi.fn<typeof fetch>((input, init) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-			expect(url).toBe('https://fediscrobble.snakepit.us/api/v1/actors/pilluser/at');
+			expect(url).toBe('https://fediscrobble.app/api/v1/actors/pilluser/at');
 			expect(init?.method).toBe('POST');
 			return Promise.resolve(
 				new Response(
 					JSON.stringify({
-						actor: { url: 'https://fediscrobble.snakepit.us/users/pilluser' },
+						actor: { url: 'https://fediscrobble.app/users/pilluser' },
 						results: {
 							'2026-12-08T15:01:00Z': {
 								matched: true,
@@ -323,7 +329,7 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		});
 
 		const client = new FediScrobbleClient({ fetchImpl: mockFetch, batchDelayMs: 5 });
-		const profile = { origin: 'https://fediscrobble.snakepit.us', handle: 'pilluser' };
+		const profile = { origin: 'https://fediscrobble.app', handle: 'pilluser' };
 
 		// Fire two concurrent timeline card lookups
 		const [first, second] = await Promise.all([
@@ -339,5 +345,26 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		const cached = await client.getListeningAt(profile, '2026-12-08T15:01:00Z');
 		expect(cached?.track).toBe('Roygbiv');
 		expect(mockFetch).toHaveBeenCalledTimes(1);
+
+		// Dangerous non-http(s) URLs from untrusted origins are sanitized back to the HTTPS profile URL
+		const xssFetch = vi.fn<typeof fetch>(() =>
+			Promise.resolve(
+				new Response(
+					JSON.stringify({
+						playing: true,
+						track: 'Evil Song',
+						artist: 'Evil Artist',
+						url: 'javascript:alert(1)'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			)
+		);
+		const safeClient = new FediScrobbleClient({ fetchImpl: xssFetch });
+		const sanitized = await safeClient.getNowPlaying({
+			origin: 'https://music.example.org',
+			handle: 'alice'
+		});
+		expect(sanitized?.url).toBe('https://music.example.org/users/alice');
 	});
 });

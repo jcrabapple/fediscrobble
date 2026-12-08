@@ -27,7 +27,8 @@ import {
 	type Recipient
 } from '@fedify/vocab';
 import { SqliteKvStore, SqliteMessageQueue } from '@fedify/sqlite';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { decryptSecret } from './crypto';
 import { db, fedifySqlite } from './db';
 import {
 	actors,
@@ -43,7 +44,7 @@ import {
 	updateNowPlaying,
 	type FederatedScrobblePayload
 } from './scrobble';
-import { assertPublicHttpUrl } from './url';
+import { assertPublicHttpUrl, isPrivateHost } from './url';
 
 if (typeof (globalThis as { Temporal?: unknown }).Temporal === 'undefined') {
 	(globalThis as { Temporal?: unknown }).Temporal = TemporalPolyfill;
@@ -57,16 +58,16 @@ export interface FeaturedPin {
 }
 
 export function getPublicOrigin(fallbackOrigin?: string): string {
-	return (
-		process.env.PUBLIC_ORIGIN ||
-		fallbackOrigin ||
-		'https://fediscrobble.snakepit.us'
-	).replace(/\/+$/, '');
+	return (process.env.PUBLIC_ORIGIN || fallbackOrigin || 'https://fediscrobble.app').replace(
+		/\/+$/,
+		''
+	);
 }
 
 export const federation = createFederation<void>({
 	kv: new SqliteKvStore(fedifySqlite),
-	queue: new SqliteMessageQueue(fedifySqlite)
+	queue: new SqliteMessageQueue(fedifySqlite),
+	...(process.env.PUBLIC_ORIGIN ? { origin: getPublicOrigin() } : {})
 });
 
 async function findLocalUserByUsername(username: string) {
@@ -98,6 +99,7 @@ async function upsertRemoteActor(remote: Actor): Promise<typeof actors.$inferSel
 
 	const [existing] = await db.select().from(actors).where(eq(actors.uri, uri)).limit(1);
 	if (existing) {
+		if (existing.isLocal) return existing;
 		const [updated] = await db
 			.update(actors)
 			.set({
@@ -448,7 +450,8 @@ federation
 				sharedInbox: ctx.getInboxUri()
 			}),
 			icon: row.actor.avatarUrl ? new Image({ url: new URL(row.actor.avatarUrl) }) : undefined,
-			publicKeys: keys.map((k) => k.cryptographicKey)
+			publicKeys: keys.map((k) => k.cryptographicKey),
+			assertionMethods: keys.map((k) => k.multikey)
 		});
 	})
 	.setKeyPairsDispatcher(async (_ctx, identifier) => {
@@ -482,22 +485,68 @@ federation
 			];
 		}
 
-		const rsa = await generateCryptoKeyPair('RSASSA-PKCS1-v1_5');
-		const ed25519 = await generateCryptoKeyPair('Ed25519');
+		let pending = keyGenInFlight.get(row.actor.id);
+		if (!pending) {
+			pending = (async () => {
+				const rsa = await generateCryptoKeyPair('RSASSA-PKCS1-v1_5');
+				const ed25519 = await generateCryptoKeyPair('Ed25519');
 
-		await db
-			.update(actors)
-			.set({
-				rsaPublicKeyJwk: JSON.stringify(await exportJwk(rsa.publicKey)),
-				rsaPrivateKeyJwk: JSON.stringify(await exportJwk(rsa.privateKey)),
-				ed25519PublicKeyJwk: JSON.stringify(await exportJwk(ed25519.publicKey)),
-				ed25519PrivateKeyJwk: JSON.stringify(await exportJwk(ed25519.privateKey)),
-				updatedAt: new Date()
-			})
-			.where(eq(actors.id, row.actor.id));
+				await db
+					.update(actors)
+					.set({
+						rsaPublicKeyJwk: JSON.stringify(await exportJwk(rsa.publicKey)),
+						rsaPrivateKeyJwk: JSON.stringify(await exportJwk(rsa.privateKey)),
+						ed25519PublicKeyJwk: JSON.stringify(await exportJwk(ed25519.publicKey)),
+						ed25519PrivateKeyJwk: JSON.stringify(await exportJwk(ed25519.privateKey)),
+						updatedAt: new Date()
+					})
+					.where(eq(actors.id, row.actor.id));
 
-		return [rsa, ed25519];
+				return [rsa, ed25519];
+			})().finally(() => {
+				keyGenInFlight.delete(row.actor.id);
+			});
+			keyGenInFlight.set(row.actor.id, pending);
+		}
+		return pending;
 	});
+
+const keyGenInFlight = new Map<
+	string,
+	Promise<Array<{ publicKey: CryptoKey; privateKey: CryptoKey }>>
+>();
+
+federation.setObjectDispatcher(
+	Listen,
+	'/users/{identifier}/listens/{id}',
+	async (ctx, { identifier, id }) => {
+		const row = await findLocalUserByUsername(identifier);
+		if (!row) return null;
+
+		const [play] = await db
+			.select()
+			.from(scrobbles)
+			.where(and(eq(scrobbles.id, id), eq(scrobbles.actorId, row.actor.id)))
+			.limit(1);
+
+		if (!play || (play.visibility !== 'public' && play.visibility !== 'unlisted')) {
+			return null;
+		}
+
+		return buildListenActivity(ctx.origin, row.account.username, {
+			scrobbleId: play.id,
+			actorId: row.actor.id,
+			trackName: play.trackName,
+			artistName: play.artistName,
+			albumName: play.albumName,
+			durationMs: play.durationMs,
+			releaseMbid: null,
+			recordingMbid: null,
+			visibility: play.visibility,
+			listenedAt: play.listenedAt
+		});
+	}
+);
 
 federation
 	.setFollowersDispatcher('/users/{identifier}/followers', async (_ctx, identifier) => {
@@ -725,9 +774,17 @@ federation
 			.limit(1);
 		if (!relay) return;
 
-		const inner = await announce.getObject(ctx);
-		if (inner instanceof Listen) {
-			await ingestRemoteListenActivity(ctx, inner);
+		// Dereference from the authoritative origin to prevent inline Announce(Listen) spoofing
+		const targetId = announce.objectId;
+		if (!targetId || isPrivateHost(targetId.hostname)) return;
+		const verifiedObj = await ctx.lookupObject(targetId);
+		if (
+			verifiedObj instanceof Listen &&
+			verifiedObj.id &&
+			verifiedObj.actorId &&
+			verifiedObj.id.origin === verifiedObj.actorId.origin
+		) {
+			await ingestRemoteListenActivity(ctx, verifiedObj);
 		}
 	})
 	.on(Move, async (ctx, move) => {
@@ -736,12 +793,16 @@ federation
 
 federation.setNodeInfoDispatcher('/nodeinfo/2.1', async () => {
 	const accounts = await db.select({ actorId: localAccounts.actorId }).from(localAccounts);
-	const [scrobbleCount] = await db.select({ c: sql<number>`count(*)` }).from(scrobbles);
+	const [scrobbleCount] = await db
+		.select({ c: sql<number>`count(*)` })
+		.from(scrobbles)
+		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.where(and(eq(actors.isLocal, true), inArray(scrobbles.visibility, ['public', 'unlisted'])));
 	return {
 		software: {
 			name: 'fediscrobble',
 			version: '0.4.0',
-			homepage: new URL('https://fediscrobble.snakepit.us')
+			homepage: new URL('https://fediscrobble.app')
 		},
 		protocols: ['activitypub'],
 		usage: {
@@ -806,39 +867,41 @@ export async function followActorByHandleOrUri(
 
 	const origin = getPublicOrigin();
 	const localHost = new URL(origin).host.toLowerCase();
+	const isDirectUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://');
 
-	// Check if targeting another local user on this node
-	const cleanedHandle = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
-	const parts = cleanedHandle.split('@');
-	if (parts.length === 1 || (parts.length === 2 && parts[1].toLowerCase() === localHost)) {
-		const targetLocal = await findLocalUserByUsername(parts[0].toLowerCase());
-		if (!targetLocal) {
-			throw new Error(`Local listener @${parts[0]} not found`);
+	// Check if targeting another local user on this node (handle or local actor URL)
+	if (!isDirectUrl) {
+		const cleanedHandle = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+		const parts = cleanedHandle.split('@');
+		if (parts.length === 1 || (parts.length === 2 && parts[1].toLowerCase() === localHost)) {
+			const targetLocal = await findLocalUserByUsername(parts[0].toLowerCase());
+			if (!targetLocal) {
+				throw new Error(`Local listener @${parts[0]} not found`);
+			}
+			if (targetLocal.actor.id === localActorId) {
+				throw new Error('You cannot follow yourself');
+			}
+			await db
+				.insert(apFollows)
+				.values({
+					followerActorId: localActorId,
+					targetActorId: targetLocal.actor.id,
+					state: 'accepted'
+				})
+				.onConflictDoUpdate({
+					target: [apFollows.followerActorId, apFollows.targetActorId],
+					set: { state: 'accepted' }
+				});
+			return { targetHandle: targetLocal.actor.handle, state: 'accepted' };
 		}
-		if (targetLocal.actor.id === localActorId) {
-			throw new Error('You cannot follow yourself');
-		}
-		await db
-			.insert(apFollows)
-			.values({
-				followerActorId: localActorId,
-				targetActorId: targetLocal.actor.id,
-				state: 'accepted'
-			})
-			.onConflictDoUpdate({
-				target: [apFollows.followerActorId, apFollows.targetActorId],
-				set: { state: 'accepted' }
-			});
-		return { targetHandle: targetLocal.actor.handle, state: 'accepted' };
 	}
 
 	const ctx = federation.createContext(new URL(origin), undefined);
-	let lookupArg: string;
-	if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-		lookupArg = assertPublicHttpUrl(trimmed, 'actor URL').href;
-	} else {
-		lookupArg = trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
-	}
+	const lookupArg = isDirectUrl
+		? assertPublicHttpUrl(trimmed, 'actor URL').href
+		: trimmed.startsWith('@')
+			? trimmed
+			: `@${trimmed}`;
 
 	const remoteObj = await ctx.lookupObject(lookupArg);
 	if (!remoteObj || !isActor(remoteObj) || !remoteObj.id) {
@@ -851,6 +914,18 @@ export async function followActorByHandleOrUri(
 	}
 	if (storedTarget.id === localActorId) {
 		throw new Error('You cannot follow yourself');
+	}
+
+	const [existingFollow] = await db
+		.select({ state: apFollows.state })
+		.from(apFollows)
+		.where(
+			and(eq(apFollows.followerActorId, localActorId), eq(apFollows.targetActorId, storedTarget.id))
+		)
+		.limit(1);
+
+	if (existingFollow?.state === 'accepted') {
+		return { targetHandle: storedTarget.handle, state: 'accepted' };
 	}
 
 	await db
@@ -1081,26 +1156,34 @@ export async function shareSpinToFediverse(params: {
 		ccs: [followersUri]
 	});
 
-	await ctx.sendActivity({ identifier: params.username }, 'followers', createActivity, {
-		preferSharedInbox: true
-	});
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		await ctx.sendActivity({ identifier: params.username }, 'followers', createActivity, {
+			preferSharedInbox: true
+		});
+	}
 
 	let mastodonUrl: string | null = null;
-	if (params.postToMastodon && params.accessToken) {
-		const resp = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${params.accessToken}`,
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({
-				status: plainStatus,
-				visibility: 'public'
-			})
-		});
-		if (resp.ok) {
-			const data = (await resp.json()) as { url?: string };
-			mastodonUrl = data.url ?? null;
+	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
+	if (params.postToMastodon && mastodonToken) {
+		try {
+			const resp = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${mastodonToken}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					status: plainStatus,
+					visibility: 'public'
+				}),
+				signal: AbortSignal.timeout(10000)
+			});
+			if (resp.ok) {
+				const data = (await resp.json()) as { url?: string };
+				mastodonUrl = data.url ?? null;
+			}
+		} catch {
+			// Best-effort Mastodon cross-post
 		}
 	}
 
@@ -1168,7 +1251,8 @@ export async function publishCollageToFediverse(params: {
 	}
 
 	let mastodonUrl: string | null = null;
-	if (params.postToMastodon && params.accessToken) {
+	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
+	if (params.postToMastodon && mastodonToken) {
 		try {
 			const mediaIds: string[] = [];
 			const form = new FormData();
@@ -1181,7 +1265,7 @@ export async function publishCollageToFediverse(params: {
 
 			const mediaRes = await fetch(`https://${params.instanceDomain}/api/v2/media`, {
 				method: 'POST',
-				headers: { Authorization: `Bearer ${params.accessToken}` },
+				headers: { Authorization: `Bearer ${mastodonToken}` },
 				body: form,
 				signal: AbortSignal.timeout(15000)
 			});
@@ -1196,7 +1280,7 @@ export async function publishCollageToFediverse(params: {
 			const statusRes = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
 				method: 'POST',
 				headers: {
-					Authorization: `Bearer ${params.accessToken}`,
+					Authorization: `Bearer ${mastodonToken}`,
 					'Content-Type': 'application/json'
 				},
 				body: JSON.stringify({

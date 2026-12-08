@@ -1,5 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
+import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
 import { actors, apFollows, mirrors } from './db/schema';
 import { getPublicOrigin } from './federation';
@@ -33,34 +33,12 @@ export interface TealPlayRecord {
 	submissionClientAgent?: string;
 }
 
-function getEncryptionKey(): Buffer {
-	const secret =
-		process.env.ENCRYPTION_KEY?.trim() ||
-		process.env.CRON_SECRET?.trim() ||
-		'fediscrobble-dev-fallback-key-change-me';
-	return createHash('sha256').update(secret).digest();
-}
-
 export function encryptMirrorSecret(plaintext: string): string {
-	if (!plaintext) return '';
-	const iv = randomBytes(12);
-	const cipher = createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
-	const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-	const tag = cipher.getAuthTag();
-	return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+	return encryptSecret(plaintext);
 }
 
 export function decryptMirrorSecret(encoded: string): string {
-	if (!encoded) return '';
-	const parts = encoded.split(':');
-	if (parts.length !== 4 || parts[0] !== 'v1') {
-		throw new Error('Unsupported encrypted credential format');
-	}
-	const [, ivHex, tagHex, dataHex] = parts;
-	const decipher = createDecipheriv('aes-256-gcm', getEncryptionKey(), Buffer.from(ivHex, 'hex'));
-	decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-	const decrypted = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
-	return decrypted.toString('utf8');
+	return decryptSecret(encoded);
 }
 
 export function scrobbleToTealPlayRecord(
@@ -171,10 +149,27 @@ export async function resolveAtProtoIdentity(
 	if (!pdsUrl) {
 		let docUrl: string;
 		if (did.startsWith('did:plc:')) {
+			if (!/^did:plc:[a-z0-9]{4,64}$/.test(did)) {
+				throw new Error(`Invalid did:plc identifier: ${did}`);
+			}
 			docUrl = `https://plc.directory/${encodeURIComponent(did)}`;
 		} else if (did.startsWith('did:web:')) {
-			const host = did.slice('did:web:'.length).split(':')[0];
-			docUrl = assertPublicHttpUrl(`https://${host}/.well-known/did.json`, 'DID document URL').href;
+			const segments = did.slice('did:web:'.length).split(':').filter(Boolean);
+			if (segments.length === 0) {
+				throw new Error(`Invalid did:web identifier: ${did}`);
+			}
+			const host = decodeURIComponent(segments[0]);
+			if (!/^[a-z0-9.-]+(?::\d+)?$/i.test(host)) {
+				throw new Error(`Invalid did:web host: ${host}`);
+			}
+			const subPath =
+				segments.length > 1
+					? `/${segments
+							.slice(1)
+							.map((s) => encodeURIComponent(decodeURIComponent(s)))
+							.join('/')}/did.json`
+					: '/.well-known/did.json';
+			docUrl = assertPublicHttpUrl(`https://${host}${subPath}`, 'DID document URL').href;
 		} else {
 			throw new Error(`Unsupported DID method: ${did}`);
 		}
@@ -259,6 +254,34 @@ async function createAtProtoSession(
 	return { accessJwt: data.accessJwt, did: data.did };
 }
 
+const ATPROTO_SESSION_TTL_MS = 25 * 60 * 1000;
+const atprotoSessionCache = new Map<
+	string,
+	{ accessJwt: string; did: string; expiresAt: number }
+>();
+
+async function getOrCreateAtProtoSession(
+	pdsUrl: string,
+	identifier: string,
+	appPassword: string,
+	forceRefresh = false
+): Promise<{ accessJwt: string; did: string }> {
+	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
+	const cacheKey = `${safeOrigin}::${identifier}`;
+	if (!forceRefresh) {
+		const cached = atprotoSessionCache.get(cacheKey);
+		if (cached && cached.expiresAt > Date.now()) {
+			return { accessJwt: cached.accessJwt, did: cached.did };
+		}
+	}
+	const session = await createAtProtoSession(safeOrigin, identifier, appPassword);
+	atprotoSessionCache.set(cacheKey, {
+		...session,
+		expiresAt: Date.now() + ATPROTO_SESSION_TTL_MS
+	});
+	return session;
+}
+
 export async function mirrorScrobbleToAtProto(
 	payload: FederatedScrobblePayload & { source: string }
 ): Promise<void> {
@@ -283,15 +306,12 @@ export async function mirrorScrobbleToAtProto(
 		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
 		if (!appPassword) return;
 
-		const session = await createAtProtoSession(
-			mirror.pdsUrl,
-			mirror.handle || mirror.did,
-			appPassword
-		);
+		const identifier = mirror.handle || mirror.did;
+		let session = await getOrCreateAtProtoSession(mirror.pdsUrl, identifier, appPassword);
 		const record = scrobbleToTealPlayRecord(payload);
 		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
 
-		const res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.repo.createRecord`, {
+		let res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.repo.createRecord`, {
 			method: 'POST',
 			headers: {
 				Authorization: `Bearer ${session.accessJwt}`,
@@ -305,6 +325,24 @@ export async function mirrorScrobbleToAtProto(
 			}),
 			signal: AbortSignal.timeout(10000)
 		});
+
+		if (res.status === 401) {
+			session = await getOrCreateAtProtoSession(mirror.pdsUrl, identifier, appPassword, true);
+			res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.repo.createRecord`, {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${session.accessJwt}`,
+					'Content-Type': 'application/json',
+					'User-Agent': 'FediScrobble/0.4.0'
+				},
+				body: JSON.stringify({
+					repo: session.did,
+					collection: TEAL_PLAY_COLLECTION,
+					record
+				}),
+				signal: AbortSignal.timeout(10000)
+			});
+		}
 
 		if (!res.ok) {
 			throw new Error(`createRecord HTTP ${res.status}`);
@@ -333,7 +371,12 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 		.select()
 		.from(mirrors)
 		.where(
-			and(eq(mirrors.actorId, actorId), eq(mirrors.provider, 'atproto'), eq(mirrors.enabled, true))
+			and(
+				eq(mirrors.actorId, actorId),
+				eq(mirrors.provider, 'atproto'),
+				eq(mirrors.enabled, true),
+				eq(mirrors.syncInbound, true)
+			)
 		)
 		.limit(1);
 
@@ -375,10 +418,10 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 
 export async function importAtProtoFriendPlays(
 	viewerActorId: string,
-	rawFriendHandle: string,
-	explicitPdsUrl?: string
+	rawFriendHandle: string
 ): Promise<{ friendHandle: string; did: string; imported: number; duplicates: number }> {
-	const identity = await resolveAtProtoIdentity(rawFriendHandle, explicitPdsUrl);
+	// Always resolve authoritative PDS from the DID document for third-party friend imports
+	const identity = await resolveAtProtoIdentity(rawFriendHandle);
 	const records = await fetchAtProtoTealPlays(identity.pdsUrl, identity.did, 30);
 
 	const friendUri = `at://${identity.did}`;

@@ -4,10 +4,6 @@
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
-	let editingReleaseId = $state<string | null>(null);
-	let coverInput = $state('');
-	let coverSaving = $state(false);
-	let coverError = $state<string | null>(null);
 
 	let showPinFeatured = $state(false);
 	let featType = $state<'album' | 'track' | 'artist'>('album');
@@ -94,34 +90,6 @@
 		if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
 		if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
 		return `${Math.floor(diffSec / 86400)}d ago`;
-	}
-
-	function startPinCover(releaseId: string, currentUrl: string | null) {
-		editingReleaseId = releaseId;
-		coverInput = currentUrl ?? '';
-		coverError = null;
-	}
-
-	async function saveCover(releaseId: string) {
-		coverSaving = true;
-		coverError = null;
-		try {
-			const res = await fetch(`/api/releases/${encodeURIComponent(releaseId)}/cover`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ coverUrl: coverInput.trim() || null })
-			});
-			if (!res.ok) {
-				coverError = `Save failed (${res.status})`;
-				return;
-			}
-			editingReleaseId = null;
-			await invalidateAll();
-		} catch (err) {
-			coverError = err instanceof Error ? err.message : 'Network error';
-		} finally {
-			coverSaving = false;
-		}
 	}
 
 	function openFeaturedEditor() {
@@ -870,47 +838,7 @@
 								<p class="truncate text-[11px] text-zinc-400">{album.artistName}</p>
 								<div class="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
 									<span>{album.playCount} plays</span>
-									{#if data.isOwner}
-										<button
-											type="button"
-											onclick={() =>
-												startPinCover(album.releaseId, album.customCoverUrl ?? album.coverUrl)}
-											class="text-teal-400 hover:underline"
-										>
-											Pin art
-										</button>
-									{/if}
 								</div>
-								{#if editingReleaseId === album.releaseId}
-									<div class="mt-2 space-y-1.5 border-t border-zinc-800 pt-2">
-										<input
-											type="url"
-											bind:value={coverInput}
-											placeholder="https://... cover image"
-											class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100"
-										/>
-										{#if coverError}
-											<p class="text-[11px] text-rose-400">{coverError}</p>
-										{/if}
-										<div class="flex gap-1.5">
-											<button
-												type="button"
-												disabled={coverSaving}
-												onclick={() => saveCover(album.releaseId)}
-												class="rounded bg-teal-500 px-2 py-0.5 text-[11px] font-medium text-zinc-950"
-											>
-												Save
-											</button>
-											<button
-												type="button"
-												onclick={() => (editingReleaseId = null)}
-												class="rounded border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300"
-											>
-												Cancel
-											</button>
-										</div>
-									</div>
-								{/if}
 							</div>
 						</div>
 					{/each}

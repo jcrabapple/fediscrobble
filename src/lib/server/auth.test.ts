@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	OAUTH_STATE_COOKIE_NAME,
+	createOAuthState,
 	generateScrobbleToken,
 	hashScrobbleToken,
 	normalizeInstanceDomain,
 	sanitizeUsername
 } from './auth';
+import { isPrivateHost } from './url';
 import { POST as loginPost } from '../../routes/auth/login/+server';
+import { GET as callbackGet } from '../../routes/auth/callback/+server';
 
 describe('normalizeInstanceDomain', () => {
 	it('extracts domain from @user@instance handles', () => {
@@ -18,9 +22,28 @@ describe('normalizeInstanceDomain', () => {
 		expect(normalizeInstanceDomain('DMV.Community')).toBe('dmv.community');
 	});
 
-	it('rejects empty or invalid domains', () => {
+	it('rejects empty, private/loopback, or non-allowlisted domains', () => {
 		expect(() => normalizeInstanceDomain('')).toThrow();
 		expect(() => normalizeInstanceDomain('not-a-domain')).toThrow();
+		expect(() => normalizeInstanceDomain('foo.localhost')).toThrow();
+		expect(() => normalizeInstanceDomain('box.local')).toThrow();
+
+		expect(isPrivateHost('[::ffff:127.0.0.1]')).toBe(true);
+		expect(isPrivateHost('[::ffff:7f00:1]')).toBe(true);
+		expect(isPrivateHost('0.0.0.1')).toBe(true);
+		expect(isPrivateHost('localhost.')).toBe(true);
+		expect(isPrivateHost('dmv.community')).toBe(false);
+
+		const prevAllowed = process.env.ALLOWED_INSTANCES;
+		process.env.ALLOWED_INSTANCES = 'dmv.community, *.trusted.social';
+		try {
+			expect(normalizeInstanceDomain('@jcrabapple@dmv.community')).toBe('dmv.community');
+			expect(normalizeInstanceDomain('alice@sub.trusted.social')).toBe('sub.trusted.social');
+			expect(() => normalizeInstanceDomain('bob@unlisted.example')).toThrow(/not enabled/);
+		} finally {
+			if (prevAllowed === undefined) delete process.env.ALLOWED_INSTANCES;
+			else process.env.ALLOWED_INSTANCES = prevAllowed;
+		}
 	});
 });
 
@@ -49,7 +72,7 @@ describe('sanitizeUsername & scrobble tokens', () => {
 		try {
 			const form = new FormData();
 			form.set('handle', '@jason@dmv.community');
-			const req = new Request('https://fediscrobble.snakepit.us/auth/login', {
+			const req = new Request('https://fediscrobble.app/auth/login', {
 				method: 'POST',
 				body: form
 			});
@@ -62,6 +85,60 @@ describe('sanitizeUsername & scrobble tokens', () => {
 			const location = res.headers.get('location') || '';
 			expect(location).toContain('https://dmv.community/oauth/authorize?');
 			expect(location).toContain('client_id=cid_123');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('blocks cross-instance profile.url spoofing in OAuth callback', async () => {
+		const state = await createOAuthState('evil.example', 'https://fediscrobble.app/auth/callback');
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.endsWith('/api/v1/apps')) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ client_id: 'evil_cid', client_secret: 'evil_sec' }), {
+						status: 200
+					})
+				);
+			}
+			if (url.endsWith('/oauth/token')) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ access_token: 'evil_tok' }), { status: 200 })
+				);
+			}
+			if (url.endsWith('/api/v1/accounts/verify_credentials')) {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							id: '1',
+							username: 'jcrabapple',
+							acct: 'jcrabapple',
+							// Malicious server tries to claim victim's dmv.community profile URL!
+							url: 'https://dmv.community/@jcrabapple'
+						}),
+						{ status: 200 }
+					)
+				);
+			}
+			return Promise.resolve(new Response('not found', { status: 404 }));
+		});
+
+		const cookieJar = new Map<string, string>([[OAUTH_STATE_COOKIE_NAME, state]]);
+		const mockCookies = {
+			get: (k: string) => cookieJar.get(k),
+			delete: (k: string) => cookieJar.delete(k),
+			set: (k: string, v: string) => cookieJar.set(k, v)
+		};
+
+		try {
+			await expect(
+				callbackGet({
+					url: new URL(
+						`https://fediscrobble.app/auth/callback?code=abc123&state=${encodeURIComponent(state)}`
+					),
+					cookies: mockCookies
+				} as unknown as Parameters<typeof callbackGet>[0])
+			).rejects.toMatchObject({ status: 403 });
 		} finally {
 			fetchMock.mockRestore();
 		}

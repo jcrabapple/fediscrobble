@@ -2,6 +2,8 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { extractAuthToken, findAccountByScrobbleToken } from '#lib/server/scrobble';
 
+export const trailingSlash = 'ignore';
+
 export const GET: RequestHandler = async ({ request, url }) => {
 	const token = extractAuthToken(request, url);
 	if (!token) {

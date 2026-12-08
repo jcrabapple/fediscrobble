@@ -1,5 +1,5 @@
 import { error, json } from '@sveltejs/kit';
-import { and, eq, gte, sql } from 'drizzle-orm';
+import { and, eq, gte } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles } from '#lib/server/db/schema';
@@ -28,7 +28,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
-				coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`
+				coverUrl: releases.coverUrl
 			})
 			.from(scrobbles)
 			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))

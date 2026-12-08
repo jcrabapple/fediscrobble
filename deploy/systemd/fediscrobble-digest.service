@@ -5,4 +5,4 @@ After=fediscrobble.service
 [Service]
 Type=oneshot
 EnvironmentFile=/home/jason/projects/fediscrobble/.env
-ExecStart=/usr/bin/curl -fsS -X POST -H "Authorization: Bearer ${CRON_SECRET}" http://127.0.0.1:3042/api/cron/weekly-digest
+ExecStart=/bin/sh -c 'printf "header = \"Authorization: Bearer %%s\"\n" "$CRON_SECRET" | /usr/bin/curl -fsS -X POST -H "Content-Type: application/json" -d "{}" --config - http://127.0.0.1:3042/api/cron/weekly-digest'

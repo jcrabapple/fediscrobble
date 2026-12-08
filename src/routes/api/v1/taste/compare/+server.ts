@@ -49,10 +49,13 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 		);
 	}
 
+	const includesPrivateData = Boolean(viewerId && (canViewA || canViewB));
+
 	return json(comparison, {
 		headers: {
 			...CORS_HEADERS,
-			'Cache-Control': 'public, max-age=60'
+			'Cache-Control': includesPrivateData ? 'private, no-store' : 'public, max-age=60',
+			...(includesPrivateData ? { Vary: 'Cookie' } : {})
 		}
 	});
 };

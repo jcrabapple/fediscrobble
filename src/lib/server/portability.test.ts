@@ -12,8 +12,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/portuser',
-			handle: '@portuser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/portuser',
+			handle: '@portuser@fediscrobble.app',
 			displayName: 'Portability User',
 			isLocal: true
 		})
@@ -72,7 +72,7 @@ describe('Last.fm CSV importer and ListenBrainz / ActivityStreams export', () =>
 		].join('\n');
 
 		const makeReq = () =>
-			new Request('https://fediscrobble.snakepit.us/api/import/lastfm', {
+			new Request('https://fediscrobble.app/api/import/lastfm', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ mode: 'csv', csv })
@@ -106,7 +106,7 @@ describe('Last.fm CSV importer and ListenBrainz / ActivityStreams export', () =>
 		// Export ListenBrainz JSON
 		const lbRes = await exportArchive({
 			locals: { user: { actor: portActor, account: portAccount } },
-			url: new URL('https://fediscrobble.snakepit.us/api/export?format=listenbrainz')
+			url: new URL('https://fediscrobble.app/api/export?format=listenbrainz')
 		} as Parameters<typeof exportArchive>[0]);
 		expect(lbRes.status).toBe(200);
 		expect(lbRes.headers.get('content-disposition')).toContain('listenbrainz');
@@ -122,7 +122,7 @@ describe('Last.fm CSV importer and ListenBrainz / ActivityStreams export', () =>
 		// Export ActivityStreams JSON-LD
 		const asRes = await exportArchive({
 			locals: { user: { actor: portActor, account: portAccount } },
-			url: new URL('https://fediscrobble.snakepit.us/api/export?format=activitystreams')
+			url: new URL('https://fediscrobble.app/api/export?format=activitystreams')
 		} as Parameters<typeof exportArchive>[0]);
 		expect(asRes.status).toBe(200);
 		expect(asRes.headers.get('content-type')).toContain('application/activity+json');

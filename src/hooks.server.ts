@@ -1,17 +1,139 @@
 import { sequence } from '@sveltejs/kit/hooks';
 import { fedifyHook } from '@fedify/sveltekit';
-import { federation } from '#lib/server/federation';
+import { eq } from 'drizzle-orm';
+import { db } from '#lib/server/db';
+import { actors, localAccounts } from '#lib/server/db/schema';
+import { federation, getPublicOrigin } from '#lib/server/federation';
 import '#lib/server/atproto';
 import { getSessionUser } from '#lib/server/auth';
 import { startWeeklyDigestScheduler } from '#lib/server/scheduler';
 
-startWeeklyDigestScheduler();
+const isBuildOrTest =
+	Boolean(process.env.VITEST) ||
+	process.env.npm_lifecycle_event === 'build' ||
+	process.env.npm_lifecycle_event === 'check';
+
+function reconcileLocalActorsOrigin() {
+	try {
+		const publicOrigin = getPublicOrigin();
+		const localDomain = new URL(publicOrigin).host;
+		const rows = db
+			.select({
+				actorId: localAccounts.actorId,
+				username: localAccounts.username,
+				uri: actors.uri,
+				handle: actors.handle
+			})
+			.from(localAccounts)
+			.innerJoin(actors, eq(localAccounts.actorId, actors.id))
+			.all();
+
+		for (const row of rows) {
+			const expectedUri = `${publicOrigin}/users/${encodeURIComponent(row.username)}`;
+			const expectedHandle = `@${row.username}@${localDomain}`;
+			if (row.uri !== expectedUri || row.handle !== expectedHandle) {
+				db.update(actors)
+					.set({
+						uri: expectedUri,
+						handle: expectedHandle,
+						inboxUri: `${expectedUri}/inbox`,
+						sharedInboxUri: `${publicOrigin}/inbox`,
+						updatedAt: new Date()
+					})
+					.where(eq(actors.id, row.actorId))
+					.run();
+			}
+		}
+	} catch {
+		// Schema may not be pushed yet during initial CLI setup
+	}
+}
+
+if (!isBuildOrTest) {
+	reconcileLocalActorsOrigin();
+	startWeeklyDigestScheduler();
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		void federation.startQueue(undefined);
+	}
+}
 
 type HookHandle = Parameters<typeof sequence>[number];
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isCsrfExemptPath(pathname: string, request: Request): boolean {
+	// Token / session-key / HTTP-signature / public read-only endpoints that never use fs_session cookies
+	if (
+		pathname.startsWith('/1/') ||
+		pathname === '/2.0' ||
+		pathname === '/2.0/' ||
+		pathname === '/api/webhooks/plex' ||
+		pathname === '/api/webhooks/plex/' ||
+		pathname.startsWith('/api/v1/') ||
+		pathname === '/inbox' ||
+		pathname === '/inbox/' ||
+		/^\/users\/[^/]+\/inbox\/?$/.test(pathname)
+	) {
+		return true;
+	}
+	// Bearer-authenticated external cron trigger
+	if (pathname === '/api/cron/weekly-digest') {
+		const auth = request.headers.get('authorization') ?? '';
+		if (auth.startsWith('Bearer ')) return true;
+	}
+	return false;
+}
+
+function safeDecode(raw: string): string {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return raw;
+	}
+}
+
+const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
+	const { pathname } = event.url;
+
+	// Redirect ActivityPub JSON-LD lookups on short /@username URLs to canonical /users/username
+	const shortMatch = pathname.match(/^\/@([^/?#]+)\/?$/);
+	if (shortMatch?.[1] && (event.request.method === 'GET' || event.request.method === 'HEAD')) {
+		const accept = event.request.headers.get('accept') ?? '';
+		if (accept.includes('application/activity+json') || accept.includes('application/ld+json')) {
+			return new Response(null, {
+				status: 307,
+				headers: {
+					Location: `${getPublicOrigin(event.url.origin)}/users/${encodeURIComponent(safeDecode(shortMatch[1]))}`
+				}
+			});
+		}
+	}
+
+	// Route-aware CSRF Origin verification for all browser/cookie state-mutating endpoints
+	if (MUTATING_METHODS.has(event.request.method) && !isCsrfExemptPath(pathname, event.request)) {
+		const reqOrigin = event.request.headers.get('origin');
+		const publicOrigin = getPublicOrigin(event.url.origin);
+		if (!reqOrigin || (reqOrigin !== publicOrigin && reqOrigin !== event.url.origin)) {
+			return new Response('Cross-site request forbidden', { status: 403 });
+		}
+	}
+
+	const response = await resolve(event);
+	if (!response.headers.has('x-content-type-options')) {
+		response.headers.set('x-content-type-options', 'nosniff');
+	}
+	if (!response.headers.has('referrer-policy')) {
+		response.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+	}
+	if (!response.headers.has('x-frame-options')) {
+		response.headers.set('x-frame-options', 'SAMEORIGIN');
+	}
+	return response;
+};
 
 const sessionHandle: HookHandle = async ({ event, resolve }) => {
 	event.locals.user = await getSessionUser(event.cookies);
 	return resolve(event);
 };
 
-export const handle = sequence(fedifyHook(federation), sessionHandle);
+export const handle = sequence(preFedifyHandle, fedifyHook(federation), sessionHandle);

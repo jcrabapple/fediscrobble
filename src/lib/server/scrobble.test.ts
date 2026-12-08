@@ -16,8 +16,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/testlistener',
-			handle: '@testlistener@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/testlistener',
+			handle: '@testlistener@fediscrobble.app',
 			displayName: 'Test Listener',
 			isLocal: true
 		})
@@ -79,7 +79,7 @@ describe('scrobble deduplication and stats', () => {
 
 describe('ListenBrainz v1 & Plex endpoints', () => {
 	it('validates ListenBrainz tokens', async () => {
-		const okReq = new Request('https://fediscrobble.snakepit.us/1/validate-token', {
+		const okReq = new Request('https://fediscrobble.app/1/validate-token', {
 			headers: { Authorization: `Token ${testToken}` }
 		});
 		const okRes = await validateToken({
@@ -91,7 +91,7 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 		expect(okBody.valid).toBe(true);
 		expect(okBody.user_name).toBe('testlistener');
 
-		const badReq = new Request('https://fediscrobble.snakepit.us/1/validate-token', {
+		const badReq = new Request('https://fediscrobble.app/1/validate-token', {
 			headers: { Authorization: 'Token invalid_token' }
 		});
 		const badRes = await validateToken({
@@ -102,7 +102,7 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 	});
 
 	it('accepts ListenBrainz playing_now and import submissions', async () => {
-		const req = new Request('https://fediscrobble.snakepit.us/1/submit-listens', {
+		const req = new Request('https://fediscrobble.app/1/submit-listens', {
 			method: 'POST',
 			headers: {
 				Authorization: `Token ${testToken}`,
@@ -142,17 +142,14 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 	});
 
 	it('handles Plex media.scrobble for tracks and ignores movies', async () => {
-		const movieReq = new Request(
-			`https://fediscrobble.snakepit.us/api/webhooks/plex?token=${testToken}`,
-			{
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					event: 'media.scrobble',
-					Metadata: { type: 'movie', title: 'Alien' }
-				})
-			}
-		);
+		const movieReq = new Request(`https://fediscrobble.app/api/webhooks/plex?token=${testToken}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				event: 'media.scrobble',
+				Metadata: { type: 'movie', title: 'Alien' }
+			})
+		});
 		const movieRes = await plexWebhook({
 			request: movieReq,
 			url: new URL(movieReq.url)
@@ -160,23 +157,20 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 		expect(movieRes.status).toBe(200);
 		expect(await movieRes.json()).toEqual({ status: 'ignored', reason: 'not_a_track' });
 
-		const trackReq = new Request(
-			`https://fediscrobble.snakepit.us/api/webhooks/plex?token=${testToken}`,
-			{
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					event: 'media.scrobble',
-					Metadata: {
-						type: 'track',
-						title: 'Square Hammer',
-						grandparentTitle: 'Ghost',
-						parentTitle: 'Popestar',
-						duration: 239000
-					}
-				})
-			}
-		);
+		const trackReq = new Request(`https://fediscrobble.app/api/webhooks/plex?token=${testToken}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				event: 'media.scrobble',
+				Metadata: {
+					type: 'track',
+					title: 'Square Hammer',
+					grandparentTitle: 'Ghost',
+					parentTitle: 'Popestar',
+					duration: 239000
+				}
+			})
+		});
 		const trackRes = await plexWebhook({
 			request: trackReq,
 			url: new URL(trackReq.url)

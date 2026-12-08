@@ -4,7 +4,7 @@
 
 Sign in with your existing Mastodon, GoToSocial, Sharkey, or Akkoma handle, scrobble from the music players you already use, share a live **Listening Room** and **Weekly Album Collages** with friends across instances, bridge plays with **ATProto (`fm.teal.feed.play`)**, and let Fediverse clients like **[Solarium](https://github.com/jcrabapple/solarium)** display a subtle _"Listening to..."_ pill on your posts and profile—all backed by a single SQLite database with zero Redis or Postgres required.
 
-> Live flagship instance: **[fediscrobble.snakepit.us](https://fediscrobble.snakepit.us)** · Developer Playground: **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**
+> Live flagship instance: **[fediscrobble.app](https://fediscrobble.app)** · Developer Playground: **[fediscrobble.app/developers](https://fediscrobble.app/developers)**
 
 ---
 
@@ -45,14 +45,14 @@ Click **Generate Scrobble Token** on the home page, then paste it into any suppo
 | **Last.fm History**                                                                                                   | CSV or Last.fm API     | Profile → **Import & Data Portability** (imports quietly without spamming followers) |
 | **Bluesky / teal.fm (`fm.teal.feed.play`)**                                                                           | Two-way ATProto Bridge | Profile → **ATProto ↔ ActivityPub Bridge**                                           |
 
-All incoming plays pass through **±120-second deduplication** and edition-suffix normalization (so _"Remastered 2011"_ and _"Deluxe Edition"_ don't fragment your charts). Cover art is automatically resolved via MusicBrainz + Cover Art Archive with a Deezer fallback—and you can **pin custom pressing artwork** on any album you've scrobbled.
+All incoming plays pass through **±120-second deduplication** and edition-suffix normalization (so _"Remastered 2011"_ and _"Deluxe Edition"_ don't fragment your charts). Cover art is automatically resolved via MusicBrainz + Cover Art Archive with a Deezer fallback.
 
 ### 3. Show listening pills on your Mastodon posts & profile
 
-Add your short FediScrobble profile URL (`https://fediscrobble.snakepit.us/@yourname` or `/users/yourname`) to either:
+Add your short FediScrobble profile URL (`https://fediscrobble.app/@yourname` or `/users/yourname`) to either:
 
 - A **profile metadata field** on Mastodon / GoToSocial (e.g. label `FediScrobble` or `Listening` — automatically gets Mastodon's green `rel="me"` verified checkmark), **or**
-- Your **profile bio** (e.g. `FediScrobble: https://fediscrobble.snakepit.us/@yourname`).
+- Your **profile bio** (e.g. `FediScrobble: https://fediscrobble.app/@yourname`).
 
 Clients that support FediScrobble—starting with **[Solarium](https://github.com/jcrabapple/solarium)**—automatically discover that link and display:
 
@@ -107,15 +107,17 @@ Proxy `127.0.0.1:3042` over HTTPS using [deploy/Caddyfile.example](deploy/Caddyf
 
 ### Environment Variables
 
-| Variable          | Required    | Description                                                                                                       |
-| ----------------- | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`    | Yes         | SQLite path (e.g. `./data/fediscrobble.db` or `/app/data/fediscrobble.db`)                                        |
-| `PUBLIC_ORIGIN`   | Yes         | Canonical public HTTPS origin for ActivityPub actor URIs & OAuth callbacks                                        |
-| `ORIGIN`          | Yes         | SvelteKit `@sveltejs/adapter-node` origin (match `PUBLIC_ORIGIN` in production)                                   |
-| `ENCRYPTION_KEY`  | Recommended | Random 32-byte hex secret used to encrypt stored ATProto App Passwords (`AES-256-GCM`)                            |
-| `CRON_SECRET`     | Optional    | Bearer secret for triggering `POST /api/cron/weekly-digest` externally                                            |
-| `ADMIN_USERNAMES` | Optional    | Comma-separated usernames/handles allowed to manage Music Relays (defaults to the first registered local account) |
-| `LASTFM_API_KEY`  | Optional    | Server-wide Last.fm API key for user history imports (users can also supply their own)                            |
+| Variable            | Required            | Description                                                                                                                   |
+| ------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`      | Yes                 | SQLite path (e.g. `./data/fediscrobble.db` or `/app/data/fediscrobble.db`)                                                    |
+| `PUBLIC_ORIGIN`     | Yes                 | Canonical public HTTPS origin for ActivityPub actor URIs & OAuth callbacks (e.g. `https://fediscrobble.app`)                  |
+| `ORIGIN`            | Yes                 | SvelteKit `@sveltejs/adapter-node` origin (match `PUBLIC_ORIGIN` in production)                                               |
+| `ENCRYPTION_KEY`    | Yes (in production) | Random 32-byte hex secret (`openssl rand -hex 32`) used to encrypt stored OAuth & ATProto credentials (`AES-256-GCM`)         |
+| `ALLOWED_INSTANCES` | Optional            | Comma-separated allowlist of Fediverse domains allowed to sign in (e.g. `dmv.community,*.example.org`); empty = open to all   |
+| `ADMIN_HANDLES`     | Optional            | Comma-separated Fediverse handles allowed to manage Music Relays (e.g. `@you@dmv.community`; defaults to first local account) |
+| `CRON_SECRET`       | Optional            | Bearer secret for triggering `POST /api/cron/weekly-digest` externally                                                        |
+| `LASTFM_API_KEY`    | Optional            | Server-wide Last.fm API key for user history imports (users can also supply their own)                                        |
+| `BODY_SIZE_LIMIT`   | Optional            | Max request body size for Node adapter (defaults to `12M` in Docker/systemd for Last.fm CSV imports)                          |
 
 ### Instance Discovery File
 
@@ -127,7 +129,7 @@ FediScrobble serves `GET /.well-known/fediscrobble` with CORS `*`. Instance admi
 
 Adding live and post-time listening pills to any Fediverse client (**Solarium**, **Elk**, **Phanpy**, **Ice Cubes**, **Ivory**, **Tusky**, **Pachli**, **Moshidon**, or a personal blog) takes ~30 minutes, requires **zero Mastodon server changes**, and works across **any self-hosted FediScrobble domain**.
 
-> Try it live and inspect responses at **[fediscrobble.snakepit.us/developers](https://fediscrobble.snakepit.us/developers)**.
+> Try it live and inspect responses at **[fediscrobble.app/developers](https://fediscrobble.app/developers)**.
 
 ### 1. How Zero-Fork Discovery Works
 
@@ -151,7 +153,7 @@ import {
 	DEFAULT_FEDISCROBBLE_PREFERENCES,
 	discoverFediScrobbleProfile,
 	shouldShowPostListeningPill
-} from './fediscrobble-pill'; // or 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js'
+} from './fediscrobble-pill'; // or 'https://fediscrobble.app/sdk/fediscrobble-pill.js'
 
 // Create one app-wide singleton so timeline cards auto-batch into 1 POST per author
 const fediScrobble = new FediScrobbleClient({
@@ -179,19 +181,19 @@ if (shouldShowPostListeningPill(status, userPrefs)) {
 
 ```html
 <script type="module">
-	import { registerFediScrobblePillElement } from 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js';
+	import { registerFediScrobblePillElement } from 'https://fediscrobble.app/sdk/fediscrobble-pill.js';
 	registerFediScrobblePillElement();
 </script>
 
 <!-- Post-time listening pill (auto-hides if nothing was playing within ±5m) -->
 <fediscrobble-pill
-	origin="https://fediscrobble.snakepit.us"
+	origin="https://fediscrobble.app"
 	handle="jason"
 	ts="2026-12-08T17:15:00Z"
 ></fediscrobble-pill>
 
 <!-- Live profile Now Playing pill (omit ts; add hide-artwork to skip remote images) -->
-<fediscrobble-pill origin="https://fediscrobble.snakepit.us" handle="jason"></fediscrobble-pill>
+<fediscrobble-pill origin="https://fediscrobble.app" handle="jason"></fediscrobble-pill>
 ```
 
 ### 3. Recommended User Preferences & Privacy Controls

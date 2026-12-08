@@ -1,4 +1,4 @@
-import { eq, or } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
 import { getPublicOrigin } from './federation';
@@ -13,11 +13,35 @@ export function corsPreflight(): Response {
 	return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
+export function resolvePublicProfileWebUrl(
+	actor: typeof actors.$inferSelect,
+	username: string | null,
+	origin: string
+): string {
+	if (username) {
+		return `${origin}/users/${encodeURIComponent(username)}`;
+	}
+	if (actor.uri.startsWith('at://')) {
+		const didOrHandle = actor.uri.slice('at://'.length).split('/')[0];
+		return `https://bsky.app/profile/${encodeURIComponent(didOrHandle)}`;
+	}
+	if (/^https?:\/\//i.test(actor.uri)) {
+		return actor.uri;
+	}
+	return origin;
+}
+
 export async function resolvePublicActor(rawHandle: string): Promise<{
 	actor: typeof actors.$inferSelect;
 	username: string | null;
 } | null> {
-	const cleaned = decodeURIComponent(rawHandle).trim();
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(rawHandle);
+	} catch {
+		return null;
+	}
+	const cleaned = decoded.trim();
 	if (!cleaned) return null;
 
 	const withoutLeadingAt = cleaned.startsWith('@') ? cleaned.slice(1) : cleaned;
@@ -41,11 +65,14 @@ export async function resolvePublicActor(rawHandle: string): Promise<{
 		}
 	}
 
-	const canonicalHandle = cleaned.startsWith('@') ? cleaned : `@${cleaned}`;
+	const canonicalLower = (cleaned.startsWith('@') ? cleaned : `@${cleaned}`).toLowerCase();
+	const strippedLower = withoutLeadingAt.toLowerCase();
 	const [actorRow] = await db
 		.select()
 		.from(actors)
-		.where(or(eq(actors.handle, canonicalHandle), eq(actors.handle, withoutLeadingAt)))
+		.where(
+			sql`lower(${actors.handle}) = ${canonicalLower} OR lower(${actors.handle}) = ${strippedLower}`
+		)
 		.limit(1);
 
 	if (!actorRow) return null;

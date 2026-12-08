@@ -81,6 +81,18 @@ export async function updateWeeklyDigestPrefs(
 		.where(eq(localAccounts.actorId, actorId))
 		.limit(1);
 
+	let rawObj: Record<string, unknown> = {};
+	if (account?.prefsJson) {
+		try {
+			const parsed = JSON.parse(account.prefsJson) as unknown;
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				rawObj = parsed as Record<string, unknown>;
+			}
+		} catch {
+			rawObj = {};
+		}
+	}
+
 	const current = parseAccountPrefs(account?.prefsJson);
 	const next: WeeklyDigestPrefs = {
 		...current.weeklyDigest,
@@ -93,8 +105,8 @@ export async function updateWeeklyDigestPrefs(
 					: current.weeklyDigest.size
 	};
 
-	const updatedPrefs: AccountPrefs = {
-		...current,
+	const updatedPrefs = {
+		...rawObj,
 		weeklyDigest: next
 	};
 
@@ -113,7 +125,21 @@ export interface DigestPassSummary {
 	errors: number;
 }
 
+let digestPassInFlight: Promise<DigestPassSummary> | null = null;
+let atprotoSyncInFlight = false;
+
 export async function runWeeklyDigestPass(options?: {
+	now?: Date;
+	force?: boolean;
+}): Promise<DigestPassSummary> {
+	if (digestPassInFlight) return digestPassInFlight;
+	digestPassInFlight = executeWeeklyDigestPass(options).finally(() => {
+		digestPassInFlight = null;
+	});
+	return digestPassInFlight;
+}
+
+async function executeWeeklyDigestPass(options?: {
 	now?: Date;
 	force?: boolean;
 }): Promise<DigestPassSummary> {
@@ -190,10 +216,14 @@ export async function runWeeklyDigestPass(options?: {
 	return summary;
 }
 
-let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+const SCHEDULER_GLOBAL_KEY = '__fediscrobbleSchedulerTimer' as const;
+type GlobalWithScheduler = typeof globalThis & {
+	[SCHEDULER_GLOBAL_KEY]?: ReturnType<typeof setInterval>;
+};
 
 export function startWeeklyDigestScheduler() {
-	if (schedulerTimer) return;
+	const g = globalThis as GlobalWithScheduler;
+	if (g[SCHEDULER_GLOBAL_KEY]) return;
 	if (
 		process.env.NODE_ENV === 'test' ||
 		process.env.VITEST === 'true' ||
@@ -203,12 +233,18 @@ export function startWeeklyDigestScheduler() {
 	}
 
 	// Check every 30 minutes whether any opt-in users are due for their weekly digest or ATProto sync
-	schedulerTimer = setInterval(
+	const timer = setInterval(
 		() => {
 			void runWeeklyDigestPass();
-			void runAtProtoInboundSyncPass();
+			if (!atprotoSyncInFlight) {
+				atprotoSyncInFlight = true;
+				void runAtProtoInboundSyncPass().finally(() => {
+					atprotoSyncInFlight = false;
+				});
+			}
 		},
 		30 * 60 * 1000
 	);
-	schedulerTimer.unref();
+	timer.unref();
+	g[SCHEDULER_GLOBAL_KEY] = timer;
 }

@@ -184,7 +184,7 @@ export async function fetchLastFmApiHistory(params: {
 		url.searchParams.set('page', String(page));
 
 		const res = await fetch(url.href, {
-			headers: { 'User-Agent': 'FediScrobble/0.3.0 (https://fediscrobble.snakepit.us)' },
+			headers: { 'User-Agent': 'FediScrobble/0.3.0 (https://fediscrobble.app)' },
 			signal: AbortSignal.timeout(12000)
 		});
 
@@ -212,7 +212,12 @@ export async function fetchLastFmApiHistory(params: {
 			throw new Error(`Last.fm API error: ${data.message || data.error}`);
 		}
 
-		const tracks = data.recenttracks?.track ?? [];
+		const rawTrackField = data.recenttracks?.track;
+		const tracks = Array.isArray(rawTrackField)
+			? rawTrackField
+			: rawTrackField
+				? [rawTrackField]
+				: [];
 		for (const item of tracks) {
 			if (item['@attr']?.nowplaying === 'true') continue;
 			const artistName = item.artist?.['#text']?.trim() || '';
@@ -258,7 +263,8 @@ export async function importLastFmEntries(
 			recordingMbid: entry.recordingMbid ?? null,
 			source: 'lastfm-import',
 			visibility,
-			skipFederation: true
+			skipFederation: true,
+			skipStream: true
 		});
 		if (res.status === 'recorded') {
 			imported += 1;
@@ -353,8 +359,9 @@ export async function exportActivityStreamsArchive(actorId: string, originFallba
 
 	const orderedItems = rows.map(({ scrobble, mbid }) => {
 		const activityId =
-			scrobble.apActivityUri ||
-			`${origin}/users/${encodeURIComponent(username)}/listens/${encodeURIComponent(scrobble.id)}`;
+			scrobble.apActivityUri && /^https?:\/\//i.test(scrobble.apActivityUri)
+				? scrobble.apActivityUri
+				: `${origin}/users/${encodeURIComponent(username)}/listens/${encodeURIComponent(scrobble.id)}`;
 		const to = scrobble.visibility === 'public' ? [publicCollection] : [followersUri];
 		const cc =
 			scrobble.visibility === 'public'

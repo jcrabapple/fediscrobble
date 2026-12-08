@@ -16,30 +16,30 @@ RUN pnpm build
 
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=3042
 ENV HOST=0.0.0.0
+ENV BODY_SIZE_LIMIT=12M
 ENV DATABASE_URL=/app/data/fediscrobble.db
-ENV PUBLIC_ORIGIN=https://fediscrobble.snakepit.us
-ENV ORIGIN=https://fediscrobble.snakepit.us
+ENV PUBLIC_ORIGIN=https://fediscrobble.app
+ENV ORIGIN=https://fediscrobble.app
 
 WORKDIR /app
 
-# Create non-root user and persistent data directory
-RUN groupadd --system fediscrobble && useradd --system --gid fediscrobble --home /app fediscrobble \
-	&& mkdir -p /app/data && chown -R fediscrobble:fediscrobble /app
+# Prepare persistent data directory owned by built-in non-root `node` user (UID 1000)
+RUN mkdir -p /app/data && chown -R node:node /app/data
 
-COPY --from=deps --chown=fediscrobble:fediscrobble /app/node_modules ./node_modules
-COPY --from=build --chown=fediscrobble:fediscrobble /app/build ./build
-COPY --chown=fediscrobble:fediscrobble package.json drizzle.config.ts ./
-COPY --chown=fediscrobble:fediscrobble src/lib/server/db/schema.ts ./src/lib/server/db/schema.ts
-COPY --chown=fediscrobble:fediscrobble deploy/entrypoint.sh ./deploy/entrypoint.sh
-RUN chmod +x ./deploy/entrypoint.sh
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /app/build ./build
+COPY package.json drizzle.config.ts ./
+COPY src/lib/server/db/schema.ts ./src/lib/server/db/schema.ts
+COPY deploy/entrypoint.sh ./deploy/entrypoint.sh
+RUN chmod 755 ./deploy/entrypoint.sh
 
-USER fediscrobble
-EXPOSE 3000
+USER node
+EXPOSE 3042
 VOLUME ["/app/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-	CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/.well-known/fediscrobble').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+	CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3042) + '/.well-known/fediscrobble').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 ENTRYPOINT ["./deploy/entrypoint.sh"]

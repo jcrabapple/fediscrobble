@@ -12,6 +12,11 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
+			csrf: {
+				// Route-aware CSRF origin verification is enforced in src/hooks.server.ts so external
+				// non-cookie protocols (/2.0 Audioscrobbler, /api/webhooks/plex, /api/v1/*) work in prod.
+				trustedOrigins: ['*']
+			},
 			adapter: adapter()
 		})
 	],

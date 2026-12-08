@@ -14,8 +14,8 @@ beforeAll(async () => {
 	const [actor] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/collageuser',
-			handle: '@collageuser@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/collageuser',
+			handle: '@collageuser@fediscrobble.app',
 			displayName: 'Collage User',
 			isLocal: true
 		})
@@ -84,7 +84,7 @@ describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
 
 	it('renders a valid 5x5 PNG collage via CORS endpoint with X-Alt-Text', async () => {
 		const url = new URL(
-			'https://fediscrobble.snakepit.us/api/v1/actors/collageuser/collage.png?size=5&period=7d&labels=0'
+			'https://fediscrobble.app/api/v1/actors/collageuser/collage.png?size=5&period=7d&labels=0'
 		);
 		const res = await getCollagePng({
 			params: { handle: 'collageuser' },

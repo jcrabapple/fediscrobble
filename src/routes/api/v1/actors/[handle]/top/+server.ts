@@ -54,7 +54,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 				release_id: releases.id,
 				artist: releases.artistName,
 				album: releases.albumName,
-				cover_url: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`,
+				cover_url: releases.coverUrl,
 				plays: sql<number>`count(*)`.as('plays')
 			})
 			.from(scrobbles)

@@ -13,8 +13,8 @@ beforeAll(async () => {
 	const [a] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/tastea',
-			handle: '@tastea@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/tastea',
+			handle: '@tastea@fediscrobble.app',
 			displayName: 'Taste A',
 			isLocal: true
 		})
@@ -31,8 +31,8 @@ beforeAll(async () => {
 	const [b] = await db
 		.insert(actors)
 		.values({
-			uri: 'https://fediscrobble.snakepit.us/users/tasteb',
-			handle: '@tasteb@fediscrobble.snakepit.us',
+			uri: 'https://fediscrobble.app/users/tasteb',
+			handle: '@tasteb@fediscrobble.app',
 			displayName: 'Taste B',
 			isLocal: true
 		})
@@ -125,9 +125,7 @@ describe('Taste Compatibility, Milestones/Streaks, and Current Rotation crate', 
 	it('serves CORS taste comparison at GET /api/v1/taste/compare', async () => {
 		const res = await compareRoute({
 			locals: { user: null },
-			url: new URL(
-				'https://fediscrobble.snakepit.us/api/v1/taste/compare?a=tastea&b=tasteb&period=30d'
-			)
+			url: new URL('https://fediscrobble.app/api/v1/taste/compare?a=tastea&b=tasteb&period=30d')
 		} as Parameters<typeof compareRoute>[0]);
 
 		expect(res.status).toBe(200);
@@ -155,7 +153,7 @@ describe('Taste Compatibility, Milestones/Streaks, and Current Rotation crate', 
 
 		const res = await rotationCollectionRoute({
 			params: { identifier: 'tastea' },
-			url: new URL('https://fediscrobble.snakepit.us/users/tastea/rotation')
+			url: new URL('https://fediscrobble.app/users/tastea/rotation')
 		} as Parameters<typeof rotationCollectionRoute>[0]);
 
 		expect(res.status).toBe(200);

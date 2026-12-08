@@ -61,24 +61,79 @@ const TILE_PALETTE = [
 	['#292524', '#0c0a09']
 ];
 
+const MAX_COVER_BYTES = 5 * 1024 * 1024;
+
+function detectSatoriSupportedMime(buf: Buffer): string | null {
+	if (buf.length < 12) return null;
+	// PNG: 89 50 4E 47 0D 0A 1A 0A
+	if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+		return 'image/png';
+	}
+	// JPEG: FF D8 FF
+	if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+		return 'image/jpeg';
+	}
+	// GIF: GIF87a / GIF89a
+	if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+		return 'image/gif';
+	}
+	// WEBP: RIFF....WEBP
+	if (
+		buf[0] === 0x52 &&
+		buf[1] === 0x49 &&
+		buf[2] === 0x46 &&
+		buf[3] === 0x46 &&
+		buf[8] === 0x57 &&
+		buf[9] === 0x45 &&
+		buf[10] === 0x42 &&
+		buf[11] === 0x50
+	) {
+		return 'image/webp';
+	}
+	return null;
+}
+
 async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
 	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
 		return null;
 	}
 	try {
 		const res = await safePublicFetch(rawUrl, {
-			headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.snakepit.us)' },
+			headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)' },
 			signal: AbortSignal.timeout(5000)
 		});
 		if (!res.ok) return null;
-		const contentType = res.headers.get('content-type') || 'image/jpeg';
-		if (!contentType.startsWith('image/')) return null;
-		const arrayBuffer = await res.arrayBuffer();
-		if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > 5 * 1024 * 1024) {
+
+		const declaredLen = Number(res.headers.get('content-length') || '0');
+		if (declaredLen > MAX_COVER_BYTES) {
+			await res.body?.cancel().catch(() => {});
 			return null;
 		}
-		const base64 = Buffer.from(arrayBuffer).toString('base64');
-		return `data:${contentType.split(';')[0]};base64,${base64}`;
+
+		if (!res.body) return null;
+		const reader = res.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value) {
+				total += value.byteLength;
+				if (total > MAX_COVER_BYTES) {
+					await reader.cancel().catch(() => {});
+					return null;
+				}
+				chunks.push(value);
+			}
+		}
+
+		if (total === 0) return null;
+		const buf = Buffer.concat(chunks);
+		const mime = detectSatoriSupportedMime(buf);
+		if (!mime) return null;
+
+		return `data:${mime};base64,${buf.toString('base64')}`;
 	} catch {
 		return null;
 	}
@@ -132,7 +187,7 @@ export async function getTopAlbumsForCollage(
 			releaseId: releases.id,
 			artistName: releases.artistName,
 			albumName: releases.albumName,
-			coverUrl: sql<string | null>`coalesce(${releases.customCoverUrl}, ${releases.coverUrl})`,
+			coverUrl: releases.coverUrl,
 			playCount: sql<number>`count(*)`.as('play_count')
 		})
 		.from(scrobbles)

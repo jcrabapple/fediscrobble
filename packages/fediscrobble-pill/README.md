@@ -48,20 +48,20 @@ if (shouldShowPostListeningPill(status, prefs)) {
 
 ```html
 <script type="module">
-	import { registerFediScrobblePillElement } from 'https://fediscrobble.snakepit.us/sdk/fediscrobble-pill.js';
+	import { registerFediScrobblePillElement } from 'https://fediscrobble.app/sdk/fediscrobble-pill.js';
 	registerFediScrobblePillElement();
 </script>
 
 <!-- Post-time listening pill -->
 <fediscrobble-pill
-	origin="https://fediscrobble.snakepit.us"
+	origin="https://fediscrobble.app"
 	handle="jason"
 	ts="2026-12-08T17:15:00Z"
 ></fediscrobble-pill>
 
 <!-- Live Now Playing profile pill (omit ts; optional hide-artwork attribute) -->
 <fediscrobble-pill
-	origin="https://fediscrobble.snakepit.us"
+	origin="https://fediscrobble.app"
 	handle="jason"
 	hide-artwork
 ></fediscrobble-pill>

@@ -10,6 +10,7 @@ EnvironmentFile=/home/jason/projects/fediscrobble/.env
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3042
+Environment=BODY_SIZE_LIMIT=12M
 # Adjust PATH if node/pnpm are installed via nvm or a custom prefix
 Environment=PATH=/home/jason/.nvm/versions/node/v22.21.1/bin:/home/jason/.local/share/pnpm:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=/usr/bin/env pnpm db:push --force
