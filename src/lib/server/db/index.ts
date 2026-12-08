@@ -12,11 +12,11 @@ if (dbPath !== ':memory:') {
 }
 
 const client = new Database(dbPath);
-client.pragma('journal_mode = WAL');
 client.pragma('busy_timeout = 5000');
+client.pragma('journal_mode = WAL');
 client.pragma('foreign_keys = ON');
 
 export const db = drizzle(client, { schema });
 
 export const fedifySqlite = new DatabaseSync(dbPath);
-fedifySqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+fedifySqlite.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');

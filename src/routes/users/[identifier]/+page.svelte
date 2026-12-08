@@ -462,6 +462,7 @@
 <svelte:head>
 	<title>{data.profile.displayName} — FediScrobble</title>
 	<link rel="alternate" type="application/activity+json" href={data.profile.uri} />
+	<link rel="me" href={data.profile.mastodonActorUri} />
 	<meta property="og:type" content="profile" />
 	<meta
 		property="og:title"

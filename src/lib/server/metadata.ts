@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from './db';
-import { releases } from './db/schema';
+import { nowPlaying, releases } from './db/schema';
 
 const EDITION_PATTERNS = [
 	/\s*[([](?:[^()[\]]*?\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus|explicit|clean|edition|version|mono|stereo|live)\b[^()[\]]*?)[)\]]/gi,
@@ -157,6 +157,19 @@ export async function resolveReleaseArtwork(releaseId: string): Promise<void> {
 				artworkCheckedAt: new Date()
 			})
 			.where(eq(releases.id, releaseId));
+
+		if (coverUrl) {
+			await db
+				.update(nowPlaying)
+				.set({ coverUrl })
+				.where(
+					and(
+						eq(nowPlaying.artistName, release.artistName),
+						eq(nowPlaying.albumName, release.albumName),
+						isNull(nowPlaying.coverUrl)
+					)
+				);
+		}
 	} finally {
 		inFlightReleases.delete(releaseId);
 	}
