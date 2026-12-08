@@ -7,6 +7,7 @@ import {
 	createSession,
 	ensureOAuthApp,
 	isInstanceAllowed,
+	sanitizeAvatarUrl,
 	sanitizeUsername
 } from '#lib/server/auth';
 import { encryptSecret } from '#lib/server/crypto';
@@ -41,22 +42,6 @@ function validateSameOriginActorUrl(
 	} catch (err) {
 		if (err && typeof err === 'object' && 'status' in err) throw err;
 		return fallback;
-	}
-}
-
-function sanitizeAvatarUrl(rawAvatar: string | undefined): string | null {
-	if (!rawAvatar || typeof rawAvatar !== 'string') return null;
-	try {
-		const parsed = new URL(rawAvatar.trim());
-		if (
-			(parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-			isPrivateHost(parsed.hostname)
-		) {
-			return null;
-		}
-		return parsed.href;
-	} catch {
-		return null;
 	}
 }
 

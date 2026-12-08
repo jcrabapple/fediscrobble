@@ -160,6 +160,26 @@
 		}
 	}
 
+	let syncingProfile = $state(false);
+
+	async function syncMastodonProfile() {
+		syncingProfile = true;
+		shareStatus = null;
+		try {
+			const res = await fetch('/api/settings/sync-profile', { method: 'POST' });
+			if (!res.ok) {
+				shareStatus = 'Could not sync profile from Mastodon right now.';
+				return;
+			}
+			await invalidateAll();
+			shareStatus = 'Profile synced from Mastodon.';
+		} catch {
+			shareStatus = 'Network error while syncing profile from Mastodon.';
+		} finally {
+			syncingProfile = false;
+		}
+	}
+
 	async function shareSpin(opts: { scrobbleId?: string; useNowPlaying?: boolean; key: string }) {
 		sharingKey = opts.key;
 		shareStatus = null;
@@ -561,6 +581,14 @@
 						class="fs-meta mt-2 font-medium text-[var(--fs-accent)] hover:underline"
 					>
 						{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
+					</button>
+					<button
+						type="button"
+						disabled={syncingProfile}
+						onclick={syncMastodonProfile}
+						class="fs-meta mt-1 text-[var(--fs-muted)] hover:text-[var(--fs-ink)] hover:underline disabled:opacity-50"
+					>
+						{syncingProfile ? 'Syncing…' : 'Sync from Mastodon'}
 					</button>
 				{/if}
 			</div>

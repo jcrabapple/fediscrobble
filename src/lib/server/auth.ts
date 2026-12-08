@@ -10,6 +10,24 @@ export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
+const lastSyncAttemptByActorId = new Map<string, number>();
+
+export function sanitizeAvatarUrl(rawAvatar: string | undefined): string | null {
+	if (!rawAvatar || typeof rawAvatar !== 'string') return null;
+	try {
+		const parsed = new URL(rawAvatar.trim());
+		if (
+			(parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+			isPrivateHost(parsed.hostname)
+		) {
+			return null;
+		}
+		return parsed.href;
+	} catch {
+		return null;
+	}
+}
 
 export function getAllowedInstances(): string[] {
 	return (process.env.ALLOWED_INSTANCES || '')
@@ -220,6 +238,53 @@ export async function createSession(actorId: string, cookies: Cookies, isSecure:
 	});
 }
 
+export async function syncLocalActorFromMastodon(params: {
+	actorId: string;
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+}): Promise<{ displayName: string; avatarUrl: string | null; updatedAt: Date } | null> {
+	const { actorId, username, instanceDomain, accessToken } = params;
+	if (!accessToken || !instanceDomain || isPrivateHost(instanceDomain)) return null;
+
+	lastSyncAttemptByActorId.set(actorId, Date.now());
+	try {
+		const resp = await safePublicFetch(
+			`https://${instanceDomain}/api/v1/accounts/verify_credentials`,
+			{
+				headers: { Authorization: `Bearer ${accessToken}` },
+				signal: AbortSignal.timeout(2500)
+			},
+			0
+		);
+		if (!resp.ok) return null;
+
+		const profile = (await resp.json()) as {
+			display_name?: string;
+			avatar?: string;
+		};
+		const displayName =
+			typeof profile.display_name === 'string' && profile.display_name.trim()
+				? profile.display_name.trim()
+				: username;
+		const avatarUrl = sanitizeAvatarUrl(profile.avatar);
+		const updatedAt = new Date();
+
+		await db
+			.update(actors)
+			.set({
+				displayName,
+				...(profile.avatar !== undefined ? { avatarUrl } : {}),
+				updatedAt
+			})
+			.where(eq(actors.id, actorId));
+
+		return { displayName, avatarUrl, updatedAt };
+	} catch {
+		return null;
+	}
+}
+
 export async function getSessionUser(cookies: Cookies) {
 	const sessionId = cookies.get(SESSION_COOKIE_NAME);
 	if (!sessionId) return null;
@@ -243,11 +308,32 @@ export async function getSessionUser(cookies: Cookies) {
 		.limit(1);
 
 	if (!row) return null;
+	const accessToken = decryptSecret(row.account.accessToken);
+	const now = Date.now();
+	const lastAttempt = lastSyncAttemptByActorId.get(row.actor.id) ?? 0;
+	if (
+		accessToken &&
+		now - row.actor.updatedAt.getTime() > PROFILE_SYNC_TTL_MS &&
+		now - lastAttempt > PROFILE_SYNC_TTL_MS
+	) {
+		const synced = await syncLocalActorFromMastodon({
+			actorId: row.actor.id,
+			username: row.account.username,
+			instanceDomain: row.account.instanceDomain,
+			accessToken
+		});
+		if (synced) {
+			row.actor.displayName = synced.displayName;
+			row.actor.avatarUrl = synced.avatarUrl;
+			row.actor.updatedAt = synced.updatedAt;
+		}
+	}
+
 	return {
 		actor: row.actor,
 		account: {
 			...row.account,
-			accessToken: decryptSecret(row.account.accessToken)
+			accessToken
 		}
 	};
 }
