@@ -766,17 +766,19 @@
 		</dl>
 
 		{#if data.milestones.badges.length > 0}
-			<p class="fs-meta mt-4 border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
-				Milestones reached:
-				{#each data.milestones.badges as badge, idx (badge.id)}
-					{#if idx > 0}<span class="mx-1.5">·</span>{/if}<strong
-						class="font-medium text-[var(--fs-ink)]"
-					>
-						{badge.title}
-					</strong>
-					<span>({badge.detail})</span>
-				{/each}
-			</p>
+			<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
+				<p class="fs-meta mb-2.5 text-[var(--fs-muted)]">Milestones reached</p>
+				<ul class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+					{#each data.milestones.badges as badge (badge.id)}
+						<li
+							class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/60 px-3.5 py-2.5"
+						>
+							<p class="fs-body font-semibold text-[var(--fs-ink)]">{badge.title}</p>
+							<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">{badge.detail}</p>
+						</li>
+					{/each}
+				</ul>
+			</div>
 		{/if}
 	</section>
 
@@ -979,7 +981,9 @@
 		{:else}
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.stats.recentScrobbles as item (item.id)}
-					<li class="flex items-center justify-between gap-4 px-4 py-3.5">
+					<li
+						class="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+					>
 						<div class="flex min-w-0 items-center gap-3.5">
 							<AlbumArt
 								src={item.coverUrl}
@@ -987,7 +991,7 @@
 								seed={`${item.artistName}:${item.albumName || item.trackName}`}
 								sizeClass="h-11 w-11"
 							/>
-							<div class="min-w-0">
+							<div class="min-w-0 flex-1">
 								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">{item.trackName}</p>
 								<p class="fs-meta truncate text-[var(--fs-muted)]">
 									{item.artistName}
@@ -998,23 +1002,25 @@
 							</div>
 						</div>
 
-						<div class="flex shrink-0 items-center gap-3">
-							{#if data.isOwner}
-								<button
-									type="button"
-									disabled={sharingKey === item.id}
-									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
-									class="fs-btn-ghost py-1.5"
-								>
-									{sharingKey === item.id ? 'Sharing...' : 'Share spin'}
-								</button>
-							{/if}
-							<div class="fs-meta text-right text-[var(--fs-muted)]">
+						<div
+							class="flex items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
+						>
+							<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
 								<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
 								<p>
 									{item.source}{item.visibility !== 'public' ? ` · ${item.visibility}` : ''}
 								</p>
 							</div>
+							{#if data.isOwner}
+								<button
+									type="button"
+									disabled={sharingKey === item.id}
+									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
+									class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs sm:order-1"
+								>
+									{sharingKey === item.id ? 'Sharing...' : 'Share spin'}
+								</button>
+							{/if}
 						</div>
 					</li>
 				{/each}
