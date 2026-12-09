@@ -75,7 +75,7 @@
 		`${data.publicOrigin}/@${encodeURIComponent(data.profile.username)}`
 	);
 	let collageImageUrl = $derived(
-		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}`
+		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}&v=${data.stats.totalScrobbles}`
 	);
 	let badgeImageUrl = $derived(
 		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`

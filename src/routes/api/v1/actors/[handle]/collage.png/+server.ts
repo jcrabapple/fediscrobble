@@ -39,7 +39,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 			...CORS_HEADERS,
 			'Content-Type': 'image/png',
 			'X-Alt-Text': safeAltHeader,
-			'Cache-Control': 'public, max-age=300'
+			'Cache-Control': 'no-cache, no-store, must-revalidate'
 		}
 	});
 };
