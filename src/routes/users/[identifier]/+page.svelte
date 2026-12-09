@@ -877,18 +877,9 @@
 				<div>
 					<h2 class="fs-h2">Current rotation</h2>
 					<p class="fs-meta mt-0.5 max-w-[65ch] text-[var(--fs-muted)]">
-						Curated record shelf (up to 10 albums), published as a standard Fediverse/ActivityPub
-						collection (ActivityStreams JSON-LD) so other apps and servers can read or follow it.
+						Curated record shelf (up to 10 albums) showing what you're spinning right now.
 					</p>
 				</div>
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={`/users/${encodeURIComponent(data.profile.username)}/rotation`}
-					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-				>
-					ActivityStreams JSON-LD
-				</a>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
 
 			{#if data.rotation.length > 0}
