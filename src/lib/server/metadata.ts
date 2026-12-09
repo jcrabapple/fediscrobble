@@ -122,6 +122,23 @@ async function fetchDeezerAlbumCover(artist: string, album: string): Promise<str
 	return match?.cover_big ?? match?.cover_xl ?? match?.cover_medium ?? null;
 }
 
+export async function lookupAlbumArtwork(
+	artistName: string,
+	albumName: string
+): Promise<string | null> {
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') return null;
+	try {
+		const mb = await fetchMusicBrainzRelease(artistName, albumName);
+		if (mb?.mbid) {
+			const caa = await fetchCoverArtArchiveUrl(mb.mbid);
+			if (caa) return caa;
+		}
+		return await fetchDeezerAlbumCover(artistName, albumName);
+	} catch {
+		return null;
+	}
+}
+
 export async function resolveReleaseArtwork(releaseId: string): Promise<void> {
 	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') return;
 	if (inFlightReleases.has(releaseId)) return;

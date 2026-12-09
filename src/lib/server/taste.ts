@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, releases, rotationItems, scrobbles } from './db/schema';
-import { normalizeAlbumKey, normalizeKeyPart } from './metadata';
+import { lookupAlbumArtwork, normalizeAlbumKey, normalizeKeyPart } from './metadata';
 import type { ScrobbleVisibility } from './scrobble';
 import { assertPublicHttpUrl } from './url';
 
@@ -536,7 +536,7 @@ export async function addRotationItem(
 			.from(releases)
 			.where(eq(releases.normalizedKey, key))
 			.limit(1);
-		coverUrl = rel?.coverUrl ?? null;
+		coverUrl = rel?.coverUrl ?? (await lookupAlbumArtwork(artistName, albumName));
 	}
 
 	const existing = await getRotationCrate(actorId);
