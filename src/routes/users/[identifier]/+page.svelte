@@ -876,9 +876,9 @@
 			<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
 				<div>
 					<h2 class="fs-h2">Current rotation</h2>
-					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
-						Curated record shelf (up to 10 albums) federated as an ActivityStreams
-						OrderedCollection.
+					<p class="fs-meta mt-0.5 max-w-[65ch] text-[var(--fs-muted)]">
+						Curated record shelf (up to 10 albums), published as a standard Fediverse/ActivityPub
+						collection (ActivityStreams JSON-LD) so other apps and servers can read or follow it.
 					</p>
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
@@ -1324,6 +1324,10 @@
 								</a>
 							</div>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+								ListenBrainz JSON works with other scrobblers; ActivityStreams JSON-LD is the open
+								Fediverse/ActivityPub format for archiving or moving your listening history.
+							</p>
 						</div>
 					</div>
 				</div>
