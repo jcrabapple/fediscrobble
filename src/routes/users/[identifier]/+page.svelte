@@ -924,6 +924,7 @@
 						type="text"
 						bind:value={rotArtist}
 						required
+						autocapitalize="words"
 						placeholder="Artist"
 						class="fs-input sm:col-span-3"
 					/>
@@ -931,12 +932,14 @@
 						type="text"
 						bind:value={rotAlbum}
 						required
+						autocapitalize="words"
 						placeholder="Album"
 						class="fs-input sm:col-span-4"
 					/>
 					<input
 						type="text"
 						bind:value={rotNote}
+						autocapitalize="sentences"
 						placeholder="Liner note (optional)"
 						class="fs-input sm:col-span-3"
 					/>
