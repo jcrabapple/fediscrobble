@@ -1001,3 +1001,56 @@ export async function getLbUserFeedback(params: {
 		feedback
 	};
 }
+
+export interface LovedTrackItem {
+	normalizedTrackKey: string;
+	trackName: string;
+	artistName: string;
+	albumName: string;
+	coverUrl: string | null;
+	createdAt: Date;
+}
+
+export async function getActorLikes(
+	actorId: string,
+	options: { limit?: number; offset?: number } = {}
+): Promise<{ items: LovedTrackItem[]; totalCount: number }> {
+	const limit = Math.min(100, Math.max(1, options.limit ?? 25));
+	const offset = Math.max(0, options.offset ?? 0);
+	const whereClause = and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1));
+
+	const [rows, totalRow] = await Promise.all([
+		db
+			.select({
+				normalizedTrackKey: trackFeedback.normalizedTrackKey,
+				trackName: trackFeedback.trackName,
+				artistName: trackFeedback.artistName,
+				albumName: trackFeedback.albumName,
+				coverUrl: releases.coverUrl,
+				createdAt: trackFeedback.createdAt
+			})
+			.from(trackFeedback)
+			.leftJoin(releases, eq(trackFeedback.releaseMbid, releases.mbid))
+			.where(whereClause)
+			.orderBy(desc(trackFeedback.createdAt))
+			.limit(limit)
+			.offset(offset),
+		db
+			.select({ total: sql<number>`count(*)` })
+			.from(trackFeedback)
+			.where(whereClause)
+			.then((r) => Number(r[0]?.total ?? 0))
+	]);
+
+	return {
+		items: rows.map((r) => ({
+			normalizedTrackKey: r.normalizedTrackKey,
+			trackName: r.trackName,
+			artistName: r.artistName,
+			albumName: r.albumName,
+			coverUrl: r.coverUrl ?? null,
+			createdAt: r.createdAt
+		})),
+		totalCount: totalRow
+	};
+}

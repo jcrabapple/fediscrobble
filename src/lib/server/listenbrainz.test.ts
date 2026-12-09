@@ -459,4 +459,29 @@ describe('ListenBrainz v1 Pano Scrobbler read, stats, feedback, and delete APIs'
 			2
 		);
 	});
+
+	it('returns paginated loved tracks from getActorLikes', async () => {
+		const { getActorLikes, recordLbFeedback } = await import('./listenbrainz');
+		for (let i = 1; i <= 7; i += 1) {
+			await recordLbFeedback({
+				actorId: ownerActorId,
+				recordingMbid: null,
+				recordingMsid: null,
+				score: 1,
+				trackMetadata: {
+					artist_name: 'Like Artist',
+					track_name: `Liked Track ${i}`,
+					release_name: 'Like Album'
+				}
+			});
+		}
+
+		const page1 = await getActorLikes(ownerActorId, { limit: 5, offset: 0 });
+		expect(page1.totalCount).toBeGreaterThanOrEqual(7);
+		expect(page1.items).toHaveLength(5);
+
+		const page2 = await getActorLikes(ownerActorId, { limit: 5, offset: 5 });
+		expect(page2.items.length).toBeGreaterThanOrEqual(2);
+		expect(page2.items[0].normalizedTrackKey).not.toBe(page1.items[0].normalizedTrackKey);
+	});
 });

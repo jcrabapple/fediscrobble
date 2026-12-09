@@ -1028,6 +1028,58 @@
 		{/if}
 	</section>
 
+	<!-- Recent Likes -->
+	{#if data.recentLikes.totalCount > 0}
+		<section class="mt-12">
+			<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+				<div>
+					<h2 class="fs-h2">Recent likes</h2>
+					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
+						Tracks loved from Pano Scrobbler, Web Scrobbler, or ListenBrainz clients.
+					</p>
+				</div>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={`/users/${encodeURIComponent(data.profile.username)}/likes`}
+					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
+				>
+					View all {data.recentLikes.totalCount.toLocaleString()} likes →
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+
+			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
+				{#each data.recentLikes.items as item (item.normalizedTrackKey)}
+					<li class="flex items-center justify-between gap-4 px-4 py-3.5">
+						<div class="flex min-w-0 items-center gap-3.5">
+							<AlbumArt
+								src={item.coverUrl}
+								alt={item.albumName || item.trackName}
+								seed={`${item.artistName}:${item.albumName || item.trackName}`}
+								sizeClass="h-11 w-11"
+							/>
+							<div class="min-w-0 flex-1">
+								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+									<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
+									{item.trackName}
+								</p>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">
+									{item.artistName}
+									{#if item.albumName}
+										<span> · {item.albumName}</span>
+									{/if}
+								</p>
+							</div>
+						</div>
+						<p class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+							{formatTimeAgo(item.createdAt)}
+						</p>
+					</li>
+				{/each}
+			</ul>
+		</section>
+	{/if}
+
 	<!-- Collage & Studio Tools -->
 	<section class="mt-12">
 		<h2 class="fs-h2 mb-4">

@@ -6,6 +6,7 @@ import { actors, localAccounts, mirrors } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { parseAccountPrefs } from '#lib/server/scheduler';
+import { getActorLikes } from '#lib/server/listenbrainz';
 import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
 import { isAcceptedFollower } from '#lib/server/social';
 import {
@@ -52,12 +53,13 @@ export async function _loadProfilePageData(args: {
 	const canViewFollowersOnly =
 		isOwner || (await isAcceptedFollower(locals.user?.actor.id, row.actorId));
 
-	const [stats, milestones, rotation] = await Promise.all([
+	const [stats, milestones, rotation, recentLikes] = await Promise.all([
 		getProfileStats(row.actorId, period, {
 			includeFollowersOnly: canViewFollowersOnly
 		}),
 		getActorMilestonesAndStreaks(row.actorId, canViewFollowersOnly),
-		getRotationCrate(row.actorId)
+		getRotationCrate(row.actorId),
+		getActorLikes(row.actorId, { limit: 5, offset: 0 })
 	]);
 
 	let tasteWithViewer = null;
@@ -133,6 +135,7 @@ export async function _loadProfilePageData(args: {
 		weeklyDigest: prefs?.weeklyDigest ?? null,
 		milestones,
 		rotation,
+		recentLikes,
 		tasteWithViewer,
 		viewerUsername: locals.user?.account.username ?? null,
 		atprotoMirror,
