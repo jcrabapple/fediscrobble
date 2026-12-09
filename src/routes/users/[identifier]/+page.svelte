@@ -14,7 +14,7 @@
 
 	let sharingKey = $state<string | null>(null);
 	let shareStatus = $state<string | null>(null);
-	let alsoPostMastodon = $state(true);
+	let alsoPostMastodon = $state(false);
 
 	let studioTab = $state<'collage' | 'embeds' | 'portability' | 'bridges'>('collage');
 	let copiedKey = $state<string | null>(null);
