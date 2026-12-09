@@ -898,7 +898,7 @@
 							</p>
 							<p class="fs-meta truncate text-[var(--fs-muted)]">{item.artistName}</p>
 							{#if item.note}
-								<p class="fs-meta mt-1 line-clamp-2 text-[var(--fs-muted)]">{item.note}</p>
+								<p class="fs-meta mt-1 break-words text-[var(--fs-muted)]">{item.note}</p>
 							{/if}
 							{#if data.isOwner}
 								<button
@@ -939,8 +939,9 @@
 					<input
 						type="text"
 						bind:value={rotNote}
+						maxlength="140"
 						autocapitalize="sentences"
-						placeholder="Liner note (optional)"
+						placeholder="Liner note (optional, 140 chars)"
 						class="fs-input sm:col-span-3"
 					/>
 					<button type="submit" disabled={rotSaving} class="fs-btn-primary sm:col-span-2">
