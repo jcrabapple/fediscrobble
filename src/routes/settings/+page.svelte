@@ -973,11 +973,11 @@
 			class="space-y-6 p-6"
 		>
 			<div>
-				<h2 class="fs-h2">Enable listening pills on Mastodon &amp; Solarium</h2>
+				<h2 class="fs-h2">Enable listening pills on supported clients</h2>
 				<p class="fs-meta mt-1 max-w-[65ch] text-[var(--fs-muted)]">
 					Add this link to one of your Mastodon profile metadata fields. Your FediScrobble page
-					includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and clients
-					like Solarium automatically display your live &amp; post-time listening pills.
+					includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and supported
+					clients automatically display your live &amp; post-time listening pills.
 				</p>
 				<div class="mt-3 flex flex-wrap items-center gap-2.5">
 					<code
@@ -992,6 +992,61 @@
 					>
 						{copiedKey === 'profile' ? 'Copied link!' : 'Copy profile link'}
 					</button>
+				</div>
+
+				<div class="mt-5 rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-4">
+					<h3 class="fs-meta font-semibold text-[var(--fs-ink)]">Supported clients</h3>
+					<ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+						<li>
+							<a
+								href="https://solarium.social"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">Solarium</span>
+									<span class="fs-meta block text-[var(--fs-muted)]">Web · solarium.social</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+						<li>
+							<a
+								href="https://github.com/jcrabapple/mammut"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">Mammut</span>
+									<span class="fs-meta block text-[var(--fs-muted)]">
+										Android · github.com/jcrabapple/mammut
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+					</ul>
+					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+						Building a Fediverse client?
+						<a
+							href={resolve('/developers')}
+							class="font-medium text-[var(--fs-accent)] hover:underline"
+						>
+							View the client SDK &amp; integration guide →
+						</a>
+					</p>
 				</div>
 			</div>
 
