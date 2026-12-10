@@ -138,5 +138,23 @@ describe('Legacy Last.fm Audioscrobbler /2.0/ endpoint', () => {
 		const infoBody = (await infoRes.json()) as { user: { name: string; playcount: string } };
 		expect(infoBody.user.name).toBe('lfmuser');
 		expect(Number(infoBody.user.playcount)).toBeGreaterThanOrEqual(2);
+
+		// Mutating/auth methods via GET must be rejected with 405
+		const getAuthUrl = new URL(
+			'https://fediscrobble.app/2.0/?method=auth.getMobileSession&username=lfmuser&password=secret&format=json'
+		);
+		const getAuthRes = await audioscrobblerGet({
+			request: new Request(getAuthUrl),
+			url: getAuthUrl
+		} as Parameters<typeof audioscrobblerGet>[0]);
+		expect(getAuthRes.status).toBe(405);
+
+		// Unsupported method returns Last.fm error code 3
+		const badMethodReq = makeFormRequest({ method: 'does.not.exist', format: 'json' });
+		const badMethodRes = await audioscrobblerPost({
+			request: badMethodReq,
+			url: new URL(badMethodReq.url)
+		} as Parameters<typeof audioscrobblerPost>[0]);
+		expect(((await badMethodRes.json()) as { error: number }).error).toBe(3);
 	});
 });

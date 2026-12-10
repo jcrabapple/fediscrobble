@@ -26,14 +26,15 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		size,
 		period,
 		showLabels,
-		includeFollowersOnly: false
+		publicOnly: true
 	});
 
 	if (collage.albums.length === 0) {
-		error(400, 'No public or unlisted album plays found for this period');
+		error(400, 'No public album plays found for this period');
 	}
 
 	const result = await publishCollageToFediverse({
+		actorId: locals.user.actor.id,
 		username: locals.user.account.username,
 		instanceDomain: locals.user.account.instanceDomain,
 		accessToken: locals.user.account.accessToken,

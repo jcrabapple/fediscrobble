@@ -68,19 +68,22 @@ flowchart LR
 #### E. The Social Listening Club (Web Interface)
 
 - **Club (`/`)**: Live real-time **Just played** stream (powered by Server-Sent Events so new spins appear live without refreshing), weekly top album sleeves, tabbed weekly rankings (**Top artists**, **Top tracks**, **Active listeners**), and your personal player setup console.
-- **Your Profile (`/users/{username}` and `/@{username}`)**: Shows what you are spinning right now, your total spins, listening streaks and milestones, `7 days` / `30 days` / `All time` top albums and artists, **Current rotation** (a curated 10-album record shelf federated as an ActivityStreams `OrderedCollection`), recent spins, and your **Listening studio & tools** tabs.
-- **Listening room (`/friends`)**: A live turntable view showing everyone you follow (local users, remote ActivityPub music actors, or pulled Bluesky/`teal.fm` friends) who is playing a song right now, plus their recent spins.
+- **Your Profile (`/users/{username}` and `/@{username}`)**: Shows what you are spinning right now, your total spins, listening streaks and milestones, `7 days` / `30 days` / `All time` top albums and artists, **Current rotation** (a curated 10-album record shelf federated as an ActivityStreams `OrderedCollection`), liked tracks (`/@{username}/likes`), and recent spins.
+- **Settings (`/settings`)**: Dedicated owner workspace for privacy & follow-approval controls, scrobble tokens, Mastodon `rel="me"` pills & embed snippets, album collages & Sunday weekly digests, Last.fm import/export, ATProto (`teal.fm`) mirroring, and ActivityPub `Move` migration.
+- **Listening room (`/friends`)**: A live turntable view showing everyone you follow (local users, remote ActivityPub music actors, or pulled Bluesky/`teal.fm` friends) who is playing a song right now, their recent spins, and your **Followers & requests** approval queue.
 - **Taste match (`/compare`)**: Compares your 30-day or all-time listening history with any local or federated listener, calculating a `0–100%` compatibility score, shared favorite artists and albums, and _"Fresh picks"_ from their crate that you haven't played yet.
 
 #### F. Privacy Scopes, ATProto Bridge & Data Ownership
 
-- **Three visibility scopes** (set your default on the home page):
+- **Three visibility scopes** (set your default on the home page or in **Settings**):
 
-  | Scope              | Shows on your profile & to friends? | Shows in global Club feed, charts & relays? | Shows in public APIs, badges, collages & post pills? |
-  | :----------------- | :---------------------------------- | :------------------------------------------ | :--------------------------------------------------- |
-  | **Public**         | Yes                                 | Yes                                         | Yes                                                  |
-  | **Unlisted**       | Yes                                 | No                                          | Yes (direct lookup only)                             |
-  | **Followers only** | Accepted followers & yourself only  | **Never**                                   | **Never** (strictly excluded)                        |
+  | Scope              | Shows on your profile & to friends? | Shows in global Club feed, charts & relays? | Shows in direct CORS API/pills? | Included in public collage/digest posts? |
+  | :----------------- | :---------------------------------- | :------------------------------------------ | :------------------------------ | :--------------------------------------- |
+  | **Public**         | Yes                                 | Yes                                         | Yes                             | Yes                                      |
+  | **Unlisted**       | Yes                                 | No                                          | Yes (direct lookup only)        | No (public plays only)                   |
+  | **Followers only** | Accepted followers & yourself only  | **Never**                                   | **Never** (strictly excluded)   | **Never**                                |
+
+  Switching to **Followers only** automatically enables **Require follow approval** (`manuallyApprovesFollowers`), so new followers wait in your **Listening room** approval queue before they can see private plays or likes.
 
 - **Two-way Bluesky / `teal.fm` bridge**: Optionally sync `fm.teal.feed.play` records inbound from — and/or outbound to — your ATProto Personal Data Server (PDS), with built-in echo-loop prevention.
 - **Full data portability & migration**: Quietly import historical plays from a **Last.fm CSV** or the **Last.fm API** (without flooding followers), export your complete archive anytime as **ListenBrainz JSON** or **ActivityStreams 2.0 JSON-LD**, or migrate followers between instances using standard ActivityPub `Move` (`alsoKnownAs` / `movedTo`).
@@ -95,8 +98,8 @@ You do not need to install any new server software to use FediScrobble — you c
 
 1. Open **[fediscrobble.app](https://fediscrobble.app)**.
 2. Type your full Fediverse handle into the sign-in box (for example, `@alex@mastodon.social`) and click **Sign in with Fediverse**.
-3. Click **Authorize** on your home server when prompted. You will land back on FediScrobble signed in.
-4. _(Optional)_ Choose your **Default play scope** (`Public`, `Unlisted`, or `Followers only`) in the top card.
+3. Click **Authorize** on your home server when prompted (requests `read:accounts read:follows write:statuses write:media` so opt-in spin shares and album collages work without a second OAuth prompt). You will land back on FediScrobble signed in.
+4. _(Optional)_ Choose your **Default play scope** (`Public`, `Unlisted`, or `Followers only`) in the top card or under **Settings**.
 
 ### Step 2: Generate your personal Scrobble Token
 
@@ -157,7 +160,7 @@ journal = /var/cache/mpdscribble/fediscrobble.journal
 
 To let Fediverse apps like **[Solarium](https://solarium.social)** show your live song on your profile and what you were listening to on new posts:
 
-1. Click your username in the top-right corner of FediScrobble, scroll to **Listening studio & tools**, and open the **Mastodon pill & embeds** tab.
+1. Open **Settings** (`/settings`) in the top navigation bar and choose the **Mastodon pill & embeds** tab.
 2. Click **Copy profile link** (it looks like `https://fediscrobble.app/@yourname`).
 3. Open **Edit Profile** on Mastodon (or GoToSocial / Sharkey) and add a new **Profile Metadata** row:
    - **Label**: `FediScrobble`
@@ -167,12 +170,10 @@ To let Fediverse apps like **[Solarium](https://solarium.social)** show your liv
 
 ### Step 5: Bring in your history, curate your shelf & share collages _(Optional)_
 
-On your FediScrobble profile page:
-
-- **Curate your Current rotation**: Add up to 10 albums you're loving right now, with optional short liner notes.
-- **Post an album collage or enable Sunday digests**: Under **Listening studio & tools → Collage & digest**, preview a `3×3`, `4×4`, or `5×5` grid, download it as a PNG, post it straight to Mastodon, or check **Enable weekly digest** for an automatic Sunday recap.
-- **Import your old Last.fm plays**: Under **Import & export**, upload a Last.fm CSV export or enter your Last.fm username to pull historical plays quietly (imports never spam followers or live streams).
-- **Bridge Bluesky / `teal.fm`**: Under **Bridges & migration**, enter your Bluesky handle (plus an ATProto App Password if you want outbound mirroring) to sync `fm.teal.feed.play` plays both ways.
+- **Curate your Current rotation** (on your profile page): Add up to 10 albums you're loving right now, with optional short liner notes.
+- **Post an album collage or enable Sunday digests** (**Settings → Collage & digest**): Preview a `3×3`, `4×4`, or `5×5` grid, download it as a PNG, post it straight to Mastodon, or check **Enable weekly digest** for an automatic Sunday recap.
+- **Import your old Last.fm plays** (**Settings → Import & export**): Upload a Last.fm CSV export or enter your Last.fm username to pull historical plays quietly (imports never spam followers or live streams), or export ListenBrainz JSON / AS2 JSON-LD anytime.
+- **Bridge Bluesky / `teal.fm`** (**Settings → Bridges & migration**): Enter your Bluesky handle (plus an ATProto App Password if you want outbound mirroring) to sync `fm.teal.feed.play` plays both ways, or start an ActivityPub `Move` migration.
 
 ---
 
@@ -340,7 +341,7 @@ The container automatically applies SQLite schema updates (`drizzle-kit push --f
 | `ORIGIN`            | **Yes**        | Must match `PUBLIC_ORIGIN` in production so SvelteKit's Node server trusts incoming HTTPS requests behind your reverse proxy.                                                                                                  |
 | `ENCRYPTION_KEY`    | **Yes (prod)** | A 64-character hex secret (`openssl rand -hex 32`) used to encrypt stored OAuth tokens, OAuth client secrets, and ATProto app passwords (`AES-256-GCM`).                                                                       |
 | `ALLOWED_INSTANCES` | Optional       | Comma-separated list of Fediverse domains allowed to sign in (for example `dmv.community,*.example.org`). Leave empty to let any public Fediverse server sign in.                                                              |
-| `ADMIN_HANDLES`     | Optional       | Comma-separated Fediverse handles allowed to add or remove instance-wide ActivityPub Music Relays (for example `@you@dmv.community`). Defaults to the first account created on the node.                                       |
+| `ADMIN_HANDLES`     | Optional       | Comma-separated Fediverse handles allowed to add or remove instance-wide ActivityPub Music Relays (for example `@you@dmv.community`). Alternatively set `ADMIN_USERNAMES` or `SINGLE_USER_MODE=1` on personal nodes.           |
 | `CRON_SECRET`       | Optional       | Secret bearer token if you want an external cron job or [`deploy/systemd/fediscrobble-digest.timer`](deploy/systemd/fediscrobble-digest.timer) to call `POST /api/cron/weekly-digest` (in addition to the built-in scheduler). |
 | `LASTFM_API_KEY`    | Optional       | Optional server-wide Last.fm API key so users can import Last.fm history by username without needing their own key.                                                                                                            |
 | `BODY_SIZE_LIMIT`   | Optional       | Max HTTP upload size for Last.fm CSV imports (`12M` recommended in production).                                                                                                                                                |
@@ -367,7 +368,7 @@ All public endpoints exclude `followers`-only plays:
 | `GET /api/v1/actors/{handle}/now-playing`                        | Live playing track (`playing`, `track`, `artist`, `album`, `cover_url`, `url`)              |
 | `GET /api/v1/actors/{handle}/at?ts={iso8601}&window=300`         | Track playing within `±window` seconds (`60–900`) of a post timestamp                       |
 | `POST /api/v1/actors/{handle}/at`                                | Batched post-time lookup (`{ timestamps: string[], window?: number }`, up to 50 timestamps) |
-| `GET /api/v1/actors/{handle}/top?period=7d\|30d\|all`            | Public top artists, albums, and total spin count                                            |
+| `GET /api/v1/actors/{handle}/top?period=7d\|30d\|all&limit=10`   | Public top artists, albums, tracks (`top_tracks`), and total spin count (`limit` 1–25)      |
 | `GET /api/v1/actors/{handle}/badge.svg`                          | Embeddable live SVG listening badge for READMEs and personal websites                       |
 | `GET /api/v1/actors/{handle}/collage.png?size=3\|4\|5&period=7d` | Generated PNG album-cover grid (includes `X-Alt-Text` response header)                      |
 | `GET /api/v1/taste/compare?a={h1}&b={h2}&period=30d\|all`        | Taste compatibility percentage, shared artists/albums, and recommendations                  |
@@ -407,7 +408,7 @@ Authenticate write (and owner-scoped read) calls with `Authorization: Token <scr
 - **ActivityPub**: Fedify 2.x (`@fedify/fedify`, `@fedify/vocab`, `@fedify/sveltekit`, `@fedify/sqlite`)
 - **Database**: SQLite (`WAL` mode, `busy_timeout = 5000`) shared by Drizzle ORM (`better-sqlite3`) and Fedify's `SqliteKvStore` / `SqliteMessageQueue` (`node:sqlite`)
 - **Collages**: Satori + `@resvg/resvg-js` + bundled `@fontsource/inter`
-- **Testing & Quality**: Vitest (13 suites, 54 tests against isolated `./data/test.db`), `svelte-check`, ESLint, Prettier
+- **Testing & Quality**: Vitest (13 suites, 65 tests against isolated `./data/test.db`), `svelte-check`, ESLint, Prettier
 
 ```bash
 cp .env.example .env

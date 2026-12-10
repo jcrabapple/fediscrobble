@@ -32,4 +32,16 @@ describe('metadata normalization', () => {
 
 		expect(normalizeTrackKey('!!!', 'Chk Chk Chk')).not.toBe('::chk chk chk');
 	});
+
+	it('resists ReDoS on adversarial bracketed edition strings', () => {
+		const adversarial = `Track (${' live'.repeat(2000)}`;
+		const start = performance.now();
+		const cleaned = stripEditionSuffixes(adversarial);
+		const elapsedMs = performance.now() - start;
+
+		expect(elapsedMs).toBeLessThan(100);
+		expect(cleaned.length).toBeGreaterThan(0);
+		expect(stripEditionSuffixes('Song Name (Live at Red Rocks)')).toBe('Song Name');
+		expect(stripEditionSuffixes('Song Name [2024 Remaster]')).toBe('Song Name');
+	});
 });

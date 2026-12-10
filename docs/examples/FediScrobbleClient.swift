@@ -230,23 +230,62 @@ public actor FediScrobbleClient {
     private let session: URLSession
     private let windowSeconds: Int
     private let originBackoffSeconds: TimeInterval
+    private let maxCacheEntries: Int
     private var atCache: [String: CacheEntry] = [:]
     private var nowPlayingCache: [String: CacheEntry] = [:]
     private var originBackoffUntil: [String: Date] = [:]
 
-    public init(timeoutSeconds: TimeInterval = 2.5, windowSeconds: Int = 300, originBackoffSeconds: TimeInterval = 60) {
+    public init(
+        timeoutSeconds: TimeInterval = 2.5,
+        windowSeconds: Int = 300,
+        originBackoffSeconds: TimeInterval = 60,
+        maxCacheEntries: Int = 2000
+    ) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutSeconds
         config.timeoutIntervalForResource = timeoutSeconds + 1
         self.session = URLSession(configuration: config)
         self.windowSeconds = windowSeconds
         self.originBackoffSeconds = originBackoffSeconds
+        self.maxCacheEntries = maxCacheEntries
     }
 
     public func clearCache() {
         atCache.removeAll()
         nowPlayingCache.removeAll()
         originBackoffUntil.removeAll()
+    }
+
+    private func sanitizeHttpURL(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http") else { return nil }
+        return parsed.absoluteString
+    }
+
+    private func parseISO8601(_ ts: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: ts) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: ts)
+    }
+
+    private func cacheTTL(for ts: String, now: Date) -> TimeInterval {
+        if let parsed = parseISO8601(ts), now.timeIntervalSince(parsed) > 600 {
+            return 3600
+        }
+        return 30
+    }
+
+    private func setBounded<V>(_ dict: inout [String: V], key: String, value: V) {
+        if dict.count >= maxCacheEntries && dict[key] == nil, let oldest = dict.keys.first {
+            dict.removeValue(forKey: oldest)
+        }
+        dict[key] = value
     }
 
     public func nowPlaying(for profile: FediScrobbleProfile) async -> ListeningTrack? {
@@ -277,13 +316,13 @@ public actor FediScrobbleClient {
                     track: decoded.track,
                     artist: decoded.artist,
                     album: decoded.album,
-                    coverURL: decoded.coverURL,
+                    coverURL: sanitizeHttpURL(decoded.coverURL),
                     listenedAt: nil,
                     deltaSeconds: 0,
-                    url: decoded.url ?? profile.profileURL.absoluteString
+                    url: sanitizeHttpURL(decoded.url) ?? profile.profileURL.absoluteString
                 )
                 : nil
-            nowPlayingCache[cacheKey] = CacheEntry(track: result, expiresAt: Date().addingTimeInterval(30))
+            setBounded(&nowPlayingCache, key: cacheKey, value: CacheEntry(track: result, expiresAt: Date().addingTimeInterval(30)))
             return result
         } catch {
             recordFailure(originKey)
@@ -330,12 +369,30 @@ public actor FediScrobbleClient {
                 guard http.statusCode == 200 else { continue }
 
                 let decoded = try JSONDecoder().decode(BatchResponse.self, from: data)
+                let baseURL = sanitizeHttpURL(decoded.actor?.url) ?? profile.profileURL.absoluteString
                 for ts in chunk {
                     let item = decoded.results[ts] ?? nil
-                    let valid = (item?.matched == true && item?.track != nil && item?.artist != nil) ? item : nil
-                    atCache["\(originKey)::\(profile.handle)::\(ts)"] = CacheEntry(
-                        track: valid,
-                        expiresAt: Date().addingTimeInterval(3600)
+                    let valid: ListeningTrack? =
+                        if let item, item.matched, item.track != nil, item.artist != nil {
+                            ListeningTrack(
+                                matched: item.matched,
+                                live: item.live,
+                                track: item.track,
+                                artist: item.artist,
+                                album: item.album,
+                                coverURL: sanitizeHttpURL(item.coverURL),
+                                listenedAt: item.listenedAt,
+                                deltaSeconds: item.deltaSeconds,
+                                url: sanitizeHttpURL(item.url) ?? baseURL
+                            )
+                        } else {
+                            nil
+                        }
+                    let ttl = cacheTTL(for: ts, now: now)
+                    setBounded(
+                        &atCache,
+                        key: "\(originKey)::\(profile.handle)::\(ts)",
+                        value: CacheEntry(track: valid, expiresAt: Date().addingTimeInterval(ttl))
                     )
                     output[ts] = valid
                 }
@@ -357,6 +414,6 @@ public actor FediScrobbleClient {
     }
 
     private func recordFailure(_ origin: String) {
-        originBackoffUntil[origin] = Date().addingTimeInterval(originBackoffSeconds)
+        setBounded(&originBackoffUntil, key: origin, value: Date().addingTimeInterval(originBackoffSeconds))
     }
 }

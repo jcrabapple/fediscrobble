@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
 function getEncryptionKey(): Buffer {
-	const raw = process.env.ENCRYPTION_KEY?.trim() || process.env.CRON_SECRET?.trim() || '';
+	const raw = process.env.ENCRYPTION_KEY?.trim() || '';
 	if (!raw) {
 		if (process.env.NODE_ENV === 'production') {
 			throw new Error('ENCRYPTION_KEY must be set in production');
@@ -12,7 +12,7 @@ function getEncryptionKey(): Buffer {
 }
 
 export function encryptSecret(plaintext: string): string {
-	if (!plaintext || plaintext.startsWith('v1:')) return plaintext;
+	if (!plaintext) return plaintext;
 	const key = getEncryptionKey();
 	const iv = randomBytes(12);
 	const cipher = createCipheriv('aes-256-gcm', key, iv);

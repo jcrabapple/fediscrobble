@@ -8,6 +8,7 @@ import {
 import type { ScrobbleVisibility } from '#lib/server/scrobble';
 
 const MAX_CSV_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_CSV_ROWS = 10_000;
 
 export const POST: RequestHandler = async ({ locals, request }) => {
 	if (!locals.user) {
@@ -31,6 +32,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		const entries = parseLastFmCsv(csvText);
 		if (entries.length === 0) {
 			error(400, 'No valid Last.fm scrobble rows found in CSV');
+		}
+		if (entries.length > MAX_CSV_ROWS) {
+			error(
+				413,
+				`CSV contains ${entries.length} rows; please split into batches of at most ${MAX_CSV_ROWS} rows`
+			);
 		}
 		const visRaw = formData.get('visibility');
 		const visibility: ScrobbleVisibility =
@@ -93,6 +100,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	const entries = parseLastFmCsv(body.csv);
 	if (entries.length === 0) {
 		error(400, 'No valid Last.fm scrobble rows found in CSV');
+	}
+	if (entries.length > MAX_CSV_ROWS) {
+		error(
+			413,
+			`CSV contains ${entries.length} rows; please split into batches of at most ${MAX_CSV_ROWS} rows`
+		);
 	}
 
 	const result = await importLastFmEntries(locals.user.actor.id, entries, visibility);

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
@@ -9,6 +9,7 @@ import { buildRotationOrderedCollection, getRotationCrate } from '#lib/server/ta
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
 export const GET: RequestHandler = async ({ params, url }) => {
+	const lowerId = params.identifier.trim().toLowerCase();
 	const [row] = await db
 		.select({
 			actor: actors,
@@ -16,7 +17,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 		})
 		.from(localAccounts)
 		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-		.where(eq(localAccounts.username, params.identifier))
+		.where(sql`lower(${localAccounts.username}) = ${lowerId}`)
 		.limit(1);
 
 	if (!row) {

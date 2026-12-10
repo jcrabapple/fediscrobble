@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -135,7 +136,8 @@ object FediScrobbleDiscovery {
 class FediScrobbleClient(
     private val timeoutMs: Int = 2500,
     private val windowSeconds: Int = 300,
-    private val originBackoffMs: Long = 60_000L
+    private val originBackoffMs: Long = 60_000L,
+    private val maxCacheEntries: Int = 2000
 ) {
     private data class CacheEntry(val track: ListeningTrack?, val expiresAtMs: Long)
 
@@ -149,6 +151,40 @@ class FediScrobbleClient(
         originBackoffUntil.clear()
     }
 
+    private fun optNonNullString(json: JSONObject, key: String): String? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optString(key).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizeHttpUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val uri = URI(raw.trim())
+            val scheme = uri.scheme?.lowercase()
+            if (scheme == "https" || scheme == "http") uri.toASCIIString() else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun <V> putBounded(map: ConcurrentHashMap<String, V>, key: String, value: V) {
+        if (map.size >= maxCacheEntries && !map.containsKey(key)) {
+            val oldest = map.keys.firstOrNull()
+            if (oldest != null) map.remove(oldest)
+        }
+        map[key] = value
+    }
+
+    private fun atTtlMs(ts: String, nowMs: Long): Long {
+        val parsedMs = try {
+            Instant.parse(ts).toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
+        val isHistorical = parsedMs != null && (nowMs - parsedMs) > 10 * 60_000L
+        return if (isHistorical) 3_600_000L else 30_000L
+    }
+
     fun getNowPlaying(profile: FediScrobbleProfile): ListeningTrack? {
         val origin = profile.origin.trimEnd('/')
         val key = "$origin::${profile.handle}"
@@ -156,9 +192,10 @@ class FediScrobbleClient(
         nowPlayingCache[key]?.let { if (it.expiresAtMs > now) return it.track }
         if (isBackedOff(origin)) return null
 
+        var conn: HttpURLConnection? = null
         return try {
             val url = URL("$origin/api/v1/actors/${URLEncoder.encode(profile.handle, "UTF-8")}/now-playing")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 requestMethod = "GET"
@@ -166,26 +203,30 @@ class FediScrobbleClient(
             if (conn.responseCode >= 500) { recordFailure(origin); return null }
             if (conn.responseCode != 200) return null
 
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
-            val track = if (json.optBoolean("playing") && json.has("track") && json.has("artist")) {
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val trackName = optNonNullString(json, "track")
+            val artistName = optNonNullString(json, "artist")
+            val track = if (json.optBoolean("playing") && trackName != null && artistName != null) {
                 ListeningTrack(
                     matched = true,
                     live = true,
-                    track = json.getString("track"),
-                    artist = json.getString("artist"),
-                    album = json.optString("album").takeIf { it.isNotEmpty() },
-                    coverUrl = json.optString("cover_url").takeIf { it.isNotEmpty() },
+                    track = trackName,
+                    artist = artistName,
+                    album = optNonNullString(json, "album"),
+                    coverUrl = sanitizeHttpUrl(optNonNullString(json, "cover_url")),
                     listenedAt = null,
                     deltaSeconds = 0,
-                    url = json.optString("url").ifEmpty { profile.profileUrl }
+                    url = sanitizeHttpUrl(optNonNullString(json, "url")) ?: profile.profileUrl
                 )
             } else null
 
-            nowPlayingCache[key] = CacheEntry(track, now + 30_000L)
+            putBounded(nowPlayingCache, key, CacheEntry(track, now + 30_000L))
             track
         } catch (_: Exception) {
             recordFailure(origin)
             null
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -208,6 +249,7 @@ class FediScrobbleClient(
         if (missing.isEmpty() || isBackedOff(origin)) return output
 
         for (chunk in missing.chunked(50)) {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("$origin/api/v1/actors/${URLEncoder.encode(profile.handle, "UTF-8")}/at")
                 val payload = JSONObject()
@@ -215,7 +257,7 @@ class FediScrobbleClient(
                     .put("window", windowSeconds)
                     .toString()
 
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
                     requestMethod = "POST"
@@ -227,31 +269,37 @@ class FediScrobbleClient(
                 if (conn.responseCode >= 500) { recordFailure(origin); break }
                 if (conn.responseCode != 200) continue
 
-                val body = JSONObject(conn.inputStream.bufferedReader().readText())
-                val baseUrl = body.optJSONObject("actor")?.optString("url")?.ifEmpty { null } ?: profile.profileUrl
+                val body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val actorUrl = body.optJSONObject("actor")?.let { optNonNullString(it, "url") }
+                val baseUrl = sanitizeHttpUrl(actorUrl) ?: profile.profileUrl
                 val results = body.optJSONObject("results") ?: continue
 
                 for (ts in chunk) {
                     val item = results.optJSONObject(ts)
-                    val track = if (item != null && item.optBoolean("matched") && item.has("track") && item.has("artist")) {
+                    val trackName = item?.let { optNonNullString(it, "track") }
+                    val artistName = item?.let { optNonNullString(it, "artist") }
+                    val track = if (item != null && item.optBoolean("matched") && trackName != null && artistName != null) {
                         ListeningTrack(
                             matched = true,
                             live = item.optBoolean("live", false),
-                            track = item.getString("track"),
-                            artist = item.getString("artist"),
-                            album = item.optString("album").takeIf { it.isNotEmpty() },
-                            coverUrl = item.optString("cover_url").takeIf { it.isNotEmpty() },
-                            listenedAt = item.optString("listened_at").takeIf { it.isNotEmpty() },
+                            track = trackName,
+                            artist = artistName,
+                            album = optNonNullString(item, "album"),
+                            coverUrl = sanitizeHttpUrl(optNonNullString(item, "cover_url")),
+                            listenedAt = optNonNullString(item, "listened_at"),
                             deltaSeconds = if (item.has("delta_seconds") && !item.isNull("delta_seconds")) item.getInt("delta_seconds") else null,
-                            url = item.optString("url").ifEmpty { baseUrl }
+                            url = sanitizeHttpUrl(optNonNullString(item, "url")) ?: baseUrl
                         )
                     } else null
-                    atCache["$origin::${profile.handle}::$ts"] = CacheEntry(track, now + 3_600_000L)
+                    val ttlMs = atTtlMs(ts, now)
+                    putBounded(atCache, "$origin::${profile.handle}::$ts", CacheEntry(track, now + ttlMs))
                     output[ts] = track
                 }
             } catch (_: Exception) {
                 recordFailure(origin)
                 break
+            } finally {
+                conn?.disconnect()
             }
         }
         return output
@@ -267,6 +315,6 @@ class FediScrobbleClient(
     }
 
     private fun recordFailure(origin: String) {
-        originBackoffUntil[origin] = System.currentTimeMillis() + originBackoffMs
+        putBounded(originBackoffUntil, origin, System.currentTimeMillis() + originBackoffMs)
     }
 }

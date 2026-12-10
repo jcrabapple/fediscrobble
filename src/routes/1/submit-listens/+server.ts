@@ -54,12 +54,18 @@ function extractDurationMs(info?: ListenBrainzAdditionalInfo): number | null {
 
 function parseListenedAtEpoch(raw: unknown): Date | null {
 	if (raw === undefined || raw === null) return new Date();
-	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+	if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null;
 	const ms = raw > 1e11 ? raw : raw * 1000;
 	const date = new Date(ms);
 	if (Number.isNaN(date.getTime())) return null;
 	const maxFutureMs = Date.now() + 10 * 60 * 1000;
 	return date.getTime() > maxFutureMs ? new Date() : date;
+}
+
+function cleanOptionalMbid(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	return trimmed ? trimmed : null;
 }
 
 export const POST: RequestHandler = async ({ request, url }) => {
@@ -141,10 +147,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName: meta.track_name,
 			albumName: typeof meta.release_name === 'string' ? meta.release_name : '',
 			durationMs: extractDurationMs(meta.additional_info),
-			releaseMbid:
-				typeof meta.additional_info?.release_mbid === 'string'
-					? meta.additional_info.release_mbid
-					: null,
+			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
 			visibility: defaultVisibility
 		});
 		return json(
@@ -196,19 +199,13 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName: meta.track_name,
 			albumName: typeof meta.release_name === 'string' ? meta.release_name : '',
 			durationMs: extractDurationMs(meta.additional_info),
-			releaseMbid:
-				typeof meta.additional_info?.release_mbid === 'string'
-					? meta.additional_info.release_mbid
-					: null,
-			recordingMbid:
-				typeof meta.additional_info?.recording_mbid === 'string'
-					? meta.additional_info.recording_mbid
-					: null,
+			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
+			recordingMbid: cleanOptionalMbid(meta.additional_info?.recording_mbid),
 			listenedAt,
 			source:
 				typeof meta.additional_info?.submission_client === 'string' &&
 				meta.additional_info.submission_client.trim()
-					? meta.additional_info.submission_client
+					? meta.additional_info.submission_client.trim().slice(0, 80)
 					: 'listenbrainz'
 		});
 	}

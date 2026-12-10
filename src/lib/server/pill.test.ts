@@ -140,6 +140,15 @@ describe('Post-time /api/v1/actors/{handle}/at endpoint', () => {
 		};
 		expect(body.results['2026-12-08T15:01:00Z']?.track).toBe('Roygbiv');
 		expect(body.results['2026-12-08T11:00:00Z']).toBeNull();
+
+		// Extreme out-of-range timestamps must be rejected with 400
+		const extremeRes = await getAtRoute({
+			params: { handle: 'pilluser' },
+			url: new URL(
+				'https://fediscrobble.app/api/v1/actors/pilluser/at?ts=1970-01-01T00:00:00Z,2099-01-01T00:00:00Z'
+			)
+		} as Parameters<typeof getAtRoute>[0]);
+		expect(extremeRes.status).toBe(400);
 	});
 });
 
@@ -220,6 +229,18 @@ describe('fediscrobble-pill open-source client SDK', () => {
 				[{ name: 'Listening', value: 'https://fediscrobble.app/users/jason' }],
 				{ requireVerified: true }
 			)
+		).toBeNull();
+
+		// Malformed percent-encoding in URL must not throw URIError
+		expect(() =>
+			discoverFediScrobbleProfile([
+				{ name: 'Listening', value: '<a href="https://fediscrobble.app/@100%">@100%</a>' }
+			])
+		).not.toThrow();
+		expect(
+			discoverFediScrobbleProfile([
+				{ name: 'Listening', value: '<a href="https://fediscrobble.app/@100%">@100%</a>' }
+			])
 		).toBeNull();
 	});
 
@@ -366,5 +387,12 @@ describe('fediscrobble-pill open-source client SDK', () => {
 			handle: 'alice'
 		});
 		expect(sanitized?.url).toBe('https://music.example.org/users/alice');
+	});
+
+	it('keeps static/sdk/fediscrobble-pill.js exports in parity with packages/fediscrobble-pill/index.ts', async () => {
+		const tsMod = await import('../../../packages/fediscrobble-pill/index');
+		const jsUrl = new URL('../../../static/sdk/fediscrobble-pill.js', import.meta.url).href;
+		const jsMod = (await import(/* @vite-ignore */ jsUrl)) as Record<string, unknown>;
+		expect(Object.keys(jsMod).sort()).toEqual(Object.keys(tsMod).sort());
 	});
 });

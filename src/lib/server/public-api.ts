@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
-import { getPublicOrigin } from './federation';
+import { INSTANCE_ACTOR_IDENTIFIER, getPublicOrigin } from './federation';
 
 export const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
@@ -48,6 +48,10 @@ export async function resolvePublicActor(rawHandle: string): Promise<{
 	const parts = withoutLeadingAt.split('@');
 	const localHost = new URL(getPublicOrigin()).host.toLowerCase();
 
+	if (parts[0].toLowerCase() === INSTANCE_ACTOR_IDENTIFIER) {
+		return null;
+	}
+
 	if (parts.length === 1 || (parts.length === 2 && parts[1].toLowerCase() === localHost)) {
 		const candidateUsername = parts[0].toLowerCase();
 		const [localMatch] = await db
@@ -90,12 +94,16 @@ export async function resolvePublicActor(rawHandle: string): Promise<{
 }
 
 function escapeXml(text: string): string {
-	return text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
+	return (
+		text
+			// eslint-disable-next-line no-control-regex
+			.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;')
+			.replace(/'/g, '&apos;')
+	);
 }
 
 function truncateBadge(text: string, maxLen: number): string {

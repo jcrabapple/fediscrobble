@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { blob, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const actors = sqliteTable(
 	'actors',
@@ -28,26 +28,34 @@ export const actors = sqliteTable(
 	(table) => [index('actors_handle_idx').on(table.handle)]
 );
 
-export const localAccounts = sqliteTable('local_accounts', {
-	actorId: text('actor_id')
-		.primaryKey()
-		.references(() => actors.id, { onDelete: 'cascade' }),
-	username: text('username').notNull().unique(),
-	instanceDomain: text('instance_domain').notNull(),
-	mastodonAccountId: text('mastodon_account_id'),
-	mastodonActorUri: text('mastodon_actor_uri').notNull().unique(),
-	accessToken: text('access_token').notNull(),
-	scrobbleTokenHash: text('scrobble_token_hash'),
-	defaultVisibility: text('default_visibility').notNull().default('public'),
-	prefsJson: text('prefs_json').notNull().default('{}'),
-	createdAt: integer('created_at', { mode: 'timestamp_ms' })
-		.notNull()
-		.$defaultFn(() => new Date())
-});
+export const localAccounts = sqliteTable(
+	'local_accounts',
+	{
+		actorId: text('actor_id')
+			.primaryKey()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		username: text('username').notNull().unique(),
+		instanceDomain: text('instance_domain').notNull(),
+		mastodonAccountId: text('mastodon_account_id'),
+		mastodonActorUri: text('mastodon_actor_uri').notNull().unique(),
+		accessToken: text('access_token').notNull(),
+		scrobbleTokenHash: text('scrobble_token_hash'),
+		defaultVisibility: text('default_visibility').notNull().default('public'),
+		requireFollowApproval: integer('require_follow_approval', { mode: 'boolean' })
+			.notNull()
+			.default(false),
+		prefsJson: text('prefs_json').notNull().default('{}'),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [uniqueIndex('local_accounts_token_hash_idx').on(table.scrobbleTokenHash)]
+);
 
 export const oauthApps = sqliteTable('oauth_apps', {
 	instanceDomain: text('instance_domain').primaryKey(),
 	redirectUri: text('redirect_uri').notNull().default(''),
+	scopes: text('scopes').notNull().default(''),
 	clientId: text('client_id').notNull(),
 	clientSecret: text('client_secret').notNull(),
 	createdAt: integer('created_at', { mode: 'timestamp_ms' })
@@ -62,13 +70,20 @@ export const oauthStates = sqliteTable('oauth_states', {
 	expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
 });
 
-export const sessions = sqliteTable('sessions', {
-	id: text('id').primaryKey(),
-	actorId: text('actor_id')
-		.notNull()
-		.references(() => actors.id, { onDelete: 'cascade' }),
-	expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
-});
+export const sessions = sqliteTable(
+	'sessions',
+	{
+		id: text('id').primaryKey(),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [
+		index('sessions_actor_idx').on(table.actorId),
+		index('sessions_expires_idx').on(table.expiresAt)
+	]
+);
 
 export const apFollows = sqliteTable(
 	'ap_follows',
@@ -83,11 +98,16 @@ export const apFollows = sqliteTable(
 			.notNull()
 			.references(() => actors.id, { onDelete: 'cascade' }),
 		state: text('state').notNull().default('accepted'),
+		followActivityUri: text('follow_activity_uri'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.$defaultFn(() => new Date())
 	},
-	(table) => [uniqueIndex('ap_follows_pair_idx').on(table.followerActorId, table.targetActorId)]
+	(table) => [
+		uniqueIndex('ap_follows_pair_idx').on(table.followerActorId, table.targetActorId),
+		index('ap_follows_target_state_idx').on(table.targetActorId, table.state),
+		index('ap_follows_activity_uri_idx').on(table.followActivityUri)
+	]
 );
 
 export const relaySubscriptions = sqliteTable('relay_subscriptions', {
@@ -96,6 +116,7 @@ export const relaySubscriptions = sqliteTable('relay_subscriptions', {
 		.$defaultFn(() => crypto.randomUUID()),
 	relayUri: text('relay_uri').notNull().unique(),
 	inboxUri: text('inbox_uri').notNull(),
+	state: text('state').notNull().default('accepted'),
 	enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
 	createdAt: integer('created_at', { mode: 'timestamp_ms' })
 		.notNull()
@@ -117,7 +138,10 @@ export const releases = sqliteTable(
 		artworkCheckedAt: integer('artwork_checked_at', { mode: 'timestamp_ms' }),
 		metadataJson: text('metadata_json').notNull().default('{}')
 	},
-	(table) => [uniqueIndex('releases_norm_idx').on(table.normalizedKey)]
+	(table) => [
+		uniqueIndex('releases_norm_idx').on(table.normalizedKey),
+		index('releases_mbid_idx').on(table.mbid)
+	]
 );
 
 export const scrobbles = sqliteTable(
@@ -139,12 +163,17 @@ export const scrobbles = sqliteTable(
 		visibility: text('visibility').notNull().default('public'),
 		source: text('source').notNull().default('listenbrainz'),
 		listenedAt: integer('listened_at', { mode: 'timestamp_ms' }).notNull(),
-		apActivityUri: text('ap_activity_uri')
+		apActivityUri: text('ap_activity_uri'),
+		atprotoUri: text('atproto_uri')
 	},
 	(table) => [
 		index('scrobbles_actor_time_idx').on(table.actorId, table.listenedAt),
 		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
-		uniqueIndex('scrobbles_ap_uri_idx').on(table.apActivityUri)
+		index('scrobbles_vis_time_idx').on(table.visibility, table.listenedAt),
+		index('scrobbles_release_idx').on(table.releaseId),
+		index('scrobbles_actor_rec_mbid_idx').on(table.actorId, table.recordingMbid),
+		uniqueIndex('scrobbles_ap_uri_idx').on(table.apActivityUri),
+		uniqueIndex('scrobbles_atproto_uri_idx').on(table.atprotoUri)
 	]
 );
 
@@ -152,6 +181,7 @@ export const nowPlaying = sqliteTable('now_playing', {
 	actorId: text('actor_id')
 		.primaryKey()
 		.references(() => actors.id, { onDelete: 'cascade' }),
+	releaseId: text('release_id').references(() => releases.id, { onDelete: 'set null' }),
 	trackName: text('track_name').notNull(),
 	artistName: text('artist_name').notNull(),
 	albumName: text('album_name').notNull().default(''),
@@ -208,15 +238,19 @@ export const mirrors = sqliteTable(
 	(table) => [uniqueIndex('mirrors_actor_provider_idx').on(table.actorId, table.provider)]
 );
 
-export const lastfmSessions = sqliteTable('lastfm_sessions', {
-	keyHash: text('key_hash').primaryKey(),
-	actorId: text('actor_id')
-		.notNull()
-		.references(() => actors.id, { onDelete: 'cascade' }),
-	createdAt: integer('created_at', { mode: 'timestamp_ms' })
-		.notNull()
-		.$defaultFn(() => new Date())
-});
+export const lastfmSessions = sqliteTable(
+	'lastfm_sessions',
+	{
+		keyHash: text('key_hash').primaryKey(),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [index('lastfm_sessions_actor_idx').on(table.actorId)]
+);
 
 export const trackFeedback = sqliteTable(
 	'track_feedback',
@@ -227,6 +261,7 @@ export const trackFeedback = sqliteTable(
 		actorId: text('actor_id')
 			.notNull()
 			.references(() => actors.id, { onDelete: 'cascade' }),
+		releaseId: text('release_id').references(() => releases.id, { onDelete: 'set null' }),
 		normalizedTrackKey: text('normalized_track_key').notNull(),
 		trackName: text('track_name').notNull(),
 		artistName: text('artist_name').notNull(),
@@ -236,12 +271,55 @@ export const trackFeedback = sqliteTable(
 		recordingMsid: text('recording_msid').notNull(),
 		releaseMbid: text('release_mbid'),
 		score: integer('score').notNull().default(1),
+		visibility: text('visibility').notNull().default('public'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.$defaultFn(() => new Date())
 	},
 	(table) => [
 		uniqueIndex('track_feedback_actor_track_idx').on(table.actorId, table.normalizedTrackKey),
-		index('track_feedback_actor_created_idx').on(table.actorId, table.createdAt)
+		index('track_feedback_actor_created_idx').on(table.actorId, table.createdAt),
+		index('track_feedback_actor_score_created_idx').on(table.actorId, table.score, table.createdAt),
+		index('track_feedback_actor_msid_idx').on(table.actorId, table.recordingMsid),
+		index('track_feedback_actor_mbid_idx').on(table.actorId, table.recordingMbid)
 	]
+);
+
+export const apNotes = sqliteTable(
+	'ap_notes',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		contentHtml: text('content_html').notNull(),
+		attachmentUrl: text('attachment_url'),
+		attachmentMediaType: text('attachment_media_type'),
+		attachmentAlt: text('attachment_alt'),
+		visibility: text('visibility').notNull().default('public'),
+		publishedAt: integer('published_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [index('ap_notes_actor_published_idx').on(table.actorId, table.publishedAt)]
+);
+
+export const collageSnapshots = sqliteTable(
+	'collage_snapshots',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		png: blob('png', { mode: 'buffer' }).notNull(),
+		altText: text('alt_text').notNull().default(''),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [index('collage_snapshots_actor_created_idx').on(table.actorId, table.createdAt)]
 );

@@ -90,22 +90,36 @@ function isPrivateIpv6(ip: string): boolean {
 		const ipv4Num = ((words[6] << 16) | words[7]) >>> 0;
 		return isPrivateIpv4Num(ipv4Num);
 	}
-	// NAT64 well-known prefix 64:ff9b::/96
+	// NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48
+	if (words[0] === 0x0064 && words[1] === 0xff9b) {
+		if (words[2] === 0x0001) return true;
+		if (words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0) {
+			const ipv4Num = ((words[6] << 16) | words[7]) >>> 0;
+			return isPrivateIpv4Num(ipv4Num);
+		}
+	}
+	// IPv4-translated ::ffff:0:0/96
 	if (
-		words[0] === 0x0064 &&
-		words[1] === 0xff9b &&
+		words[0] === 0 &&
+		words[1] === 0 &&
 		words[2] === 0 &&
 		words[3] === 0 &&
-		words[4] === 0 &&
+		words[4] === 0xffff &&
 		words[5] === 0
 	) {
-		const ipv4Num = ((words[6] << 16) | words[7]) >>> 0;
+		return true;
+	}
+	// 6to4 2002::/16 (embeds IPv4 in words[1] & words[2])
+	if (words[0] === 0x2002) {
+		const ipv4Num = ((words[1] << 16) | words[2]) >>> 0;
 		return isPrivateIpv4Num(ipv4Num);
 	}
+	// Discard-only 100::/64
+	if (words[0] === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true;
 	// Unique local fc00::/7
 	if ((words[0] & 0xfe00) === 0xfc00) return true;
-	// Link-local fe80::/10
-	if ((words[0] & 0xffc0) === 0xfe80) return true;
+	// Link-local fe80::/10 and deprecated site-local fec0::/10
+	if ((words[0] & 0xffc0) === 0xfe80 || (words[0] & 0xffc0) === 0xfec0) return true;
 	// Multicast ff00::/8
 	if ((words[0] & 0xff00) === 0xff00) return true;
 	// Documentation 2001:db8::/32
@@ -226,6 +240,11 @@ export async function safePublicFetch(
 			const nextParsed = assertPublicHttpUrl(nextUrl, 'redirect URL');
 			await assertResolvedHostIsPublic(nextParsed.hostname, 'redirect URL');
 
+			// Refuse cross-origin redirects when a request body is attached (prevents 307/308 credential forwarding)
+			if (nextParsed.origin !== currentParsed.origin && currentInit.body !== undefined) {
+				throw new Error('Cross-origin redirect with request body is not allowed');
+			}
+
 			// Strip sensitive headers on cross-origin redirect
 			if (nextParsed.origin !== currentParsed.origin && currentInit.headers) {
 				const stripped = new Headers(currentInit.headers);
@@ -252,4 +271,37 @@ export async function safePublicFetch(
 	}
 
 	throw new Error('Too many redirects');
+}
+
+export async function readBoundedText(res: Response, maxBytes = 1_048_576): Promise<string> {
+	const declared = Number(res.headers.get('content-length') || '0');
+	if (Number.isFinite(declared) && declared > maxBytes) {
+		await res.body?.cancel().catch(() => {});
+		throw new Error(`Response exceeds maximum size (${maxBytes} bytes)`);
+	}
+	if (!res.body) return '';
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (value) {
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel().catch(() => {});
+				throw new Error(`Response exceeds maximum size (${maxBytes} bytes)`);
+			}
+			chunks.push(value);
+		}
+	}
+	return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function readBoundedJson<T = unknown>(
+	res: Response,
+	maxBytes = 1_048_576
+): Promise<T> {
+	const text = await readBoundedText(res, maxBytes);
+	return JSON.parse(text) as T;
 }

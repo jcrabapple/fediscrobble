@@ -1,8 +1,14 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
+	let profileBasePath = $derived(
+		page.url.pathname.startsWith('/@')
+			? `/@${encodeURIComponent(data.profile.username)}`
+			: `/users/${encodeURIComponent(data.profile.username)}`
+	);
 
 	function formatTimeAgo(date: Date | string): string {
 		const ms = Date.now() - new Date(date).getTime();
@@ -25,10 +31,7 @@
 	<div class="mb-6 flex flex-wrap items-center justify-between gap-4">
 		<div>
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a
-				href={`/users/${encodeURIComponent(data.profile.username)}`}
-				class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-			>
+			<a href={profileBasePath} class="fs-meta font-medium text-[var(--fs-accent)] hover:underline">
 				← Back to {data.profile.displayName || data.profile.username}
 			</a>
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
@@ -79,14 +82,13 @@
 			<nav aria-label="Likes pagination" class="mt-6 flex items-center justify-between gap-4">
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				{#if data.page > 1}
-					<a
-						href={`/users/${encodeURIComponent(data.profile.username)}/likes?page=${data.page - 1}`}
-						class="fs-btn-ghost"
-					>
+					<a href={`${profileBasePath}/likes?page=${data.page - 1}`} class="fs-btn-ghost">
 						← Previous
 					</a>
 				{:else}
-					<span class="fs-btn-ghost pointer-events-none opacity-40">← Previous</span>
+					<span aria-disabled="true" class="fs-btn-ghost pointer-events-none opacity-40">
+						← Previous
+					</span>
 				{/if}
 
 				<p class="fs-meta fs-tabular text-[var(--fs-muted)]">
@@ -94,14 +96,13 @@
 				</p>
 
 				{#if data.page < data.totalPages}
-					<a
-						href={`/users/${encodeURIComponent(data.profile.username)}/likes?page=${data.page + 1}`}
-						class="fs-btn-ghost"
-					>
+					<a href={`${profileBasePath}/likes?page=${data.page + 1}`} class="fs-btn-ghost">
 						Next →
 					</a>
 				{:else}
-					<span class="fs-btn-ghost pointer-events-none opacity-40">Next →</span>
+					<span aria-disabled="true" class="fs-btn-ghost pointer-events-none opacity-40">
+						Next →
+					</span>
 				{/if}
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</nav>

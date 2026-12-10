@@ -125,6 +125,14 @@ export function shouldShowPostListeningPill(status, prefs = DEFAULT_FEDISCROBBLE
  * - Profile metadata fields or bio links pointing to a `fediscrobble.*` host or `knownHosts`
  * - Bio links on arbitrary custom domains when immediately preceded by a `FediScrobble:` / `Scrobbling:` label
  */
+function safeDecodeURIComponent(raw) {
+    try {
+        return decodeURIComponent(raw);
+    }
+    catch {
+        return null;
+    }
+}
 export function discoverFediScrobbleProfile(fields, options = {}) {
     const knownHostSet = new Set((options.knownHosts ?? []).map(normalizeHostEntry).filter((h) => h.length > 0));
     if (fields && fields.length > 0) {
@@ -153,7 +161,9 @@ export function discoverFediScrobbleProfile(fields, options = {}) {
                 knownHostSet.has(hostLower);
             if (!matchesHint)
                 continue;
-            const handle = decodeURIComponent(pathMatch[1]);
+            const handle = safeDecodeURIComponent(pathMatch[1]);
+            if (!handle)
+                continue;
             return {
                 origin: parsed.origin,
                 handle,
@@ -183,7 +193,9 @@ export function discoverFediScrobbleProfile(fields, options = {}) {
             const matchesPrecedingLabel = BIO_LABEL_HINT_RE.test(candidate.precedingText);
             if (!matchesHost && !matchesPrecedingLabel)
                 continue;
-            const handle = decodeURIComponent(pathMatch[1]);
+            const handle = safeDecodeURIComponent(pathMatch[1]);
+            if (!handle)
+                continue;
             return {
                 origin: parsed.origin,
                 handle,
@@ -241,8 +253,21 @@ export class FediScrobbleClient {
     }
     recordOriginFailure(origin) {
         if (this.originBackoffMs > 0) {
+            if (this.originBackoffUntil.size >= MAX_CACHE_ENTRIES) {
+                const oldestKey = this.originBackoffUntil.keys().next().value;
+                if (oldestKey !== undefined)
+                    this.originBackoffUntil.delete(oldestKey);
+            }
             this.originBackoffUntil.set(origin, Date.now() + this.originBackoffMs);
         }
+    }
+    setWellKnownCache(origin, value, ttlMs) {
+        if (this.wellKnownCache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = this.wellKnownCache.keys().next().value;
+            if (oldestKey !== undefined)
+                this.wellKnownCache.delete(oldestKey);
+        }
+        this.wellKnownCache.set(origin, { value, expiresAt: Date.now() + ttlMs });
     }
     async fetchWithTimeout(input, init) {
         if (this.timeoutMs <= 0 || typeof AbortController === 'undefined') {
@@ -271,15 +296,12 @@ export class FediScrobbleClient {
             if (!res.ok) {
                 if (res.status >= 500)
                     this.recordOriginFailure(normalized);
-                this.wellKnownCache.set(normalized, { value: false, expiresAt: Date.now() + 5 * 60_000 });
+                this.setWellKnownCache(normalized, false, 5 * 60_000);
                 return false;
             }
             const body = (await res.json());
             const ok = body.software === 'fediscrobble';
-            this.wellKnownCache.set(normalized, {
-                value: ok,
-                expiresAt: Date.now() + (ok ? 60 * 60_000 : 5 * 60_000)
-            });
+            this.setWellKnownCache(normalized, ok, ok ? 60 * 60_000 : 5 * 60_000);
             return ok;
         }
         catch {
@@ -514,6 +536,9 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
         connectedCallback() {
             void this.refresh();
         }
+        disconnectedCallback() {
+            this.renderSeq++;
+        }
         attributeChangedCallback() {
             if (this.isConnected) {
                 void this.refresh();
@@ -541,14 +566,25 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
             }
             this.hidden = false;
             const label = `${track.artist} — ${track.track}`;
-            const fallbackHref = `${origin.replace(/\/+$/, '')}/users/${encodeURIComponent(handle)}`;
+            const safeOrigin = sanitizeHttpUrl(origin, '');
+            const fallbackHref = safeOrigin
+                ? `${safeOrigin.replace(/\/+$/, '')}/users/${encodeURIComponent(handle)}`
+                : '#';
             const safeHref = sanitizeHttpUrl(track.url, fallbackHref);
             const coverHtml = !hideArtwork && track.cover_url && /^https?:\/\//i.test(track.cover_url)
                 ? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
                 : `<span class="note" aria-hidden="true">&#9835;</span>`;
             this.root.innerHTML = `
 				<style>
-					:host { display: inline-block; max-width: 100%; font-family: system-ui, -apple-system, sans-serif; }
+					:host {
+						display: inline-block;
+						max-width: 100%;
+						font-family: system-ui, -apple-system, sans-serif;
+						--_fs-accent: var(--fs-pill-accent, #0f766e);
+					}
+					@media (prefers-color-scheme: dark) {
+						:host { --_fs-accent: var(--fs-pill-accent, #2dd4bf); }
+					}
 					.pill {
 						display: inline-flex;
 						align-items: center;
@@ -565,8 +601,12 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 						transition: border-color 120ms ease, background 120ms ease;
 					}
 					.pill:hover {
-						border-color: var(--fs-pill-accent, #2dd4bf);
+						border-color: var(--_fs-accent);
 						background: var(--fs-pill-bg-hover, rgba(20, 184, 166, 0.14));
+					}
+					.pill:focus-visible {
+						outline: 2px solid var(--_fs-accent);
+						outline-offset: 2px;
 					}
 					@media (prefers-reduced-motion: reduce) {
 						.pill { transition: none; }
@@ -586,7 +626,7 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 						height: 18px;
 						border-radius: 9999px;
 						background: rgba(45, 212, 191, 0.18);
-						color: var(--fs-pill-accent, #2dd4bf);
+						color: var(--_fs-accent);
 						font-size: 11px;
 						flex-shrink: 0;
 					}
@@ -596,14 +636,14 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 						white-space: nowrap;
 					}
 					.prefix { opacity: 0.72; font-weight: 500; }
-					.live-prefix { color: var(--fs-pill-accent, #2dd4bf); font-weight: 600; }
+					.live-prefix { color: var(--_fs-accent); font-weight: 600; }
 					.artist { font-weight: 600; }
 					.sep { opacity: 0.55; }
 					.live-dot {
 						width: 6px;
 						height: 6px;
 						border-radius: 9999px;
-						background: var(--fs-pill-accent, #2dd4bf);
+						background: var(--_fs-accent);
 						flex-shrink: 0;
 					}
 				</style>
@@ -612,7 +652,7 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 					href="${escapeHtml(safeHref)}"
 					target="_blank"
 					rel="noopener noreferrer"
-					aria-label="${track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"
+					aria-label="${!ts && track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"
 					title="${escapeHtml(track.album ? `${label} (${track.album})` : label)}"
 				>
 					${coverHtml}
@@ -625,6 +665,16 @@ export function registerFediScrobblePillElement(tagName = 'fediscrobble-pill', c
 					</span>
 				</a>
 			`;
+            const img = this.root.querySelector('img.cover');
+            if (img) {
+                img.addEventListener('error', () => {
+                    const fallback = document.createElement('span');
+                    fallback.className = 'note';
+                    fallback.setAttribute('aria-hidden', 'true');
+                    fallback.textContent = '\u266b';
+                    img.replaceWith(fallback);
+                }, { once: true });
+            }
         }
     }
     customElements.define(tagName, FediScrobblePillElement);

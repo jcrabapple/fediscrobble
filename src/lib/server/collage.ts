@@ -33,22 +33,22 @@ let cachedFonts: Array<{ name: string; data: Buffer; weight: 400 | 700; style: '
 
 function loadSatoriFonts() {
 	if (cachedFonts) return cachedFonts;
-	const regularPath = require.resolve('@fontsource/inter/files/inter-latin-400-normal.woff');
-	const boldPath = require.resolve('@fontsource/inter/files/inter-latin-700-normal.woff');
-	cachedFonts = [
-		{
-			name: 'Inter',
-			data: readFileSync(regularPath),
-			weight: 400,
-			style: 'normal'
-		},
-		{
-			name: 'Inter',
-			data: readFileSync(boldPath),
-			weight: 700,
-			style: 'normal'
+	const subsets = ['latin', 'latin-ext', 'cyrillic', 'greek'] as const;
+	const fonts: Array<{ name: string; data: Buffer; weight: 400 | 700; style: 'normal' }> = [];
+	for (const subset of subsets) {
+		for (const weight of [400, 700] as const) {
+			const fontPath = require.resolve(
+				`@fontsource/inter/files/inter-${subset}-${weight}-normal.woff`
+			);
+			fonts.push({
+				name: 'Inter',
+				data: readFileSync(fontPath),
+				weight,
+				style: 'normal'
+			});
 		}
-	];
+	}
+	cachedFonts = fonts;
 	return cachedFonts;
 }
 
@@ -73,22 +73,9 @@ function detectSatoriSupportedMime(buf: Buffer): string | null {
 	if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
 		return 'image/jpeg';
 	}
-	// GIF: GIF87a / GIF89a
+	// GIF: GIF87a / GIF89a (WebP is intentionally excluded because @resvg/resvg-js cannot decode WebP)
 	if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
 		return 'image/gif';
-	}
-	// WEBP: RIFF....WEBP
-	if (
-		buf[0] === 0x52 &&
-		buf[1] === 0x49 &&
-		buf[2] === 0x46 &&
-		buf[3] === 0x46 &&
-		buf[8] === 0x57 &&
-		buf[9] === 0x45 &&
-		buf[10] === 0x42 &&
-		buf[11] === 0x50
-	) {
-		return 'image/webp';
 	}
 	return null;
 }
@@ -163,11 +150,14 @@ export async function getTopAlbumsForCollage(
 	actorId: string,
 	size: CollageGridSize = 3,
 	period: StatsPeriod = '7d',
-	includeFollowersOnly = false
+	includeFollowersOnly = false,
+	publicOnly = false
 ): Promise<CollageAlbum[]> {
-	const allowedVisibilities: ScrobbleVisibility[] = includeFollowersOnly
-		? ['public', 'unlisted', 'followers']
-		: ['public', 'unlisted'];
+	const allowedVisibilities: ScrobbleVisibility[] = publicOnly
+		? ['public']
+		: includeFollowersOnly
+			? ['public', 'unlisted', 'followers']
+			: ['public', 'unlisted'];
 
 	const since =
 		period === '7d'
@@ -210,17 +200,73 @@ function truncateText(text: string, maxLen: number): string {
 	return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
 }
 
+const COLLAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const COLLAGE_CACHE_MAX_ENTRIES = 64;
+const MAX_CONCURRENT_COLLAGE_RENDERS = 2;
+
+const collageCache = new Map<string, { result: CollageResult; expiresAt: number }>();
+const inFlightCollages = new Map<string, Promise<CollageResult>>();
+let activeCollageRenders = 0;
+const renderWaitQueue: Array<() => void> = [];
+
+async function acquireCollageRenderSlot(): Promise<void> {
+	if (activeCollageRenders < MAX_CONCURRENT_COLLAGE_RENDERS) {
+		activeCollageRenders += 1;
+		return;
+	}
+	await new Promise<void>((resolve) => {
+		renderWaitQueue.push(() => {
+			activeCollageRenders += 1;
+			resolve();
+		});
+	});
+}
+
+function releaseCollageRenderSlot(): void {
+	activeCollageRenders = Math.max(0, activeCollageRenders - 1);
+	const next = renderWaitQueue.shift();
+	if (next) next();
+}
+
+function getCachedCollage(key: string): CollageResult | null {
+	const entry = collageCache.get(key);
+	if (!entry) return null;
+	if (entry.expiresAt <= Date.now()) {
+		collageCache.delete(key);
+		return null;
+	}
+	// Refresh LRU position
+	collageCache.delete(key);
+	collageCache.set(key, entry);
+	return entry.result;
+}
+
+function setCachedCollage(key: string, result: CollageResult): void {
+	if (collageCache.size >= COLLAGE_CACHE_MAX_ENTRIES) {
+		const oldestKey = collageCache.keys().next().value;
+		if (oldestKey) collageCache.delete(oldestKey);
+	}
+	collageCache.set(key, { result, expiresAt: Date.now() + COLLAGE_CACHE_TTL_MS });
+}
+
+export function clearCollageCache(): void {
+	collageCache.clear();
+}
+
 export async function generateAlbumCollage(options: {
 	actorId: string;
 	size?: CollageGridSize;
 	period?: StatsPeriod;
 	showLabels?: boolean;
 	includeFollowersOnly?: boolean;
+	publicOnly?: boolean;
 }): Promise<CollageResult> {
 	const size: CollageGridSize = options.size === 4 || options.size === 5 ? options.size : 3;
 	const period: StatsPeriod =
 		options.period === '30d' || options.period === 'all' ? options.period : '7d';
 	const showLabels = options.showLabels ?? true;
+	const publicOnly = Boolean(options.publicOnly);
+	const includeFollowersOnly = !publicOnly && Boolean(options.includeFollowersOnly);
 
 	const [actorRow] = await db
 		.select({ handle: actors.handle, displayName: actors.displayName })
@@ -233,8 +279,46 @@ export async function generateAlbumCollage(options: {
 		options.actorId,
 		size,
 		period,
-		Boolean(options.includeFollowersOnly)
+		includeFollowersOnly,
+		publicOnly
 	);
+
+	const albumSig = albums.map((a) => `${a.releaseId}:${a.playCount}:${a.coverUrl ?? ''}`).join('|');
+	const cacheKey = `${options.actorId}:${handle}:${size}:${period}:${showLabels ? 1 : 0}:${publicOnly ? 'p' : includeFollowersOnly ? 'a' : 'pu'}:${albumSig}`;
+
+	const cached = getCachedCollage(cacheKey);
+	if (cached) return cached;
+
+	const existing = inFlightCollages.get(cacheKey);
+	if (existing) return existing;
+
+	const renderPromise = (async (): Promise<CollageResult> => {
+		await acquireCollageRenderSlot();
+		try {
+			return await renderCollageImage({ handle, albums, size, period, showLabels });
+		} finally {
+			releaseCollageRenderSlot();
+		}
+	})();
+
+	inFlightCollages.set(cacheKey, renderPromise);
+	try {
+		const result = await renderPromise;
+		setCachedCollage(cacheKey, result);
+		return result;
+	} finally {
+		inFlightCollages.delete(cacheKey);
+	}
+}
+
+async function renderCollageImage(params: {
+	handle: string;
+	albums: CollageAlbum[];
+	size: CollageGridSize;
+	period: StatsPeriod;
+	showLabels: boolean;
+}): Promise<CollageResult> {
+	const { handle, albums, size, period, showLabels } = params;
 
 	const tileSize = size === 3 ? 300 : size === 4 ? 240 : 200;
 	const headerHeight = 56;

@@ -8,14 +8,48 @@
 	let followInput = $state('');
 	let followLoading = $state(false);
 	let followMsg = $state<string | null>(null);
+	let followIsError = $state(false);
 
 	let relayInput = $state('');
 	let relayLoading = $state(false);
 	let relayMsg = $state<string | null>(null);
+	let relayIsError = $state(false);
 
 	let atprotoFriendInput = $state('');
 	let atprotoLoading = $state(false);
 	let atprotoMsg = $state<string | null>(null);
+	let atprotoIsError = $state(false);
+
+	let followerMsg = $state<string | null>(null);
+	let followerIsError = $state(false);
+	let busyFollowId = $state<string | null>(null);
+	let busyUnfollowId = $state<string | null>(null);
+	let busyRelayId = $state<string | null>(null);
+
+	let confirmDialog = $state<HTMLDialogElement | null>(null);
+	let pendingConfirm = $state<{
+		title: string;
+		description: string;
+		confirmLabel: string;
+		action: () => Promise<void>;
+	} | null>(null);
+
+	function openConfirm(
+		title: string,
+		description: string,
+		confirmLabel: string,
+		action: () => Promise<void>
+	) {
+		pendingConfirm = { title, description, confirmLabel, action };
+		confirmDialog?.showModal();
+	}
+
+	async function runPendingConfirm() {
+		const current = pendingConfirm;
+		confirmDialog?.close();
+		pendingConfirm = null;
+		if (current) await current.action();
+	}
 
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
@@ -37,18 +71,20 @@
 		if (!followInput.trim()) return;
 		followLoading = true;
 		followMsg = null;
+		followIsError = false;
 		try {
 			const res = await fetch('/api/follows', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ target: followInput.trim() })
 			});
-			const body = (await res.json()) as {
+			const body = (await res.json().catch(() => ({}))) as {
 				targetHandle?: string;
 				state?: string;
 				message?: string;
 			};
 			if (!res.ok) {
+				followIsError = true;
 				followMsg = body.message || `Follow failed (${res.status})`;
 				return;
 			}
@@ -56,6 +92,7 @@
 			followInput = '';
 			await invalidateAll();
 		} catch (err) {
+			followIsError = true;
 			followMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			followLoading = false;
@@ -63,12 +100,78 @@
 	}
 
 	async function unfollow(followId: string) {
-		await fetch('/api/follows', {
-			method: 'DELETE',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ followId })
-		});
-		await invalidateAll();
+		busyUnfollowId = followId;
+		followMsg = null;
+		followIsError = false;
+		try {
+			const res = await fetch('/api/follows', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ followId })
+			});
+			if (!res.ok) {
+				followIsError = true;
+				followMsg = `Unfollow failed (${res.status})`;
+				return;
+			}
+			followMsg = 'Unfollowed listener.';
+			await invalidateAll();
+		} catch (err) {
+			followIsError = true;
+			followMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			busyUnfollowId = null;
+		}
+	}
+
+	async function approveFollower(followId: string) {
+		busyFollowId = followId;
+		followerMsg = null;
+		followerIsError = false;
+		try {
+			const res = await fetch('/api/follows/requests', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ followId })
+			});
+			if (!res.ok) {
+				followerIsError = true;
+				followerMsg = `Approve failed (${res.status})`;
+				return;
+			}
+			followerMsg = 'Approved follower request.';
+			await invalidateAll();
+		} catch (err) {
+			followerIsError = true;
+			followerMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			busyFollowId = null;
+		}
+	}
+
+	async function rejectOrRemoveFollower(followId: string, label: string) {
+		busyFollowId = followId;
+		followerMsg = null;
+		followerIsError = false;
+		try {
+			const res = await fetch('/api/follows/requests', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ followId })
+			});
+			if (!res.ok) {
+				followerIsError = true;
+				followerMsg = `Failed to ${label.toLowerCase()} (${res.status})`;
+				return;
+			}
+			followerMsg = `${label} completed.`;
+			await invalidateAll();
+		} catch (err) {
+			followerIsError = true;
+			followerMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			busyFollowId = null;
+		}
 	}
 
 	async function submitRelay(e: SubmitEvent) {
@@ -76,14 +179,16 @@
 		if (!relayInput.trim()) return;
 		relayLoading = true;
 		relayMsg = null;
+		relayIsError = false;
 		try {
 			const res = await fetch('/api/relays', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ relayUri: relayInput.trim() })
 			});
-			const body = (await res.json()) as { relayUri?: string; message?: string };
+			const body = (await res.json().catch(() => ({}))) as { relayUri?: string; message?: string };
 			if (!res.ok) {
+				relayIsError = true;
 				relayMsg = body.message || `Relay failed (${res.status})`;
 				return;
 			}
@@ -91,6 +196,7 @@
 			relayInput = '';
 			await invalidateAll();
 		} catch (err) {
+			relayIsError = true;
 			relayMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			relayLoading = false;
@@ -98,12 +204,28 @@
 	}
 
 	async function removeRelay(id: string) {
-		await fetch('/api/relays', {
-			method: 'DELETE',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id })
-		});
-		await invalidateAll();
+		busyRelayId = id;
+		relayMsg = null;
+		relayIsError = false;
+		try {
+			const res = await fetch('/api/relays', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ id })
+			});
+			if (!res.ok) {
+				relayIsError = true;
+				relayMsg = `Remove relay failed (${res.status})`;
+				return;
+			}
+			relayMsg = 'Unsubscribed from relay.';
+			await invalidateAll();
+		} catch (err) {
+			relayIsError = true;
+			relayMsg = err instanceof Error ? err.message : 'Network error';
+		} finally {
+			busyRelayId = null;
+		}
 	}
 
 	async function pullAtProtoFriend(e: SubmitEvent) {
@@ -111,18 +233,20 @@
 		if (!atprotoFriendInput.trim()) return;
 		atprotoLoading = true;
 		atprotoMsg = null;
+		atprotoIsError = false;
 		try {
 			const res = await fetch('/api/mirrors/atproto/sync', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ friendHandle: atprotoFriendInput.trim() })
 			});
-			const body = (await res.json()) as {
+			const body = (await res.json().catch(() => ({}))) as {
 				friendHandle?: string;
 				imported?: number;
 				message?: string;
 			};
 			if (!res.ok) {
+				atprotoIsError = true;
 				atprotoMsg = body.message || `ATProto pull failed (${res.status})`;
 				return;
 			}
@@ -130,6 +254,7 @@
 			atprotoFriendInput = '';
 			await invalidateAll();
 		} catch (err) {
+			atprotoIsError = true;
 			atprotoMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			atprotoLoading = false;
@@ -260,13 +385,105 @@
 		</section>
 
 		<aside class="space-y-8 lg:col-span-5">
+			{#if data.feed.pendingFollowerRequests.length > 0 || data.feed.followers.length > 0}
+				<section class="fs-panel p-5">
+					<h2 class="fs-h2">
+						Followers &amp; requests
+						{#if data.feed.pendingFollowerRequests.length > 0}
+							<span class="fs-meta ml-1.5 font-semibold text-[var(--fs-warm)]">
+								({data.feed.pendingFollowerRequests.length} pending)
+							</span>
+						{/if}
+					</h2>
+					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+						Approve or decline pending requests to protect your followers-only circle.
+					</p>
+					{#if followerMsg}
+						<p
+							role={followerIsError ? 'alert' : 'status'}
+							class="fs-meta mt-2.5 {followerIsError
+								? 'text-[var(--fs-danger)]'
+								: 'text-[var(--fs-accent)]'}"
+						>
+							{followerMsg}
+						</p>
+					{/if}
+
+					{#if data.feed.pendingFollowerRequests.length > 0}
+						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
+							{#each data.feed.pendingFollowerRequests as req (req.followId)}
+								<li class="flex items-center justify-between gap-3 py-2.5">
+									<div class="min-w-0">
+										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+											{req.displayName || req.handle}
+										</p>
+										<p class="fs-meta truncate text-[var(--fs-muted)]">{req.handle} · pending</p>
+									</div>
+									<div class="flex shrink-0 items-center gap-2">
+										<button
+											type="button"
+											disabled={busyFollowId === req.followId}
+											onclick={() => approveFollower(req.followId)}
+											class="fs-btn-primary px-3 py-1 text-xs"
+										>
+											Approve
+										</button>
+										<button
+											type="button"
+											disabled={busyFollowId === req.followId}
+											onclick={() => rejectOrRemoveFollower(req.followId, 'Decline')}
+											class="fs-meta min-h-8 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+										>
+											Decline
+										</button>
+									</div>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+
+					{#if data.feed.followers.length > 0}
+						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
+							{#each data.feed.followers as follower (follower.followId)}
+								<li class="flex items-center justify-between gap-3 py-2.5">
+									<div class="min-w-0">
+										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+											{follower.displayName || follower.handle}
+										</p>
+										<p class="fs-meta truncate text-[var(--fs-muted)]">{follower.handle}</p>
+									</div>
+									<button
+										type="button"
+										disabled={busyFollowId === follower.followId}
+										onclick={() =>
+											openConfirm(
+												`Remove ${follower.displayName || follower.handle}?`,
+												'They will lose access to your followers-only scrobbles and likes.',
+												'Remove follower',
+												() => rejectOrRemoveFollower(follower.followId, 'Remove follower')
+											)}
+										class="fs-meta min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+									>
+										Remove
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</section>
+			{/if}
+
 			<section class="fs-panel p-5">
 				<h2 class="fs-h2">Follow a listener</h2>
 				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 					Enter a local username or federated handle such as <code>@alice@scrobble.example</code>.
 				</p>
 				<form onsubmit={submitFollow} class="mt-4 flex gap-2.5">
+					<label for="follow-handle-input" class="sr-only">
+						Listener username or federated handle
+					</label>
 					<input
+						id="follow-handle-input"
 						type="text"
 						bind:value={followInput}
 						placeholder="@friend@scrobble.example"
@@ -277,7 +494,14 @@
 					</button>
 				</form>
 				{#if followMsg}
-					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{followMsg}</p>
+					<p
+						role={followIsError ? 'alert' : 'status'}
+						class="fs-meta mt-2.5 {followIsError
+							? 'text-[var(--fs-danger)]'
+							: 'text-[var(--fs-accent)]'}"
+					>
+						{followMsg}
+					</p>
 				{/if}
 
 				{#if data.feed.following.length > 0}
@@ -304,8 +528,15 @@
 								</div>
 								<button
 									type="button"
-									onclick={() => unfollow(f.followId)}
-									class="fs-meta shrink-0 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+									disabled={busyUnfollowId === f.followId}
+									onclick={() =>
+										openConfirm(
+											`Unfollow ${f.displayName || f.handle}?`,
+											'Their spins will stop appearing in your listening room.',
+											'Unfollow',
+											() => unfollow(f.followId)
+										)}
+									class="fs-meta min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
 								>
 									Unfollow
 								</button>
@@ -322,7 +553,9 @@
 					listening room.
 				</p>
 				<form onsubmit={pullAtProtoFriend} class="mt-4 flex gap-2.5">
+					<label for="atproto-friend-input" class="sr-only">ATProto or Bluesky handle</label>
 					<input
+						id="atproto-friend-input"
 						type="text"
 						bind:value={atprotoFriendInput}
 						placeholder="alice.bsky.social"
@@ -333,7 +566,14 @@
 					</button>
 				</form>
 				{#if atprotoMsg}
-					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{atprotoMsg}</p>
+					<p
+						role={atprotoIsError ? 'alert' : 'status'}
+						class="fs-meta mt-2.5 {atprotoIsError
+							? 'text-[var(--fs-danger)]'
+							: 'text-[var(--fs-accent)]'}"
+					>
+						{atprotoMsg}
+					</p>
 				{/if}
 			</section>
 
@@ -344,7 +584,9 @@
 				</p>
 				{#if data.user.isAdmin}
 					<form onsubmit={submitRelay} class="mt-4 flex gap-2.5">
+						<label for="relay-url-input" class="sr-only">Music relay actor URL</label>
 						<input
+							id="relay-url-input"
 							type="url"
 							bind:value={relayInput}
 							placeholder="https://relay.example/actor"
@@ -360,7 +602,14 @@
 					</p>
 				{/if}
 				{#if relayMsg}
-					<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{relayMsg}</p>
+					<p
+						role={relayIsError ? 'alert' : 'status'}
+						class="fs-meta mt-2.5 {relayIsError
+							? 'text-[var(--fs-danger)]'
+							: 'text-[var(--fs-accent)]'}"
+					>
+						{relayMsg}
+					</p>
 				{/if}
 
 				{#if data.feed.relays.length > 0}
@@ -371,8 +620,15 @@
 								{#if data.user.isAdmin}
 									<button
 										type="button"
-										onclick={() => removeRelay(r.id)}
-										class="shrink-0 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+										disabled={busyRelayId === r.id}
+										onclick={() =>
+											openConfirm(
+												'Unsubscribe from relay?',
+												`Stop receiving federated plays from ${r.relayUri}.`,
+												'Unsubscribe',
+												() => removeRelay(r.id)
+											)}
+										class="min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
 									>
 										Remove
 									</button>
@@ -385,3 +641,20 @@
 		</aside>
 	</div>
 </main>
+
+<dialog
+	bind:this={confirmDialog}
+	aria-labelledby="friends-confirm-title"
+	class="fs-panel m-auto max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
+>
+	<h2 id="friends-confirm-title" class="fs-h2">{pendingConfirm?.title ?? 'Confirm action'}</h2>
+	<p class="fs-body mt-2 text-[var(--fs-muted)]">{pendingConfirm?.description ?? ''}</p>
+	<div class="mt-5 flex justify-end gap-2.5">
+		<button type="button" onclick={() => confirmDialog?.close()} class="fs-btn-ghost">
+			Cancel
+		</button>
+		<button type="button" onclick={runPendingConfirm} class="fs-btn-primary">
+			{pendingConfirm?.confirmLabel ?? 'Confirm'}
+		</button>
+	</div>
+</dialog>

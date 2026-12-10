@@ -22,5 +22,5 @@ export const POST: RequestHandler = ({ locals }) => {
 		tx.delete(lastfmSessions).where(eq(lastfmSessions.actorId, locals.user!.actor.id)).run();
 	});
 
-	return json({ token });
+	return json({ token }, { headers: { 'Cache-Control': 'private, no-store' } });
 };

@@ -67,6 +67,7 @@ export const GET: RequestHandler = async ({ params }) => {
 		headers: {
 			...CORS_HEADERS,
 			'Content-Type': 'image/svg+xml; charset=utf-8',
+			'Content-Security-Policy': "default-src 'none'; sandbox",
 			'Cache-Control': 'public, max-age=30'
 		}
 	});

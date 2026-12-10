@@ -4,11 +4,13 @@ import { actors, localAccounts, mirrors } from './db/schema';
 import {
 	decryptMirrorSecret,
 	encryptMirrorSecret,
+	fetchAtProtoTealPlays,
 	importAtProtoFriendPlays,
 	mirrorScrobbleToAtProto,
 	scrobbleToTealPlayRecord,
 	syncActorAtProtoMirror,
 	tealPlayRecordToScrobbleInput,
+	TEAL_ALPHA_PLAY_COLLECTION,
 	TEAL_PLAY_COLLECTION
 } from './atproto';
 import { getFriendsFeed } from './social';
@@ -257,5 +259,108 @@ describe('ATProto <-> ActivityPub scrobble bridge (fm.teal.feed.play)', () => {
 				})
 			} as Parameters<typeof saveAtProtoRoute>[0])
 		).rejects.toMatchObject({ status: 400 });
+	});
+
+	it('isolates ATProto session cache per actorId and appPassword hash', async () => {
+		const [attacker] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/atattacker',
+				handle: '@atattacker@fediscrobble.app',
+				displayName: 'Attacker',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		await db.insert(mirrors).values({
+			actorId: attacker.id,
+			provider: 'atproto',
+			handle: 'atbridge.bsky.social',
+			did: 'did:plc:atbridge123',
+			pdsUrl: 'https://pds.example.com',
+			credentialsEnc: encryptMirrorSecret('wrong-dummy-password'),
+			syncOutbound: true,
+			syncInbound: false,
+			enabled: true
+		});
+
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('/xrpc/com.atproto.server.createSession')) {
+				return Promise.resolve(new Response('Unauthorized', { status: 401 }));
+			}
+			return Promise.resolve(new Response('Unexpected createRecord', { status: 200 }));
+		});
+
+		try {
+			await mirrorScrobbleToAtProto({
+				scrobbleId: 's-hijack-attempt',
+				actorId: attacker.id,
+				trackName: 'Spoofed Track',
+				artistName: 'Bad Actor',
+				albumName: '',
+				durationMs: null,
+				releaseMbid: null,
+				recordingMbid: null,
+				visibility: 'public',
+				listenedAt: new Date(),
+				source: 'listenbrainz'
+			});
+			// Must attempt createSession (and fail 401), never reuse bridgeActorId's cached JWT
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			const firstArg = fetchMock.mock.calls[0]?.[0];
+			const calledUrl =
+				typeof firstArg === 'string'
+					? firstArg
+					: firstArg instanceof URL
+						? firstArg.href
+						: firstArg?.url;
+			expect(calledUrl).toContain('/xrpc/com.atproto.server.createSession');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('reads fm.teal.alpha.feed.play alongside fm.teal.feed.play and refreshes on 400 ExpiredToken', async () => {
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes(`collection=${TEAL_ALPHA_PLAY_COLLECTION}`)) {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							records: [
+								{
+									uri: 'at://did:plc:alpha1/fm.teal.alpha.feed.play/rec1',
+									value: {
+										$type: TEAL_ALPHA_PLAY_COLLECTION,
+										trackName: 'Alpha Song',
+										artists: [{ artistName: 'Alpha Artist' }],
+										playedTime: '2026-12-08T09:00:00.000Z'
+									}
+								}
+							]
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					)
+				);
+			}
+			if (url.includes(`collection=${TEAL_PLAY_COLLECTION}`)) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ records: [] }), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				);
+			}
+			return Promise.resolve(new Response('Not found', { status: 404 }));
+		});
+
+		try {
+			const recs = await fetchAtProtoTealPlays('https://pds.example.com', 'did:plc:alpha1', 50);
+			expect(recs).toHaveLength(1);
+			expect(recs[0]?.value.trackName).toBe('Alpha Song');
+		} finally {
+			fetchMock.mockRestore();
+		}
 	});
 });

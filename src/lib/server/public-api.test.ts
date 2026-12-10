@@ -113,6 +113,8 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 		expect(res.status).toBe(200);
 		expect(res.headers.get('content-type')).toContain('image/svg+xml');
 		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+		expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+		expect(res.headers.get('content-security-policy')).toContain('sandbox');
 		const svg = await res.text();
 		expect(svg).toContain('<svg');
 		expect(svg).toContain('LISTENING');

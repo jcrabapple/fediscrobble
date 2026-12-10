@@ -1,21 +1,37 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { Audio, Move, PUBLIC_COLLECTION, Person } from '@fedify/vocab';
+import { Audio, Listen, Move, PUBLIC_COLLECTION, Person } from '@fedify/vocab';
 import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { actors, apFollows, localAccounts, nowPlaying, relaySubscriptions } from './db/schema';
 import {
+	actors,
+	apFollows,
+	localAccounts,
+	nowPlaying,
+	relaySubscriptions,
+	scrobbles
+} from './db/schema';
+import {
+	INSTANCE_ACTOR_IDENTIFIER,
+	approveFollowerRequest,
 	buildListenActivity,
 	emitListenForScrobble,
 	federation,
+	followActorByHandleOrUri,
 	handleIncomingMoveActivity,
+	ingestRemoteListenActivity,
 	initiateAccountMove,
 	parseIncomingListen,
+	publishCollageToFediverse,
+	rejectOrRemoveFollower,
 	setActorAlsoKnownAs
 } from './federation';
 import { recordScrobble } from './scrobble';
+import { isAcceptedFollower } from './social';
 import { assertPublicHttpUrl } from './url';
 import { POST as postRelay } from '../../routes/api/relays/+server';
 import { POST as postShareSpin } from '../../routes/api/share-spin/+server';
+import { POST as postVisibility } from '../../routes/api/settings/visibility/+server';
+import { GET as getCollageSnapshot } from '../../routes/api/v1/collages/[id]/+server';
 
 let actorId: string;
 
@@ -153,7 +169,15 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 
 		const audioObj = await pubListen.getObject();
 		expect(audioObj).toBeInstanceOf(Audio);
-		const parsed = parseIncomingListen(pubListen, audioObj as Audio);
+		const jsonLd = (await pubListen.toJsonLd()) as Record<string, unknown>;
+		const jsonText = JSON.stringify(jsonLd);
+		expect(jsonText).toContain('attributedTo');
+		expect(jsonText).toContain('Spiritbox');
+		expect(jsonText).toContain('Eternal Blue');
+		expect(jsonText).toContain('musicbrainz.org/release/11111111-2222-3333-4444-555555555555');
+		expect(String((audioObj as Audio).content ?? '')).not.toMatch(/^\s*\{/);
+
+		const parsed = await parseIncomingListen(pubListen, audioObj as Audio);
 		expect(parsed).toMatchObject({
 			trackName: 'Holy Roller',
 			artistName: 'Spiritbox',
@@ -162,6 +186,32 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			releaseMbid: '11111111-2222-3333-4444-555555555555'
 		});
 		expect(parsed.listenedAt.toISOString()).toBe('2026-12-08T11:00:00.000Z');
+
+		// Backward compatibility: parse legacy JSON-in-content Audio objects from older peers
+		const legacyAudio = new Audio({
+			id: new URL('https://legacy.example/users/old/listens/1#audio'),
+			name: 'Legacy Track',
+			content: JSON.stringify({
+				trackName: 'Legacy Track',
+				artistName: 'Legacy Artist',
+				albumName: 'Legacy Album',
+				durationMs: 185_000,
+				releaseMbid: '99999999-8888-7777-6666-555555555555'
+			})
+		});
+		const legacyListen = new Listen({
+			id: new URL('https://legacy.example/users/old/listens/1'),
+			actor: new URL('https://legacy.example/users/old'),
+			object: legacyAudio
+		});
+		const parsedLegacy = await parseIncomingListen(legacyListen, legacyAudio);
+		expect(parsedLegacy).toMatchObject({
+			trackName: 'Legacy Track',
+			artistName: 'Legacy Artist',
+			albumName: 'Legacy Album',
+			durationMs: 185_000,
+			releaseMbid: '99999999-8888-7777-6666-555555555555'
+		});
 	});
 
 	it('returns 404 for unknown WebFinger resource', async () => {
@@ -413,5 +463,211 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			.where(eq(apFollows.followerActorId, actorId));
 		expect(migratedFollows.map((f) => f.uri)).toContain('https://new-remote.example/users/dj');
 		expect(migratedFollows.map((f) => f.uri)).not.toContain('https://old-remote.example/users/dj');
+	});
+
+	it('serves instance Application actor, encrypts private keys, and preserves MBIDs in Listen object dispatcher', async () => {
+		const instRes = await federation.fetch(
+			new Request(`https://fediscrobble.app/users/${INSTANCE_ACTOR_IDENTIFIER}`, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(instRes.status).toBe(200);
+		const instJson = (await instRes.json()) as { type: string; preferredUsername: string };
+		expect(instJson.type).toBe('Application');
+		expect(instJson.preferredUsername).toBe(INSTANCE_ACTOR_IDENTIFIER);
+
+		const [instRow] = await db
+			.select()
+			.from(actors)
+			.where(eq(actors.uri, `https://fediscrobble.app/users/${INSTANCE_ACTOR_IDENTIFIER}`))
+			.limit(1);
+		expect(instRow.rsaPrivateKeyJwk?.startsWith('v1:')).toBe(true);
+		expect(instRow.ed25519PrivateKeyJwk?.startsWith('v1:')).toBe(true);
+
+		const recorded = await recordScrobble(actorId, {
+			artistName: 'Deftones',
+			trackName: 'Minerva',
+			albumName: 'Deftones',
+			releaseMbid: 'aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb',
+			recordingMbid: 'cccccccc-4444-5555-6666-dddddddddddd',
+			visibility: 'public',
+			skipFederation: true
+		});
+		expect(recorded.scrobbleId).toBeTruthy();
+
+		const listenRes = await federation.fetch(
+			new Request(`https://fediscrobble.app/users/apuser/listens/${recorded.scrobbleId}`, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(listenRes.status).toBe(200);
+		const listenText = await listenRes.text();
+		expect(listenText).toContain('aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb');
+		expect(listenText).toContain('cccccccc-4444-5555-6666-dddddddddddd');
+	});
+
+	it('enforces follow approval when switching to followers-only and rejects unsolicited remote Listen spam', async () => {
+		const [privActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/lockeduser',
+				handle: '@lockeduser@fediscrobble.app',
+				displayName: 'Locked User',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: privActor.id,
+			username: 'lockeduser',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@lockeduser',
+			accessToken: 'tok_locked'
+		});
+
+		const visRes = await postVisibility({
+			locals: {
+				user: {
+					actor: privActor,
+					account: {
+						actorId: privActor.id,
+						username: 'lockeduser',
+						requireFollowApproval: false
+					} as NonNullable<App.Locals['user']>['account']
+				}
+			},
+			request: new Request('https://fediscrobble.app/api/settings/visibility', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ visibility: 'followers' })
+			})
+		} as Parameters<typeof postVisibility>[0]);
+		const visJson = (await visRes.json()) as {
+			defaultVisibility: string;
+			requireFollowApproval: boolean;
+		};
+		expect(visJson).toEqual({ defaultVisibility: 'followers', requireFollowApproval: true });
+
+		// Local follow must stay pending until approved
+		const followRes = await followActorByHandleOrUri(actorId, 'apuser', 'lockeduser');
+		expect(followRes.state).toBe('pending');
+		expect(await isAcceptedFollower(actorId, privActor.id)).toBe(false);
+
+		const [pendingRow] = await db
+			.select()
+			.from(apFollows)
+			.where(eq(apFollows.targetActorId, privActor.id))
+			.limit(1);
+		expect(pendingRow.state).toBe('pending');
+
+		await approveFollowerRequest(privActor.id, 'lockeduser', pendingRow.id);
+		expect(await isAcceptedFollower(actorId, privActor.id)).toBe(true);
+
+		await rejectOrRemoveFollower(privActor.id, 'lockeduser', pendingRow.id);
+		expect(await isAcceptedFollower(actorId, privActor.id)).toBe(false);
+
+		// Unsolicited remote Listen from an unfollowed actor must be dropped
+		const spammer = new Person({
+			id: new URL('https://spam.example/users/bot'),
+			preferredUsername: 'bot',
+			name: 'Spam Bot',
+			inbox: new URL('https://spam.example/users/bot/inbox')
+		});
+		const spamListen = new Listen({
+			id: new URL('https://spam.example/users/bot/listens/spam-1'),
+			actor: spammer.id!,
+			to: PUBLIC_COLLECTION,
+			object: new Audio({
+				id: new URL('https://spam.example/users/bot/listens/spam-1#audio'),
+				name: 'Spam Track',
+				summary: 'Spam Artist - Spam Album'
+			})
+		});
+		const fakeCtx = {
+			origin: 'https://fediscrobble.app',
+			lookupObject: vi.fn().mockResolvedValue(spammer)
+		} as unknown as Parameters<typeof ingestRemoteListenActivity>[0];
+		vi.spyOn(spamListen, 'getActor').mockResolvedValue(spammer);
+
+		expect(await ingestRemoteListenActivity(fakeCtx, spamListen, { fromRelay: false })).toBe(false);
+		const [spamScrobble] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.apActivityUri, 'https://spam.example/users/bot/listens/spam-1'))
+			.limit(1);
+		expect(spamScrobble).toBeUndefined();
+	});
+
+	it('does not post imageless Mastodon collage when /api/v2/media fails and polls 202 Accepted', async () => {
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(new Response('Forbidden', { status: 403 }));
+
+		try {
+			const failed = await publishCollageToFediverse({
+				username: 'apuser',
+				instanceDomain: 'dmv.community',
+				accessToken: 'tok_ap',
+				size: 3,
+				period: '7d',
+				png: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+				altText: 'Top albums',
+				postToMastodon: true
+			});
+			expect(failed.mastodonUrl).toBeNull();
+			// Only called /api/v2/media — did NOT post an imageless status to /api/v1/statuses
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+
+			// Persisted Note must dereference cleanly (200) instead of 404
+			const noteRes = await federation.fetch(
+				new Request(failed.noteUri, {
+					headers: { Accept: 'application/activity+json' }
+				}),
+				{ contextData: undefined }
+			);
+			expect(noteRes.status).toBe(200);
+			const noteText = await noteRes.text();
+			expect(noteText).toContain(failed.snapshotUrl);
+
+			// Immutable collage snapshot must serve PNG with immutable Cache-Control
+			const snapId = failed.snapshotUrl.split('/').pop()!;
+			const snapRes = await getCollageSnapshot({
+				params: { id: snapId }
+			} as Parameters<typeof getCollageSnapshot>[0]);
+			expect(snapRes.status).toBe(200);
+			expect(snapRes.headers.get('content-type')).toBe('image/png');
+			expect(snapRes.headers.get('cache-control')).toContain('immutable');
+		} finally {
+			fetchMock.mockRestore();
+		}
+
+		// at:// URIs must be excluded from ActivityPub following collection
+		const [atFriend] = await db
+			.insert(actors)
+			.values({
+				uri: 'at://did:plc:atfollowingtest',
+				handle: '@atfriend.bsky.social@atproto',
+				displayName: 'ATProto Friend',
+				isLocal: false
+			})
+			.returning();
+		await db
+			.insert(apFollows)
+			.values({
+				followerActorId: actorId,
+				targetActorId: atFriend.id,
+				state: 'accepted'
+			})
+			.onConflictDoNothing();
+
+		const followingRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/apuser/following', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(followingRes.status).toBe(200);
+		expect(await followingRes.text()).not.toContain('at://did:plc:atfollowingtest');
 	});
 });

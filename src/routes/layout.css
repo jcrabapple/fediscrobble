@@ -13,7 +13,7 @@
 	--fs-surface-raised: #181f2c;
 	--fs-surface-tint: #141b27;
 	--fs-line: #232d3f;
-	--fs-control-border: #3d4e69;
+	--fs-control-border: #566988;
 
 	--fs-ink: #f4f7fb;
 	--fs-muted: #9aa7bd;
@@ -137,6 +137,9 @@ body {
 
 .fs-input:focus {
 	border-color: var(--fs-accent);
+}
+
+.fs-input:focus:not(:focus-visible) {
 	outline: none;
 }
 
@@ -239,11 +242,13 @@ body {
 }
 
 .fs-tab[aria-selected='true'],
+.fs-tab[aria-pressed='true'],
 .fs-tab[aria-current='page'] {
 	color: var(--fs-accent);
 }
 
 .fs-tab[aria-selected='true']::after,
+.fs-tab[aria-pressed='true']::after,
 .fs-tab[aria-current='page']::after {
 	content: '';
 	position: absolute;
@@ -342,6 +347,7 @@ body {
 	}
 
 	.fs-tab[aria-selected='true']::after,
+	.fs-tab[aria-pressed='true']::after,
 	.fs-tab[aria-current='page']::after,
 	.fs-nav-link[aria-current='page']::after {
 		border-block-end-color: Highlight;

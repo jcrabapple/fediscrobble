@@ -104,7 +104,25 @@
 
 			<div class="mt-8 grid gap-10 border-t border-[var(--fs-line)] pt-8 lg:grid-cols-12">
 				<div class="lg:col-span-6">
-					<h3 class="fs-h2 mb-4">Shared artists</h3>
+					<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+						<h3 class="fs-h2">Shared artists</h3>
+						<p class="fs-meta flex items-center gap-3 text-[var(--fs-muted)]">
+							<span class="inline-flex items-center gap-1.5">
+								<span
+									class="inline-block h-2 w-2 rounded-full bg-[var(--fs-accent)]"
+									aria-hidden="true"
+								></span>
+								{data.comparison.actorA.displayName || data.comparison.actorA.handle}
+							</span>
+							<span class="inline-flex items-center gap-1.5">
+								<span
+									class="inline-block h-2 w-2 rounded-full bg-[var(--fs-warm)]"
+									aria-hidden="true"
+								></span>
+								{data.comparison.actorB.displayName || data.comparison.actorB.handle}
+							</span>
+						</p>
+					</div>
 					{#if data.comparison.sharedArtists.length === 0}
 						<p class="fs-body text-[var(--fs-muted)]">No overlapping artists in this window yet.</p>
 					{:else}
@@ -118,8 +136,14 @@
 											{artist.artistName}
 										</span>
 										<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+											<span class="sr-only">
+												{data.comparison.actorA.displayName || data.comparison.actorA.handle}:
+											</span>
 											<span class="text-[var(--fs-accent)]">{artist.playsA}</span>
-											/
+											<span aria-hidden="true"> / </span>
+											<span class="sr-only">
+												, {data.comparison.actorB.displayName || data.comparison.actorB.handle}:
+											</span>
 											<span class="text-[var(--fs-warm)]">{artist.playsB}</span>
 											spins
 										</span>
@@ -195,8 +219,17 @@
 									{alb.albumName}
 								</p>
 								<p class="fs-meta truncate text-[var(--fs-muted)]">{alb.artistName}</p>
-								<p class="fs-meta fs-tabular mt-0.5 text-[var(--fs-accent)]">
-									{alb.playsA} / {alb.playsB} spins
+								<p class="fs-meta fs-tabular mt-0.5 text-[var(--fs-muted)]">
+									<span class="sr-only">
+										{data.comparison.actorA.displayName || data.comparison.actorA.handle}:
+									</span>
+									<span class="text-[var(--fs-accent)]">{alb.playsA}</span>
+									<span aria-hidden="true"> / </span>
+									<span class="sr-only">
+										, {data.comparison.actorB.displayName || data.comparison.actorB.handle}:
+									</span>
+									<span class="text-[var(--fs-warm)]">{alb.playsB}</span>
+									spins
 								</p>
 							</div>
 						{/each}

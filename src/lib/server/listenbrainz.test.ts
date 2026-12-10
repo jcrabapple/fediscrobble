@@ -483,5 +483,141 @@ describe('ListenBrainz v1 Pano Scrobbler read, stats, feedback, and delete APIs'
 		const page2 = await getActorLikes(ownerActorId, { limit: 5, offset: 5 });
 		expect(page2.items.length).toBeGreaterThanOrEqual(2);
 		expect(page2.items[0].normalizedTrackKey).not.toBe(page1.items[0].normalizedTrackKey);
+
+		// Loving a followers-only track must hide it from anonymous callers
+		const privTrack = await recordScrobble(ownerActorId, {
+			artistName: 'Private Band',
+			trackName: 'Secret Loved Song',
+			albumName: 'Vault',
+			visibility: 'followers',
+			skipFederation: true
+		});
+		await postFeedback({
+			request: new Request('https://fediscrobble.app/1/feedback/recording-feedback', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `token ${OWNER_TOKEN}`
+				},
+				body: JSON.stringify({
+					recording_mbid: null,
+					recording_msid: privTrack.scrobbleId,
+					score: 1
+				})
+			}),
+			url: new URL('https://fediscrobble.app/1/feedback/recording-feedback')
+		} as Parameters<typeof postFeedback>[0]);
+
+		const anonFbRes = await getFeedback({
+			params: { username: 'panolistener' },
+			request: new Request(
+				'https://fediscrobble.app/1/feedback/user/panolistener/get-feedback?metadata=true&count=50'
+			),
+			url: new URL(
+				'https://fediscrobble.app/1/feedback/user/panolistener/get-feedback?metadata=true&count=50'
+			)
+		} as Parameters<typeof getFeedback>[0]);
+		const anonFbBody = (await anonFbRes.json()) as {
+			feedback: Array<{ track_metadata: { track_name: string } | null }>;
+		};
+		expect(
+			anonFbBody.feedback.some((f) => f.track_metadata?.track_name === 'Secret Loved Song')
+		).toBe(false);
+
+		const ownerFbRes = await getFeedback({
+			params: { username: 'panolistener' },
+			request: new Request(
+				'https://fediscrobble.app/1/feedback/user/panolistener/get-feedback?metadata=true&count=50',
+				{ headers: { Authorization: `token ${OWNER_TOKEN}` } }
+			),
+			url: new URL(
+				'https://fediscrobble.app/1/feedback/user/panolistener/get-feedback?metadata=true&count=50'
+			)
+		} as Parameters<typeof getFeedback>[0]);
+		const ownerFbBody = (await ownerFbRes.json()) as {
+			feedback: Array<{ track_metadata: { track_name: string } | null }>;
+		};
+		expect(
+			ownerFbBody.feedback.some((f) => f.track_metadata?.track_name === 'Secret Loved Song')
+		).toBe(true);
+
+		const anonLikes = await getActorLikes(ownerActorId, {
+			limit: 50,
+			includeFollowersOnly: false
+		});
+		expect(anonLikes.items.some((i) => i.trackName === 'Secret Loved Song')).toBe(false);
+		const ownerLikes = await getActorLikes(ownerActorId, {
+			limit: 50,
+			includeFollowersOnly: true
+		});
+		expect(ownerLikes.items.some((i) => i.trackName === 'Secret Loved Song')).toBe(true);
+	});
+
+	it('paginates forward cleanly with min_ts and rejects listened_at: 0', async () => {
+		const [pagActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/mintsuser',
+				handle: '@mintsuser@fediscrobble.app',
+				displayName: 'MinTs User',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+		await db.insert(localAccounts).values({
+			actorId: pagActor.id,
+			username: 'mintsuser',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@mintsuser',
+			accessToken: 'tok_mints'
+		});
+
+		const base = 1_765_000_000;
+		for (let i = 1; i <= 5; i++) {
+			await recordScrobble(pagActor.id, {
+				artistName: 'Paging Band',
+				trackName: `Track ${i}`,
+				listenedAt: new Date((base + i * 300) * 1000),
+				visibility: 'public',
+				skipFederation: true
+			});
+		}
+
+		// Requesting 2 listens strictly after Track 1 must return Track 3, Track 2 (not Track 5, Track 4)
+		const minTsRes = await getListens({
+			params: { username: 'mintsuser' },
+			request: new Request(
+				`https://fediscrobble.app/1/user/mintsuser/listens?min_ts=${base + 300}&count=2`
+			),
+			url: new URL(`https://fediscrobble.app/1/user/mintsuser/listens?min_ts=${base + 300}&count=2`)
+		} as Parameters<typeof getListens>[0]);
+		const minTsBody = (await minTsRes.json()) as {
+			payload: { listens: Array<{ track_metadata: { track_name: string } }> };
+		};
+		expect(minTsBody.payload.listens.map((l) => l.track_metadata.track_name)).toEqual([
+			'Track 3',
+			'Track 2'
+		]);
+
+		// listened_at: 0 must be rejected with 400
+		const zeroRes = await submitListens({
+			request: new Request('https://fediscrobble.app/1/submit-listens', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `token ${OWNER_TOKEN}`
+				},
+				body: JSON.stringify({
+					listen_type: 'single',
+					payload: [
+						{
+							listened_at: 0,
+							track_metadata: { artist_name: 'Epoch', track_name: 'Zero' }
+						}
+					]
+				})
+			}),
+			url: new URL('https://fediscrobble.app/1/submit-listens')
+		} as Parameters<typeof submitListens>[0]);
+		expect(zeroRes.status).toBe(400);
 	});
 });

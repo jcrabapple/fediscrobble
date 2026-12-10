@@ -17,7 +17,7 @@
 		spinning = false
 	}: Props = $props();
 
-	let imageFailed = $state(false);
+	let failedSrc = $state<string | null>(null);
 
 	const LABEL_PALETTES = [
 		['#2ee5b5', '#0e7c61'],
@@ -37,13 +37,13 @@
 </script>
 
 <div class="fs-sleeve relative shrink-0 select-none {sizeClass} {roundedClass}">
-	{#if src && !imageFailed}
+	{#if src && failedSrc !== src}
 		<img
 			{src}
 			{alt}
 			loading="lazy"
 			onerror={() => {
-				imageFailed = true;
+				failedSrc = src;
 			}}
 			class="h-full w-full object-cover {roundedClass}"
 		/>

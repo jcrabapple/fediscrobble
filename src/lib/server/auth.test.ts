@@ -1,19 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	OAUTH_SCOPES,
 	OAUTH_STATE_COOKIE_NAME,
 	PROFILE_SYNC_TTL_MS,
+	SESSION_COOKIE_NAME,
 	createOAuthState,
 	createSession,
 	generateScrobbleToken,
 	getSessionUser,
 	hashScrobbleToken,
+	isInstanceAdmin,
 	normalizeInstanceDomain,
 	sanitizeUsername,
 	syncLocalActorFromMastodon
 } from './auth';
-import { encryptSecret } from './crypto';
+import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
-import { actors, localAccounts } from './db/schema';
+import { actors, localAccounts, sessions } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { isPrivateHost } from './url';
 import { POST as loginPost } from '../../routes/auth/login/+server';
@@ -38,9 +41,20 @@ describe('normalizeInstanceDomain', () => {
 
 		expect(isPrivateHost('[::ffff:127.0.0.1]')).toBe(true);
 		expect(isPrivateHost('[::ffff:7f00:1]')).toBe(true);
+		expect(isPrivateHost('[2002:7f00:1::]')).toBe(true);
+		expect(isPrivateHost('[64:ff9b:1::1]')).toBe(true);
+		expect(isPrivateHost('[fec0::1]')).toBe(true);
+		expect(isPrivateHost('[100::1]')).toBe(true);
 		expect(isPrivateHost('0.0.0.1')).toBe(true);
 		expect(isPrivateHost('localhost.')).toBe(true);
 		expect(isPrivateHost('dmv.community')).toBe(false);
+
+		// Secrets literally starting with "v1:" must still be encrypted (no bypass)
+		const literalPrefix = 'v1:not-actually-ciphertext';
+		const enc = encryptSecret(literalPrefix);
+		expect(enc).not.toBe(literalPrefix);
+		expect(enc.startsWith('v1:')).toBe(true);
+		expect(decryptSecret(enc)).toBe(literalPrefix);
 
 		const prevAllowed = process.env.ALLOWED_INSTANCES;
 		process.env.ALLOWED_INSTANCES = 'dmv.community, *.trusted.social';
@@ -93,6 +107,9 @@ describe('sanitizeUsername & scrobble tokens', () => {
 			const location = res.headers.get('location') || '';
 			expect(location).toContain('https://dmv.community/oauth/authorize?');
 			expect(location).toContain('client_id=cid_123');
+			const authParams = new URL(location).searchParams;
+			expect(authParams.get('scope')).toBe(OAUTH_SCOPES);
+			expect(authParams.get('scope')).toContain('write:media');
 		} finally {
 			fetchMock.mockRestore();
 		}
@@ -227,6 +244,67 @@ describe('sanitizeUsername & scrobble tokens', () => {
 			expect(synced?.displayName).toBe('Explicit Synced Name');
 		} finally {
 			fetchMock.mockRestore();
+		}
+	});
+
+	it('rejects raw stored session hashes as cookies and denies default first-user admin takeover', async () => {
+		const id = crypto.randomUUID();
+		db.insert(actors)
+			.values({
+				id,
+				uri: `https://fediscrobble.app/users/hash_${id}`,
+				handle: `@hash_${id}@fediscrobble.app`,
+				displayName: 'Hash Test',
+				isLocal: true
+			})
+			.run();
+		db.insert(localAccounts)
+			.values({
+				actorId: id,
+				username: `hash_${id}`,
+				instanceDomain: 'dmv.community',
+				mastodonActorUri: `https://dmv.community/@hash_${id}`,
+				accessToken: encryptSecret('tok_hash_test')
+			})
+			.run();
+
+		const cookieJar = new Map<string, string>();
+		const mockCookies = {
+			get: (k: string) => cookieJar.get(k),
+			delete: (k: string) => cookieJar.delete(k),
+			set: (k: string, v: string) => cookieJar.set(k, v)
+		} as unknown as Parameters<typeof getSessionUser>[0];
+		await createSession(id, mockCookies, true);
+
+		const [storedSession] = await db
+			.select()
+			.from(sessions)
+			.where(eq(sessions.actorId, id))
+			.limit(1);
+		expect(storedSession).toBeTruthy();
+
+		// Pasting the DB hash directly into fs_session must NOT authenticate
+		const forgedJar = new Map<string, string>([[SESSION_COOKIE_NAME, storedSession.id]]);
+		const forgedCookies = {
+			get: (k: string) => forgedJar.get(k),
+			delete: (k: string) => forgedJar.delete(k),
+			set: (k: string, v: string) => forgedJar.set(k, v)
+		} as unknown as Parameters<typeof getSessionUser>[0];
+		expect(await getSessionUser(forgedCookies)).toBeNull();
+
+		// Without ADMIN_HANDLES/ADMIN_USERNAMES or explicit SINGLE_USER_MODE=1, isInstanceAdmin must return false
+		const prevSingle = process.env.SINGLE_USER_MODE;
+		const prevHandles = process.env.ADMIN_HANDLES;
+		const prevUsernames = process.env.ADMIN_USERNAMES;
+		delete process.env.SINGLE_USER_MODE;
+		delete process.env.ADMIN_HANDLES;
+		delete process.env.ADMIN_USERNAMES;
+		try {
+			expect(await isInstanceAdmin(id, `hash_${id}`, `@hash_${id}@fediscrobble.app`)).toBe(false);
+		} finally {
+			if (prevSingle !== undefined) process.env.SINGLE_USER_MODE = prevSingle;
+			if (prevHandles !== undefined) process.env.ADMIN_HANDLES = prevHandles;
+			if (prevUsernames !== undefined) process.env.ADMIN_USERNAMES = prevUsernames;
 		}
 	});
 });

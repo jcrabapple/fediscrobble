@@ -23,6 +23,7 @@ export interface ScrobbleInput {
 	source?: string;
 	visibility?: ScrobbleVisibility;
 	apActivityUri?: string | null;
+	atprotoUri?: string | null;
 	skipFederation?: boolean;
 	skipStream?: boolean;
 }
@@ -89,43 +90,49 @@ export async function findAccountByScrobbleToken(token: string) {
 	return row ?? null;
 }
 
-async function upsertRelease(
+function upsertReleaseSync(
+	tx: Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db,
 	artistName: string,
 	albumName: string,
 	releaseMbid?: string | null
-): Promise<{ id: string; coverUrl: string | null }> {
+): { id: string; coverUrl: string | null; shouldResolveArtwork: boolean; forceArtwork: boolean } {
+	const cleanMbid = releaseMbid?.trim() || null;
 	const normalizedKey = normalizeAlbumKey(artistName, albumName);
 
-	await db
-		.insert(releases)
+	tx.insert(releases)
 		.values({
-			mbid: releaseMbid ?? null,
+			mbid: cleanMbid,
 			artistName,
 			albumName,
 			normalizedKey
 		})
-		.onConflictDoNothing({ target: releases.normalizedKey });
+		.onConflictDoNothing({ target: releases.normalizedKey })
+		.run();
 
-	const [existing] = await db
+	const existing = tx
 		.select()
 		.from(releases)
 		.where(eq(releases.normalizedKey, normalizedKey))
-		.limit(1);
+		.limit(1)
+		.get();
 
 	if (!existing) {
 		throw new Error('Failed to upsert release');
 	}
 
-	if (releaseMbid && !existing.mbid) {
-		await db.update(releases).set({ mbid: releaseMbid }).where(eq(releases.id, existing.id));
+	let populatedMbid = false;
+	if (cleanMbid && !existing.mbid) {
+		tx.update(releases).set({ mbid: cleanMbid }).where(eq(releases.id, existing.id)).run();
+		populatedMbid = true;
 	}
-	if (!existing.coverUrl && !existing.artworkCheckedAt) {
-		void resolveReleaseArtwork(existing.id);
-	}
+
+	const shouldResolveArtwork = !existing.coverUrl && (!existing.artworkCheckedAt || populatedMbid);
 
 	return {
 		id: existing.id,
-		coverUrl: existing.coverUrl ?? null
+		coverUrl: existing.coverUrl ?? null,
+		shouldResolveArtwork,
+		forceArtwork: populatedMbid
 	};
 }
 
@@ -136,15 +143,20 @@ export async function updateNowPlaying(
 		'trackName' | 'artistName' | 'albumName' | 'durationMs' | 'releaseMbid' | 'visibility'
 	>
 ) {
-	const trackName = input.trackName.trim();
-	const artistName = input.artistName.trim();
-	const albumName = (input.albumName ?? '').trim();
+	const trackName = input.trackName.trim().slice(0, 300);
+	const artistName = input.artistName.trim().slice(0, 300);
+	const albumName = (input.albumName ?? '').trim().slice(0, 300);
 	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
 
+	let releaseId: string | null = null;
 	let coverUrl: string | null = null;
 	if (albumName) {
-		const release = await upsertRelease(artistName, albumName, input.releaseMbid);
+		const release = upsertReleaseSync(db, artistName, albumName, input.releaseMbid);
+		releaseId = release.id;
 		coverUrl = release.coverUrl;
+		if (release.shouldResolveArtwork) {
+			void resolveReleaseArtwork(release.id, { force: release.forceArtwork });
+		}
 	}
 
 	const rawTtl =
@@ -156,6 +168,7 @@ export async function updateNowPlaying(
 		.insert(nowPlaying)
 		.values({
 			actorId,
+			releaseId,
 			trackName,
 			artistName,
 			albumName,
@@ -166,6 +179,7 @@ export async function updateNowPlaying(
 		.onConflictDoUpdate({
 			target: nowPlaying.actorId,
 			set: {
+				releaseId,
 				trackName,
 				artistName,
 				albumName,
@@ -180,73 +194,150 @@ export async function recordScrobble(
 	actorId: string,
 	input: ScrobbleInput
 ): Promise<ScrobbleResult> {
-	const trackName = input.trackName.trim();
-	const artistName = input.artistName.trim();
-	const albumName = (input.albumName ?? '').trim();
-	const listenedAt = input.listenedAt ?? new Date();
+	const trackName = input.trackName.trim().slice(0, 300);
+	const artistName = input.artistName.trim().slice(0, 300);
+	const albumName = (input.albumName ?? '').trim().slice(0, 300);
+	const nowMs = Date.now();
+	let listenedAt = input.listenedAt ?? new Date(nowMs);
+	if (listenedAt.getTime() > nowMs + 10 * 60 * 1000) {
+		listenedAt = new Date(nowMs);
+	}
 	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
 	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
+	const cleanReleaseMbid = input.releaseMbid?.trim() || null;
+	const cleanRecordingMbid = input.recordingMbid?.trim() || null;
 
-	if (input.apActivityUri) {
-		const [existingByUri] = await db
-			.select({ id: scrobbles.id })
-			.from(scrobbles)
-			.where(eq(scrobbles.apActivityUri, input.apActivityUri))
-			.limit(1);
-		if (existingByUri) {
+	// Scale dedup window down for tracks shorter than 2 minutes so legitimate back-to-back repeats are preserved
+	const dedupWindowMs =
+		typeof input.durationMs === 'number' &&
+		Number.isFinite(input.durationMs) &&
+		input.durationMs > 0 &&
+		input.durationMs < DEDUP_WINDOW_MS
+			? Math.max(20_000, Math.floor(input.durationMs * 0.8))
+			: DEDUP_WINDOW_MS;
+
+	const windowStart = new Date(listenedAt.getTime() - dedupWindowMs);
+	const windowEnd = new Date(listenedAt.getTime() + dedupWindowMs);
+
+	let pendingArtworkLookup: { id: string; force: boolean } | null = null;
+
+	const txResult = db.transaction(
+		(tx) => {
+			if (input.apActivityUri) {
+				const existingByUri = tx
+					.select({ id: scrobbles.id })
+					.from(scrobbles)
+					.where(eq(scrobbles.apActivityUri, input.apActivityUri))
+					.limit(1)
+					.get();
+				if (existingByUri) {
+					return {
+						status: 'duplicate' as const,
+						scrobbleId: existingByUri.id,
+						apActivityUri: input.apActivityUri
+					};
+				}
+			}
+
+			if (input.atprotoUri) {
+				const existingByAtUri = tx
+					.select({ id: scrobbles.id })
+					.from(scrobbles)
+					.where(eq(scrobbles.atprotoUri, input.atprotoUri))
+					.limit(1)
+					.get();
+				if (existingByAtUri) {
+					return {
+						status: 'duplicate' as const,
+						scrobbleId: existingByAtUri.id,
+						apActivityUri: input.apActivityUri ?? null
+					};
+				}
+			}
+
+			const duplicate = tx
+				.select({ id: scrobbles.id })
+				.from(scrobbles)
+				.where(
+					and(
+						eq(scrobbles.actorId, actorId),
+						eq(scrobbles.normalizedTrackKey, normalizedTrackKey),
+						gte(scrobbles.listenedAt, windowStart),
+						lte(scrobbles.listenedAt, windowEnd)
+					)
+				)
+				.limit(1)
+				.get();
+
+			if (duplicate) {
+				return { status: 'duplicate' as const, scrobbleId: duplicate.id };
+			}
+
+			let releaseId: string | null = null;
+			let releaseCoverUrl: string | null = null;
+			if (albumName) {
+				const release = upsertReleaseSync(tx, artistName, albumName, cleanReleaseMbid);
+				releaseId = release.id;
+				releaseCoverUrl = release.coverUrl;
+				if (release.shouldResolveArtwork) {
+					pendingArtworkLookup = { id: release.id, force: release.forceArtwork };
+				}
+			}
+
+			const inserted = tx
+				.insert(scrobbles)
+				.values({
+					actorId,
+					releaseId,
+					trackName,
+					artistName,
+					albumName,
+					normalizedTrackKey,
+					recordingMbid: cleanRecordingMbid,
+					durationMs: input.durationMs ?? null,
+					visibility,
+					source: input.source ?? 'listenbrainz',
+					listenedAt,
+					apActivityUri: input.apActivityUri ?? null,
+					atprotoUri: input.atprotoUri ?? null
+				})
+				.onConflictDoNothing()
+				.returning({ id: scrobbles.id })
+				.get();
+
+			if (!inserted) {
+				return {
+					status: 'duplicate' as const,
+					apActivityUri: input.apActivityUri ?? null
+				};
+			}
+
 			return {
-				status: 'duplicate',
-				scrobbleId: existingByUri.id,
-				apActivityUri: input.apActivityUri
+				status: 'recorded' as const,
+				scrobbleId: inserted.id,
+				releaseId,
+				releaseCoverUrl
 			};
-		}
+		},
+		{ behavior: 'immediate' }
+	);
+
+	if (pendingArtworkLookup) {
+		const { id, force } = pendingArtworkLookup as { id: string; force: boolean };
+		void resolveReleaseArtwork(id, { force });
 	}
 
-	const windowStart = new Date(listenedAt.getTime() - DEDUP_WINDOW_MS);
-	const windowEnd = new Date(listenedAt.getTime() + DEDUP_WINDOW_MS);
-
-	const [duplicate] = await db
-		.select({ id: scrobbles.id })
-		.from(scrobbles)
-		.where(
-			and(
-				eq(scrobbles.actorId, actorId),
-				eq(scrobbles.normalizedTrackKey, normalizedTrackKey),
-				gte(scrobbles.listenedAt, windowStart),
-				lte(scrobbles.listenedAt, windowEnd)
-			)
-		)
-		.limit(1);
-
-	if (duplicate) {
-		return { status: 'duplicate', scrobbleId: duplicate.id };
+	if (txResult.status === 'duplicate') {
+		return {
+			status: 'duplicate',
+			scrobbleId: txResult.scrobbleId,
+			apActivityUri: txResult.apActivityUri
+		};
 	}
 
-	let releaseId: string | null = null;
-	let releaseCoverUrl: string | null = null;
-	if (albumName) {
-		const release = await upsertRelease(artistName, albumName, input.releaseMbid);
-		releaseId = release.id;
-		releaseCoverUrl = release.coverUrl;
-	}
-
-	const [inserted] = await db
-		.insert(scrobbles)
-		.values({
-			actorId,
-			releaseId,
-			trackName,
-			artistName,
-			albumName,
-			normalizedTrackKey,
-			recordingMbid: input.recordingMbid ?? null,
-			durationMs: input.durationMs ?? null,
-			visibility,
-			source: input.source ?? 'listenbrainz',
-			listenedAt,
-			apActivityUri: input.apActivityUri ?? null
-		})
-		.returning({ id: scrobbles.id });
+	const insertedId = txResult.scrobbleId;
+	const releaseId = txResult.releaseId;
+	const releaseCoverUrl = txResult.releaseCoverUrl;
 
 	let apActivityUri = input.apActivityUri ?? null;
 
@@ -257,19 +348,19 @@ export async function recordScrobble(
 	) {
 		try {
 			apActivityUri = await federationHook({
-				scrobbleId: inserted.id,
+				scrobbleId: insertedId,
 				actorId,
 				trackName,
 				artistName,
 				albumName,
 				durationMs: input.durationMs ?? null,
-				releaseMbid: input.releaseMbid ?? null,
-				recordingMbid: input.recordingMbid ?? null,
+				releaseMbid: cleanReleaseMbid,
+				recordingMbid: cleanRecordingMbid,
 				visibility,
 				listenedAt
 			});
 			if (apActivityUri) {
-				await db.update(scrobbles).set({ apActivityUri }).where(eq(scrobbles.id, inserted.id));
+				await db.update(scrobbles).set({ apActivityUri }).where(eq(scrobbles.id, insertedId));
 			}
 		} catch {
 			// Best-effort federation enqueue; never fail local scrobble storage
@@ -283,23 +374,20 @@ export async function recordScrobble(
 		input.source !== 'atproto' &&
 		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
 	) {
-		try {
-			await mirrorHook({
-				scrobbleId: inserted.id,
-				actorId,
-				trackName,
-				artistName,
-				albumName,
-				durationMs: input.durationMs ?? null,
-				releaseMbid: input.releaseMbid ?? null,
-				recordingMbid: input.recordingMbid ?? null,
-				visibility,
-				listenedAt,
-				source: input.source ?? 'listenbrainz'
-			});
-		} catch {
-			// Best-effort outbound ATProto mirror
-		}
+		// Dispatch outbound ATProto PDS mirroring asynchronously so ingestion never stalls on remote PDS latency
+		void mirrorHook({
+			scrobbleId: insertedId,
+			actorId,
+			trackName,
+			artistName,
+			albumName,
+			durationMs: input.durationMs ?? null,
+			releaseMbid: cleanReleaseMbid,
+			recordingMbid: cleanRecordingMbid,
+			visibility,
+			listenedAt,
+			source: input.source ?? 'listenbrainz'
+		}).catch(() => {});
 	}
 
 	const isRecentPlay = Date.now() - listenedAt.getTime() <= 15 * 60 * 1000;
@@ -321,7 +409,7 @@ export async function recordScrobble(
 
 		if (actorRow) {
 			publishPublicListen({
-				id: inserted.id,
+				id: insertedId,
 				track: trackName,
 				artist: artistName,
 				album: albumName,
@@ -339,7 +427,7 @@ export async function recordScrobble(
 
 	return {
 		status: 'recorded',
-		scrobbleId: inserted.id,
+		scrobbleId: insertedId,
 		releaseId,
 		apActivityUri
 	};

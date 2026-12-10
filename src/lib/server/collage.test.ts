@@ -80,6 +80,17 @@ describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
 		expect(res.altText).toContain('Deftones - White Pony (2 plays)');
 		expect(res.altText).toContain('Paramore - After Laughter (1 play)');
 		expect(res.altText).not.toContain('Private Vault');
+
+		// Public-only mode excludes unlisted albums so public collage posts never promote unlisted plays
+		const pubOnly = await generateAlbumCollage({
+			actorId: collageActorId,
+			size: 3,
+			period: '7d',
+			showLabels: true,
+			publicOnly: true
+		});
+		expect(pubOnly.albums.map((a) => a.albumName)).toEqual(['White Pony']);
+		expect(pubOnly.altText).not.toContain('After Laughter');
 	});
 
 	it('renders a valid 5x5 PNG collage via CORS endpoint with X-Alt-Text', async () => {

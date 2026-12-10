@@ -34,6 +34,7 @@ export const GET: RequestHandler = async ({ params, request, url }) => {
 	const data = await getLbUserFeedback({
 		actorId: target.actor.id,
 		username: target.username,
+		visibilities: target.visibilities,
 		count,
 		offset,
 		score,

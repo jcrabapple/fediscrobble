@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
+	OAUTH_SCOPES,
 	OAUTH_STATE_COOKIE_NAME,
 	createOAuthState,
 	ensureOAuthApp,
@@ -46,7 +47,7 @@ export const POST: RequestHandler = async ({ request, url, cookies }) => {
 
 	const authUrl = new URL(`https://${instanceDomain}/oauth/authorize`);
 	authUrl.searchParams.set('client_id', app.clientId);
-	authUrl.searchParams.set('scope', 'read:accounts read:follows write:statuses');
+	authUrl.searchParams.set('scope', OAUTH_SCOPES);
 	authUrl.searchParams.set('redirect_uri', redirectUri);
 	authUrl.searchParams.set('response_type', 'code');
 	authUrl.searchParams.set('state', state);

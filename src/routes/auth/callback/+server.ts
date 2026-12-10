@@ -1,7 +1,9 @@
+import { timingSafeEqual } from 'node:crypto';
 import { error, redirect } from '@sveltejs/kit';
 import { and, eq, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import {
+	OAUTH_SCOPES,
 	OAUTH_STATE_COOKIE_NAME,
 	consumeOAuthState,
 	createSession,
@@ -35,7 +37,7 @@ function validateSameOriginActorUrl(
 	if (!rawUrl || typeof rawUrl !== 'string') return fallback;
 	try {
 		const parsed = new URL(rawUrl.trim());
-		if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== instanceDomain) {
+		if (parsed.protocol !== 'https:' || parsed.host.toLowerCase() !== instanceDomain) {
 			error(403, `OAuth profile URL hostname does not match ${instanceDomain}`);
 		}
 		return parsed.href;
@@ -54,7 +56,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
 	cookies.delete(OAUTH_STATE_COOKIE_NAME, { path: '/auth/callback' });
-	if (!cookieState || cookieState !== state) {
+	const stateMatches =
+		typeof cookieState === 'string' &&
+		Buffer.byteLength(cookieState) === Buffer.byteLength(state) &&
+		timingSafeEqual(Buffer.from(cookieState), Buffer.from(state));
+	if (!stateMatches) {
 		error(400, 'OAuth state mismatch — please try signing in again');
 	}
 
@@ -84,7 +90,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 					redirect_uri: redirectUri,
 					grant_type: 'authorization_code',
 					code,
-					scope: 'read:accounts read:follows write:statuses'
+					scope: OAUTH_SCOPES
 				})
 			},
 			0

@@ -9,16 +9,19 @@
 	let scrolled = $state(false);
 
 	let pathname = $derived(page.url.pathname);
-	let viewerProfilePath = $derived(
-		data.viewer ? `/users/${encodeURIComponent(data.viewer.username)}` : null
-	);
-	let isViewerProfile = $derived(
-		Boolean(
-			data.viewer &&
-			(pathname === viewerProfilePath ||
-				pathname === `/@${encodeURIComponent(data.viewer.username)}`)
-		)
-	);
+	let lowerPathname = $derived(pathname.toLowerCase());
+	let isViewerProfile = $derived.by(() => {
+		if (!data.viewer) return false;
+		const encoded = encodeURIComponent(data.viewer.username).toLowerCase();
+		const usersPrefix = `/users/${encoded}`;
+		const atPrefix = `/@${encoded}`;
+		return (
+			lowerPathname === usersPrefix ||
+			lowerPathname === `${usersPrefix}/likes` ||
+			lowerPathname === atPrefix ||
+			lowerPathname === `${atPrefix}/likes`
+		);
+	});
 </script>
 
 <svelte:window
@@ -32,6 +35,12 @@
 </svelte:head>
 
 <div class="flex min-h-dvh flex-col text-[var(--fs-ink)] antialiased">
+	<a
+		href="#main-content"
+		class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-[var(--fs-accent)] focus:px-3.5 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--fs-accent-ink)]"
+	>
+		Skip to main content
+	</a>
 	<header
 		class="sticky top-0 z-40 transition-colors duration-150 {scrolled
 			? 'border-b border-[var(--fs-line)] bg-[#0b0e13]/92 backdrop-blur-md'
@@ -64,6 +73,13 @@
 						class="fs-nav-link shrink-0"
 					>
 						Listening room
+					</a>
+					<a
+						href={resolve('/settings')}
+						aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
+						class="fs-nav-link shrink-0"
+					>
+						Settings
 					</a>
 				{/if}
 				<a
@@ -100,7 +116,7 @@
 								{data.viewer.username.slice(0, 1).toUpperCase()}
 							</span>
 						{/if}
-						<span class="fs-meta hidden max-w-32 truncate font-medium sm:inline">
+						<span class="fs-meta sr-only max-w-32 truncate font-medium sm:not-sr-only sm:inline">
 							{data.viewer.username}
 						</span>
 					</a>
@@ -132,6 +148,13 @@
 				>
 					Listening room
 				</a>
+				<a
+					href={resolve('/settings')}
+					aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Settings
+				</a>
 			{/if}
 			<a
 				href={resolve('/compare')}
@@ -147,10 +170,20 @@
 			>
 				Developers
 			</a>
+			{#if data.viewer}
+				<form method="POST" action="/auth/logout" class="ml-auto shrink-0 sm:hidden">
+					<button
+						type="submit"
+						class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+					>
+						Sign out
+					</button>
+				</form>
+			{/if}
 		</nav>
 	</header>
 
-	<div class="flex-1">
+	<div id="main-content" class="flex-1">
 		{@render children()}
 	</div>
 

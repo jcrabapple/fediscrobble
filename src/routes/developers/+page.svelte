@@ -1,11 +1,12 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
 	let originInput = $state('');
 	let handleInput = $state('jcrabapple');
-	let tsInput = $state(new Date().toISOString());
+	let tsInput = $state('');
 	let previewTheme = $state<'dark' | 'light'>('dark');
 	let previewArtwork = $state(true);
 	let activeSnippet = $state<'webcomponent' | 'react' | 'vue' | 'swift' | 'kotlin'>('react');
@@ -39,6 +40,22 @@
 	let nowPlayingTrack = $state<NowPlayingPayload | null>(null);
 	let atTrack = $state<AtPayload | null>(null);
 
+	function sanitizeHttpUrl(raw: string | null | undefined, fallback = '#'): string {
+		if (!raw || typeof raw !== 'string') return fallback;
+		try {
+			const parsed = new URL(raw.trim());
+			return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : fallback;
+		} catch {
+			return fallback;
+		}
+	}
+
+	onMount(() => {
+		if (!tsInput) {
+			tsInput = new Date().toISOString();
+		}
+	});
+
 	$effect(() => {
 		if (!originInput && data.origin) {
 			originInput = data.origin;
@@ -54,10 +71,15 @@
 	] as const;
 
 	function handleSnippetTabKeydown(e: KeyboardEvent, index: number) {
-		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+		let nextIndex: number;
+		if (e.key === 'ArrowRight') nextIndex = (index + 1) % snippetTabs.length;
+		else if (e.key === 'ArrowLeft')
+			nextIndex = (index - 1 + snippetTabs.length) % snippetTabs.length;
+		else if (e.key === 'Home') nextIndex = 0;
+		else if (e.key === 'End') nextIndex = snippetTabs.length - 1;
+		else return;
+
 		e.preventDefault();
-		const dir = e.key === 'ArrowRight' ? 1 : -1;
-		const nextIndex = (index + dir + snippetTabs.length) % snippetTabs.length;
 		const next = snippetTabs[nextIndex];
 		activeSnippet = next.id;
 		document.getElementById(`sdk-tab-${next.id}`)?.focus();
@@ -137,7 +159,8 @@
 		}
 
 		if (activeSnippet === 'react') {
-			return `import {
+			return `// Copy packages/fediscrobble-pill/index.ts into your app or import directly from ${origin}/sdk/fediscrobble-pill.js
+import {
   FediScrobbleClient,
   discoverFediScrobbleProfile,
   shouldShowPostListeningPill,
@@ -162,6 +185,7 @@ if (profile) {
 		if (activeSnippet === 'vue') {
 			return (
 				`<script setup lang="ts">
+// Copy packages/fediscrobble-pill/index.ts into your app or import from ${origin}/sdk/fediscrobble-pill.js
 import { computed, ref, watchEffect } from 'vue';
 import {
   FediScrobbleClient,
@@ -329,7 +353,7 @@ if (allowed) {
 					<button
 						type="button"
 						onclick={setNowTimestamp}
-						class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
+						class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-accent)] hover:underline"
 					>
 						Use current time
 					</button>
@@ -373,9 +397,11 @@ if (allowed) {
 					<p class="fs-meta mt-0.5 opacity-70">@{handleInput.trim().replace(/^@/, '')}</p>
 					<div class="mt-3.5">
 						{#if nowPlayingTrack?.playing && nowPlayingTrack.track && nowPlayingTrack.artist}
+							{@const safeNowUrl = sanitizeHttpUrl(nowPlayingTrack.url)}
+							{@const safeNowCover = sanitizeHttpUrl(nowPlayingTrack.cover_url, '')}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<a
-								href={nowPlayingTrack.url || '#'}
+								href={safeNowUrl}
 								target="_blank"
 								rel="noopener noreferrer"
 								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
@@ -383,15 +409,21 @@ if (allowed) {
 									? 'border-[var(--fs-accent)]/40 bg-[var(--fs-accent)]/12 text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
 									: 'border-teal-600/35 bg-teal-50 text-slate-900 hover:border-teal-600'}"
 							>
-								{#if previewArtwork && nowPlayingTrack.cover_url}
+								{#if previewArtwork && safeNowCover}
 									<img
-										src={nowPlayingTrack.cover_url}
+										src={safeNowCover}
 										alt=""
 										class="h-5 w-5 shrink-0 rounded-full object-cover"
 									/>
 								{/if}
 								<span class="truncate">
-									<span class="font-semibold text-[var(--fs-accent)]">Listening now · </span>
+									<span
+										class="font-semibold {previewTheme === 'dark'
+											? 'text-[var(--fs-accent)]'
+											: 'text-teal-700'}"
+									>
+										Listening now ·
+									</span>
 									<strong class="font-semibold">{nowPlayingTrack.artist}</strong>
 									<span class="opacity-65"> · </span>
 									<span>{nowPlayingTrack.track}</span>
@@ -417,9 +449,11 @@ if (allowed) {
 					<p class="fs-body mt-1">Shipping a fresh weekend release.</p>
 					<div class="mt-3.5">
 						{#if atTrack?.matched && atTrack.track && atTrack.artist}
+							{@const safeAtUrl = sanitizeHttpUrl(atTrack.url)}
+							{@const safeAtCover = sanitizeHttpUrl(atTrack.cover_url, '')}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<a
-								href={atTrack.url || '#'}
+								href={safeAtUrl}
 								target="_blank"
 								rel="noopener noreferrer"
 								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
@@ -427,9 +461,9 @@ if (allowed) {
 									? 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
 									: 'border-slate-300 bg-white text-slate-800 hover:border-teal-600'}"
 							>
-								{#if previewArtwork && atTrack.cover_url}
+								{#if previewArtwork && safeAtCover}
 									<img
-										src={atTrack.cover_url}
+										src={safeAtCover}
 										alt=""
 										class="h-4 w-4 shrink-0 rounded-full object-cover"
 									/>
@@ -445,7 +479,7 @@ if (allowed) {
 						{:else}
 							<p class="fs-meta opacity-65">
 								{atJson
-									? 'No public scrobble within 5 minutes of timestamp (pill stays hidden).'
+									? 'No public or unlisted scrobble within 5 minutes of timestamp (pill stays hidden).'
 									: 'Run the live test above to preview post-time matching.'}
 							</p>
 						{/if}
@@ -497,6 +531,7 @@ if (allowed) {
 					type="button"
 					role="tab"
 					id={`sdk-tab-${tab.id}`}
+					aria-controls="sdk-snippet-panel"
 					aria-selected={activeSnippet === tab.id}
 					tabindex={activeSnippet === tab.id ? 0 : -1}
 					onclick={() => {
@@ -510,7 +545,7 @@ if (allowed) {
 			{/each}
 		</div>
 
-		<div role="tabpanel" aria-labelledby={`sdk-tab-${activeSnippet}`}>
+		<div id="sdk-snippet-panel" role="tabpanel" aria-labelledby={`sdk-tab-${activeSnippet}`}>
 			<div class="p-6 sm:p-8">
 				<pre
 					class="fs-meta overflow-x-auto rounded-xl bg-[#090c11] p-4 font-mono leading-relaxed text-[var(--fs-ink)]">{snippetCode}</pre>

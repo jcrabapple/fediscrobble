@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import type { PageData } from './$types';
 
@@ -11,83 +12,43 @@
 	let featTitle = $state('');
 	let featSubtitle = $state('');
 	let featSaving = $state(false);
+	let featError = $state<string | null>(null);
 
 	let sharingKey = $state<string | null>(null);
-	let shareStatus = $state<string | null>(null);
+	let shareStatus = $state<{ text: string; isError: boolean } | null>(null);
 	let alsoPostMastodon = $state(false);
-
-	let studioTab = $state<'collage' | 'embeds' | 'portability' | 'bridges'>('collage');
-	let copiedKey = $state<string | null>(null);
 
 	let collageSize = $state<3 | 4 | 5>(3);
 	let collageLabels = $state(true);
-	let postingCollage = $state(false);
-	let collageMsg = $state<string | null>(null);
-
-	let digestEnabled = $state(false);
-	let digestSize = $state<3 | 4 | 5>(3);
-	let digestMastodon = $state(false);
-	let digestSaving = $state(false);
-	let digestMsg = $state<string | null>(null);
-
-	let importMode = $state<'csv' | 'api'>('csv');
-	let lastfmFile = $state<File | null>(null);
-	let lastfmUsername = $state('');
-	let lastfmApiKey = $state('');
-	let importing = $state(false);
-	let importMsg = $state<string | null>(null);
 
 	let rotArtist = $state('');
 	let rotAlbum = $state('');
 	let rotNote = $state('');
 	let rotSaving = $state(false);
-	let rotMsg = $state<string | null>(null);
+	let rotMsg = $state<{ text: string; isError: boolean } | null>(null);
 
-	let atHandle = $state('');
-	let atAppPassword = $state('');
-	let atSyncOutbound = $state(false);
-	let atSyncInbound = $state(true);
-	let atSaving = $state(false);
-	let atMsg = $state<string | null>(null);
-
-	let akaInput = $state('');
-	let moveTargetInput = $state('');
-	let migrationSaving = $state(false);
-	let migrationMsg = $state<string | null>(null);
-
+	let lastProfileId = $state<string | null>(null);
 	$effect(() => {
-		if (data.weeklyDigest) {
-			digestEnabled = data.weeklyDigest.enabled;
-			digestSize = data.weeklyDigest.size;
-			digestMastodon = data.weeklyDigest.postToMastodon;
-		}
-		if (data.atprotoMirror) {
-			atHandle = data.atprotoMirror.handle;
-			atSyncOutbound = data.atprotoMirror.syncOutbound;
-			atSyncInbound = data.atprotoMirror.syncInbound;
-		}
-		if (data.alsoKnownAs) {
-			akaInput = data.alsoKnownAs.join('\n');
+		if (lastProfileId !== data.profile.actorId) {
+			lastProfileId = data.profile.actorId;
+			showPinFeatured = false;
+			shareStatus = null;
+			featError = null;
+			rotMsg = null;
 		}
 	});
 
-	let shortProfileUrl = $derived(
-		`${data.publicOrigin}/@${encodeURIComponent(data.profile.username)}`
+	let useShortPrefix = $derived(page.url.pathname.startsWith('/@'));
+	let profileBasePath = $derived(
+		useShortPrefix
+			? `/@${encodeURIComponent(data.profile.username)}`
+			: `/users/${encodeURIComponent(data.profile.username)}`
 	);
 	let collageImageUrl = $derived(
 		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}&v=${data.stats.totalScrobbles}`
 	);
-	let badgeImageUrl = $derived(
-		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`
-	);
 	let nowPlayingApiUrl = $derived(
 		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/now-playing`
-	);
-	let postTimeApiUrl = $derived(
-		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.profile.username)}/at?ts=2026-12-08T17:15:00Z`
-	);
-	let pillSnippet = $derived(
-		`<fediscrobble-pill origin="${data.publicOrigin}" handle="${data.profile.username}"></fediscrobble-pill>`
 	);
 
 	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
@@ -98,49 +59,23 @@
 		if (diffSec < 60) return 'just now';
 		if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
 		if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-		return `${Math.floor(diffSec / 86400)}d ago`;
-	}
-
-	async function copyText(key: string, value: string) {
-		try {
-			await navigator.clipboard.writeText(value);
-			copiedKey = key;
-			setTimeout(() => {
-				if (copiedKey === key) copiedKey = null;
-			}, 1800);
-		} catch {
-			copiedKey = null;
-		}
-	}
-
-	const ownerStudioTabs = [
-		{ id: 'collage', label: 'Collage & digest' },
-		{ id: 'embeds', label: 'Mastodon pill & embeds' },
-		{ id: 'portability', label: 'Import & export' },
-		{ id: 'bridges', label: 'Bridges & migration' }
-	] as const;
-
-	function handleStudioTabKeydown(e: KeyboardEvent, index: number) {
-		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-		e.preventDefault();
-		const dir = e.key === 'ArrowRight' ? 1 : -1;
-		const nextIndex = (index + dir + ownerStudioTabs.length) % ownerStudioTabs.length;
-		const next = ownerStudioTabs[nextIndex];
-		studioTab = next.id;
-		document.getElementById(`studio-tab-${next.id}`)?.focus();
+		if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
+		return date.toLocaleDateString();
 	}
 
 	function openFeaturedEditor() {
 		featType = data.featured?.type ?? 'album';
 		featTitle = data.featured?.title ?? '';
 		featSubtitle = data.featured?.subtitle ?? '';
+		featError = null;
 		showPinFeatured = true;
 	}
 
 	async function saveFeatured(clear = false) {
 		featSaving = true;
+		featError = null;
 		try {
-			await fetch('/api/settings/featured', {
+			const res = await fetch('/api/settings/featured', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
@@ -153,30 +88,16 @@
 							}
 				})
 			});
-			showPinFeatured = false;
-			await invalidateAll();
-		} finally {
-			featSaving = false;
-		}
-	}
-
-	let syncingProfile = $state(false);
-
-	async function syncMastodonProfile() {
-		syncingProfile = true;
-		shareStatus = null;
-		try {
-			const res = await fetch('/api/settings/sync-profile', { method: 'POST' });
 			if (!res.ok) {
-				shareStatus = 'Could not sync profile from Mastodon right now.';
+				featError = `Could not save featured pick (${res.status}).`;
 				return;
 			}
+			showPinFeatured = false;
 			await invalidateAll();
-			shareStatus = 'Profile synced from Mastodon.';
-		} catch {
-			shareStatus = 'Network error while syncing profile from Mastodon.';
+		} catch (err) {
+			featError = err instanceof Error ? err.message : 'Network error';
 		} finally {
-			syncingProfile = false;
+			featSaving = false;
 		}
 	}
 
@@ -194,123 +115,20 @@
 				})
 			});
 			if (!res.ok) {
-				shareStatus = `Share failed (${res.status})`;
+				shareStatus = { text: `Share failed (${res.status})`, isError: true };
 				return;
 			}
-			const body = (await res.json()) as { mastodonUrl?: string | null };
-			shareStatus = body.mastodonUrl
-				? `Shared spin to Fediverse and ${data.profile.instanceDomain}.`
-				: 'Shared spin to ActivityPub followers.';
+			const body = (await res.json().catch(() => ({}))) as { mastodonUrl?: string | null };
+			shareStatus = {
+				text: body.mastodonUrl
+					? `Shared spin to Fediverse and ${data.profile.instanceDomain}.`
+					: 'Shared spin to ActivityPub followers.',
+				isError: false
+			};
 		} catch (err) {
-			shareStatus = err instanceof Error ? err.message : 'Share error';
+			shareStatus = { text: err instanceof Error ? err.message : 'Share error', isError: true };
 		} finally {
 			sharingKey = null;
-		}
-	}
-
-	async function postCollage() {
-		postingCollage = true;
-		collageMsg = null;
-		try {
-			const res = await fetch('/api/collage/post', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					size: collageSize,
-					period: data.period,
-					showLabels: collageLabels,
-					postToMastodon: alsoPostMastodon
-				})
-			});
-			const body = (await res.json()) as {
-				mastodonUrl?: string | null;
-				albumCount?: number;
-				message?: string;
-			};
-			if (!res.ok) {
-				collageMsg = body.message || `Collage post failed (${res.status})`;
-				return;
-			}
-			collageMsg = body.mastodonUrl
-				? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to Fediverse and ${data.profile.instanceDomain}.`
-				: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to ActivityPub followers.`;
-		} catch (err) {
-			collageMsg = err instanceof Error ? err.message : 'Collage publish error';
-		} finally {
-			postingCollage = false;
-		}
-	}
-
-	async function saveWeeklyDigest() {
-		digestSaving = true;
-		digestMsg = null;
-		try {
-			const res = await fetch('/api/settings/weekly-digest', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					enabled: digestEnabled,
-					size: digestSize,
-					postToMastodon: digestMastodon
-				})
-			});
-			if (!res.ok) {
-				digestMsg = `Save failed (${res.status})`;
-				return;
-			}
-			digestMsg = digestEnabled
-				? `Weekly ${digestSize}x${digestSize} digest enabled (Sundays 18:00 UTC).`
-				: 'Weekly auto-digest paused.';
-			await invalidateAll();
-		} catch (err) {
-			digestMsg = err instanceof Error ? err.message : 'Network error';
-		} finally {
-			digestSaving = false;
-		}
-	}
-
-	async function runLastFmImport(e: SubmitEvent) {
-		e.preventDefault();
-		importing = true;
-		importMsg = null;
-		try {
-			let res: Response;
-			if (importMode === 'csv') {
-				if (!lastfmFile) {
-					importMsg = 'Choose a Last.fm CSV file first.';
-					return;
-				}
-				const form = new FormData();
-				form.append('file', lastfmFile);
-				res = await fetch('/api/import/lastfm', { method: 'POST', body: form });
-			} else {
-				res = await fetch('/api/import/lastfm', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						mode: 'api',
-						username: lastfmUsername.trim(),
-						apiKey: lastfmApiKey.trim() || undefined
-					})
-				});
-			}
-			const body = (await res.json()) as {
-				imported?: number;
-				duplicates?: number;
-				parsed?: number;
-				message?: string;
-			};
-			if (!res.ok) {
-				importMsg = body.message || `Import failed (${res.status})`;
-				return;
-			}
-			importMsg = `Imported ${body.imported} scrobbles (${body.duplicates} duplicates skipped out of ${body.parsed}).`;
-			lastfmFile = null;
-			await invalidateAll();
-		} catch (err) {
-			importMsg = err instanceof Error ? err.message : 'Import error';
-		} finally {
-			importing = false;
 		}
 	}
 
@@ -329,9 +147,9 @@
 					note: rotNote.trim()
 				})
 			});
-			const body = (await res.json()) as { message?: string };
+			const body = (await res.json().catch(() => ({}))) as { message?: string };
 			if (!res.ok) {
-				rotMsg = body.message || `Add failed (${res.status})`;
+				rotMsg = { text: body.message || `Add failed (${res.status})`, isError: true };
 				return;
 			}
 			rotArtist = '';
@@ -339,148 +157,27 @@
 			rotNote = '';
 			await invalidateAll();
 		} catch (err) {
-			rotMsg = err instanceof Error ? err.message : 'Network error';
+			rotMsg = { text: err instanceof Error ? err.message : 'Network error', isError: true };
 		} finally {
 			rotSaving = false;
 		}
 	}
 
 	async function removeFromRotation(id: string) {
-		await fetch('/api/rotation', {
-			method: 'DELETE',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id })
-		});
-		await invalidateAll();
-	}
-
-	async function saveAtProtoBridge(e: SubmitEvent) {
-		e.preventDefault();
-		atSaving = true;
-		atMsg = null;
+		rotMsg = null;
 		try {
-			const res = await fetch('/api/mirrors/atproto', {
-				method: 'POST',
+			const res = await fetch('/api/rotation', {
+				method: 'DELETE',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					handle: atHandle.trim(),
-					appPassword: atAppPassword.trim() || undefined,
-					syncOutbound: atSyncOutbound,
-					syncInbound: atSyncInbound,
-					enabled: true
-				})
+				body: JSON.stringify({ id })
 			});
-			const body = (await res.json()) as { mirror?: { handle: string }; message?: string };
 			if (!res.ok) {
-				atMsg = body.message || `Save failed (${res.status})`;
+				rotMsg = { text: `Remove failed (${res.status})`, isError: true };
 				return;
 			}
-			atAppPassword = '';
-			atMsg = `Connected ATProto bridge for ${body.mirror?.handle ?? atHandle}.`;
 			await invalidateAll();
 		} catch (err) {
-			atMsg = err instanceof Error ? err.message : 'Network error';
-		} finally {
-			atSaving = false;
-		}
-	}
-
-	async function syncAtProtoNow() {
-		atSaving = true;
-		atMsg = null;
-		try {
-			const res = await fetch('/api/mirrors/atproto/sync', { method: 'POST' });
-			const body = (await res.json()) as {
-				imported?: number;
-				duplicates?: number;
-				message?: string;
-			};
-			if (!res.ok) {
-				atMsg = body.message || `Sync failed (${res.status})`;
-				return;
-			}
-			atMsg = `Synced ATProto plays: ${body.imported ?? 0} imported (${body.duplicates ?? 0} already present).`;
-			await invalidateAll();
-		} catch (err) {
-			atMsg = err instanceof Error ? err.message : 'Sync error';
-		} finally {
-			atSaving = false;
-		}
-	}
-
-	async function disconnectAtProto() {
-		atSaving = true;
-		try {
-			await fetch('/api/mirrors/atproto', { method: 'DELETE' });
-			atHandle = '';
-			atAppPassword = '';
-			atMsg = 'Disconnected ATProto bridge.';
-			await invalidateAll();
-		} finally {
-			atSaving = false;
-		}
-	}
-
-	async function saveAlsoKnownAs() {
-		migrationSaving = true;
-		migrationMsg = null;
-		try {
-			const uris = akaInput
-				.split('\n')
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const res = await fetch('/api/settings/migration', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'set_aka', alsoKnownAs: uris })
-			});
-			const body = (await res.json()) as { message?: string };
-			if (!res.ok) {
-				migrationMsg = body.message || `Save failed (${res.status})`;
-				return;
-			}
-			migrationMsg = 'Saved alsoKnownAs aliases on your ActivityPub actor.';
-			await invalidateAll();
-		} finally {
-			migrationSaving = false;
-		}
-	}
-
-	async function triggerAccountMove() {
-		if (!moveTargetInput.trim()) return;
-		migrationSaving = true;
-		migrationMsg = null;
-		try {
-			const res = await fetch('/api/settings/migration', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'move', targetUri: moveTargetInput.trim() })
-			});
-			const body = (await res.json()) as { movedToUri?: string; message?: string };
-			if (!res.ok) {
-				migrationMsg = body.message || `Move failed (${res.status})`;
-				return;
-			}
-			migrationMsg = `Broadcasted ActivityPub Move to ${body.movedToUri}.`;
-			moveTargetInput = '';
-			await invalidateAll();
-		} finally {
-			migrationSaving = false;
-		}
-	}
-
-	async function cancelMove() {
-		migrationSaving = true;
-		try {
-			await fetch('/api/settings/migration', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'cancel_move' })
-			});
-			migrationMsg = 'Cleared movedTo redirect.';
-			await invalidateAll();
-		} finally {
-			migrationSaving = false;
+			rotMsg = { text: err instanceof Error ? err.message : 'Network error', isError: true };
 		}
 	}
 </script>
@@ -512,10 +209,12 @@
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	{#if shareStatus}
 		<div
-			role="status"
-			class="fs-meta mb-5 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-3 text-[var(--fs-accent)]"
+			role={shareStatus.isError ? 'alert' : 'status'}
+			class="fs-meta mb-5 rounded-xl border bg-[var(--fs-surface)] px-4 py-3 {shareStatus.isError
+				? 'border-[var(--fs-danger)]/50 text-[var(--fs-danger)]'
+				: 'border-[var(--fs-accent)]/40 text-[var(--fs-accent)]'}"
 		>
-			{shareStatus}
+			{shareStatus.text}
 		</div>
 	{/if}
 
@@ -535,11 +234,12 @@
 				{#if data.profile.avatarUrl}
 					<img
 						src={data.profile.avatarUrl}
-						alt={data.profile.displayName}
+						alt=""
 						class="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/40 sm:h-20 sm:w-20"
 					/>
 				{:else}
 					<div
+						aria-hidden="true"
 						class="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-2xl font-bold text-[var(--fs-accent)] sm:h-20 sm:w-20"
 					>
 						{data.profile.username.slice(0, 1).toUpperCase()}
@@ -583,14 +283,9 @@
 						>
 							{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
 						</button>
-						<button
-							type="button"
-							disabled={syncingProfile}
-							onclick={syncMastodonProfile}
-							class="fs-btn-ghost !px-2.5 !py-1 !text-xs"
-						>
-							{syncingProfile ? 'Syncing…' : 'Sync from Mastodon'}
-						</button>
+						<a href={resolve('/settings')} class="fs-btn-ghost !px-2.5 !py-1 !text-xs">
+							Account settings
+						</a>
 					</div>
 				{/if}
 			</div>
@@ -611,24 +306,38 @@
 		{#if showPinFeatured && data.isOwner}
 			<div class="mt-5 border-t border-[var(--fs-line)] pt-5">
 				<div class="grid gap-3 sm:grid-cols-12">
-					<select bind:value={featType} aria-label="Featured type" class="fs-input sm:col-span-2">
-						<option value="album">Album</option>
-						<option value="track">Track</option>
-						<option value="artist">Artist</option>
-					</select>
-					<input
-						type="text"
-						bind:value={featTitle}
-						placeholder="Title (e.g. Even In Arcadia)"
-						class="fs-input sm:col-span-5"
-					/>
-					<input
-						type="text"
-						bind:value={featSubtitle}
-						placeholder="Artist or note (e.g. Sleep Token)"
-						class="fs-input sm:col-span-5"
-					/>
+					<div class="sm:col-span-2">
+						<label for="feat-type" class="sr-only">Featured type</label>
+						<select id="feat-type" bind:value={featType} class="fs-input w-full">
+							<option value="album">Album</option>
+							<option value="track">Track</option>
+							<option value="artist">Artist</option>
+						</select>
+					</div>
+					<div class="sm:col-span-5">
+						<label for="feat-title" class="sr-only">Featured title</label>
+						<input
+							id="feat-title"
+							type="text"
+							bind:value={featTitle}
+							placeholder="Title (e.g. Even In Arcadia)"
+							class="fs-input w-full"
+						/>
+					</div>
+					<div class="sm:col-span-5">
+						<label for="feat-subtitle" class="sr-only">Artist or note</label>
+						<input
+							id="feat-subtitle"
+							type="text"
+							bind:value={featSubtitle}
+							placeholder="Artist or note (e.g. Sleep Token)"
+							class="fs-input w-full"
+						/>
+					</div>
 				</div>
+				{#if featError}
+					<p role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">{featError}</p>
+				{/if}
 				<div class="mt-3 flex flex-wrap gap-2.5">
 					<button
 						type="button"
@@ -668,7 +377,7 @@
 				<div class="flex min-w-0 items-center gap-4">
 					<AlbumArt
 						src={data.stats.nowPlaying.coverUrl}
-						alt={data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}
+						alt=""
 						seed={`${data.stats.nowPlaying.artistName}:${data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}`}
 						sizeClass="h-14 w-14"
 						spinning={true}
@@ -695,14 +404,24 @@
 				</div>
 
 				{#if data.isOwner}
-					<button
-						type="button"
-						disabled={sharingKey === 'now'}
-						onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
-						class="fs-btn-primary shrink-0"
-					>
-						{sharingKey === 'now' ? 'Sharing...' : 'Share spin'}
-					</button>
+					<div class="flex flex-wrap items-center gap-3">
+						<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+							<input
+								type="checkbox"
+								bind:checked={alsoPostMastodon}
+								class="accent-[var(--fs-accent)]"
+							/>
+							Also post to {data.profile.instanceDomain}
+						</label>
+						<button
+							type="button"
+							disabled={sharingKey === 'now'}
+							onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
+							class="fs-btn-primary shrink-0"
+						>
+							{sharingKey === 'now' ? 'Sharing…' : 'Share spin'}
+						</button>
+					</div>
 				{/if}
 			</div>
 		{/if}
@@ -790,7 +509,7 @@
 			<nav aria-label="Chart time period" class="flex items-center gap-1">
 				{#each [['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']] as [p, label] (p)}
 					<a
-						href={`${resolve('/users/[identifier]', { identifier: data.profile.username })}?period=${p}`}
+						href={`${profileBasePath}?period=${p}`}
 						aria-current={data.period === p ? 'page' : undefined}
 						class="fs-tab"
 					>
@@ -814,7 +533,7 @@
 							<div class="flex flex-col">
 								<AlbumArt
 									src={album.coverUrl}
-									alt={`${album.artistName} · ${album.albumName}`}
+									alt=""
 									seed={`${album.artistName}:${album.albumName}`}
 									sizeClass="aspect-square w-full"
 									roundedClass="rounded-xl"
@@ -877,7 +596,7 @@
 				<div>
 					<h2 class="fs-h2">Current rotation</h2>
 					<p class="fs-meta mt-0.5 max-w-[65ch] text-[var(--fs-muted)]">
-						Curated record shelf (up to 10 albums) showing what you're spinning right now.
+						Curated public record shelf (up to 10 albums) showing what you're spinning right now.
 					</p>
 				</div>
 			</div>
@@ -888,7 +607,7 @@
 						<div class="flex flex-col">
 							<AlbumArt
 								src={item.coverUrl}
-								alt={`${item.artistName} · ${item.albumName}`}
+								alt=""
 								seed={`${item.artistName}:${item.albumName}`}
 								sizeClass="aspect-square w-full"
 								roundedClass="rounded-xl"
@@ -904,7 +623,7 @@
 								<button
 									type="button"
 									onclick={() => removeFromRotation(item.id)}
-									class="fs-meta mt-1.5 self-start text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+									class="fs-meta mt-1.5 min-h-8 self-start px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
 								>
 									Remove
 								</button>
@@ -920,36 +639,55 @@
 
 			{#if data.isOwner && data.rotation.length < 10}
 				<form onsubmit={addToRotation} class="fs-panel mt-5 grid gap-3 p-4 sm:grid-cols-12">
-					<input
-						type="text"
-						bind:value={rotArtist}
-						required
-						autocapitalize="words"
-						placeholder="Artist"
-						class="fs-input sm:col-span-3"
-					/>
-					<input
-						type="text"
-						bind:value={rotAlbum}
-						required
-						autocapitalize="words"
-						placeholder="Album"
-						class="fs-input sm:col-span-4"
-					/>
-					<input
-						type="text"
-						bind:value={rotNote}
-						maxlength="140"
-						autocapitalize="sentences"
-						placeholder="Liner note (optional, 140 chars)"
-						class="fs-input sm:col-span-3"
-					/>
+					<div class="sm:col-span-3">
+						<label for="rot-artist" class="sr-only">Artist</label>
+						<input
+							id="rot-artist"
+							type="text"
+							bind:value={rotArtist}
+							required
+							autocapitalize="words"
+							placeholder="Artist"
+							class="fs-input w-full"
+						/>
+					</div>
+					<div class="sm:col-span-4">
+						<label for="rot-album" class="sr-only">Album</label>
+						<input
+							id="rot-album"
+							type="text"
+							bind:value={rotAlbum}
+							required
+							autocapitalize="words"
+							placeholder="Album"
+							class="fs-input w-full"
+						/>
+					</div>
+					<div class="sm:col-span-3">
+						<label for="rot-note" class="sr-only">Liner note (optional)</label>
+						<input
+							id="rot-note"
+							type="text"
+							bind:value={rotNote}
+							maxlength="140"
+							autocapitalize="sentences"
+							placeholder="Liner note (optional, 140 chars)"
+							class="fs-input w-full"
+						/>
+					</div>
 					<button type="submit" disabled={rotSaving} class="fs-btn-primary sm:col-span-2">
 						Add record
 					</button>
 				</form>
 				{#if rotMsg}
-					<p class="fs-meta mt-2 text-[var(--fs-danger)]">{rotMsg}</p>
+					<p
+						role={rotMsg.isError ? 'alert' : 'status'}
+						class="fs-meta mt-2 {rotMsg.isError
+							? 'text-[var(--fs-danger)]'
+							: 'text-[var(--fs-accent)]'}"
+					>
+						{rotMsg.text}
+					</p>
 				{/if}
 			{/if}
 		</section>
@@ -982,7 +720,7 @@
 						<div class="flex min-w-0 items-center gap-3.5">
 							<AlbumArt
 								src={item.coverUrl}
-								alt={item.albumName || item.trackName}
+								alt=""
 								seed={`${item.artistName}:${item.albumName || item.trackName}`}
 								sizeClass="h-11 w-11"
 							/>
@@ -1013,7 +751,7 @@
 									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
 									class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs sm:order-1"
 								>
-									{sharingKey === item.id ? 'Sharing...' : 'Share spin'}
+									{sharingKey === item.id ? 'Sharing…' : 'Share spin'}
 								</button>
 							{/if}
 						</div>
@@ -1035,7 +773,7 @@
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
-					href={`/users/${encodeURIComponent(data.profile.username)}/likes`}
+					href={`${profileBasePath}/likes`}
 					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
 				>
 					View all {data.recentLikes.totalCount.toLocaleString()} likes →
@@ -1049,7 +787,7 @@
 						<div class="flex min-w-0 items-center gap-3.5">
 							<AlbumArt
 								src={item.coverUrl}
-								alt={item.albumName || item.trackName}
+								alt=""
 								seed={`${item.artistName}:${item.albumName || item.trackName}`}
 								sizeClass="h-11 w-11"
 							/>
@@ -1075,520 +813,75 @@
 		</section>
 	{/if}
 
-	<!-- Collage & Studio Tools -->
+	<!-- Collage & Live Badge -->
 	<section class="mt-12">
-		<h2 class="fs-h2 mb-4">
-			{data.isOwner ? 'Listening studio & tools' : 'Collage & live embeds'}
-		</h2>
-
-		{#if data.isOwner}
-			<div class="fs-panel overflow-hidden">
-				<div role="tablist" aria-label="Listening studio tools" class="fs-tablist px-4 pt-1">
-					{#each ownerStudioTabs as tab, idx (tab.id)}
-						<button
-							type="button"
-							role="tab"
-							id={`studio-tab-${tab.id}`}
-							aria-selected={studioTab === tab.id}
-							tabindex={studioTab === tab.id ? 0 : -1}
-							onclick={() => {
-								studioTab = tab.id;
-							}}
-							onkeydown={(e) => handleStudioTabKeydown(e, idx)}
-							class="fs-tab"
-						>
-							{tab.label}
-						</button>
-					{/each}
-				</div>
-
-				<!-- Panel 1: Collage & Weekly Digest -->
-				<div role="tabpanel" aria-labelledby="studio-tab-collage" hidden={studioTab !== 'collage'}>
-					<div class="grid gap-8 p-6 lg:grid-cols-12">
-						<div class="lg:col-span-6">
-							<img
-								src={collageImageUrl}
-								alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
-								class="w-full rounded-xl border border-[var(--fs-line)]"
-								loading="lazy"
-							/>
-						</div>
-						<div class="space-y-6 lg:col-span-6">
-							<div>
-								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
-								<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-									Generate a crisp grid for the active chart window ({data.period === '7d'
-										? '7 days'
-										: data.period === '30d'
-											? '30 days'
-											: 'all time'}) with automatic screen-reader alt text.
-								</p>
-								<div class="mt-4 flex flex-wrap items-center gap-4">
-									<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-										<span>Grid size</span>
-										<select bind:value={collageSize} class="fs-input fs-meta py-1.5">
-											<option value={3}>3x3</option>
-											<option value={4}>4x4</option>
-											<option value={5}>5x5</option>
-										</select>
-									</label>
-									<label class="fs-meta flex items-center gap-2 text-[var(--fs-ink)]">
-										<input
-											type="checkbox"
-											bind:checked={collageLabels}
-											class="accent-[var(--fs-accent)]"
-										/>
-										Include album titles
-									</label>
-								</div>
-
-								<div class="mt-5 flex flex-wrap items-center gap-3">
-									<button
-										type="button"
-										disabled={postingCollage}
-										onclick={postCollage}
-										class="fs-btn-primary"
-									>
-										{postingCollage ? 'Publishing...' : 'Post collage to Fediverse'}
-									</button>
-									<!-- eslint-disable svelte/no-navigation-without-resolve -->
-									<a
-										href={collageImageUrl}
-										download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
-										class="fs-btn-ghost"
-									>
-										Download PNG
-									</a>
-									<!-- eslint-enable svelte/no-navigation-without-resolve -->
-								</div>
-								{#if collageMsg}
-									<p class="fs-meta mt-3 text-[var(--fs-accent)]">{collageMsg}</p>
-								{/if}
-							</div>
-
-							{#if data.weeklyDigest}
-								<div class="border-t border-[var(--fs-line)] pt-5">
-									<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Sunday weekly digest</h3>
-									<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-										Automatically share your 7-day collage every Sunday at 18:00 UTC.
-									</p>
-									<div class="fs-meta mt-4 flex flex-wrap items-center gap-4">
-										<label class="flex items-center gap-2 text-[var(--fs-ink)]">
-											<input
-												type="checkbox"
-												bind:checked={digestEnabled}
-												class="accent-[var(--fs-accent)]"
-											/>
-											Enable weekly digest
-										</label>
-										<select
-											bind:value={digestSize}
-											aria-label="Weekly digest grid size"
-											class="fs-input fs-meta py-1.5"
-										>
-											<option value={3}>3x3</option>
-											<option value={4}>4x4</option>
-											<option value={5}>5x5</option>
-										</select>
-										<label class="flex items-center gap-2 text-[var(--fs-ink)]">
-											<input
-												type="checkbox"
-												bind:checked={digestMastodon}
-												class="accent-[var(--fs-accent)]"
-											/>
-											Cross-post to {data.profile.instanceDomain}
-										</label>
-										<button
-											type="button"
-											disabled={digestSaving}
-											onclick={saveWeeklyDigest}
-											class="fs-btn-ghost"
-										>
-											Save schedule
-										</button>
-									</div>
-									{#if digestMsg}
-										<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{digestMsg}</p>
-									{/if}
-								</div>
-							{/if}
-						</div>
-					</div>
-				</div>
-
-				<!-- Panel 2: Mastodon Pill & Embeds -->
-				<div role="tabpanel" aria-labelledby="studio-tab-embeds" hidden={studioTab !== 'embeds'}>
-					<div class="space-y-5 p-6">
-						<div>
-							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
-								Enable listening pills on Mastodon &amp; Solarium
-							</h3>
-							<p class="fs-meta mt-1 max-w-[65ch] text-[var(--fs-muted)]">
-								Add this link to one of your Mastodon profile metadata fields. Your FediScrobble
-								page includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and
-								clients like Solarium automatically display your live &amp; post-time listening pills.
-							</p>
-							<div class="mt-3 flex flex-wrap items-center gap-2.5">
-								<code
-									class="fs-meta rounded-lg bg-[#090c11] px-3.5 py-2 font-mono text-[var(--fs-accent)]"
-								>
-									{shortProfileUrl}
-								</code>
-								<button
-									type="button"
-									onclick={() => copyText('profile', shortProfileUrl)}
-									class="fs-btn-ghost"
-								>
-									{copiedKey === 'profile' ? 'Copied link!' : 'Copy profile link'}
-								</button>
-							</div>
-						</div>
-
-						<div class="border-t border-[var(--fs-line)] pt-5">
-							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
-								Live SVG badge &amp; public CORS endpoints
-							</h3>
-							<div class="mt-3">
-								<img
-									src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
-									alt={`Live listening badge for ${data.profile.handle}`}
-									class="h-8"
-								/>
-							</div>
-							<dl class="fs-meta mt-4 grid gap-3 sm:grid-cols-2">
-								<div>
-									<dt class="text-[var(--fs-muted)]">Badge SVG</dt>
-									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{badgeImageUrl}</dd>
-								</div>
-								<div>
-									<dt class="text-[var(--fs-muted)]">Now playing JSON</dt>
-									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">
-										{nowPlayingApiUrl}
-									</dd>
-								</div>
-								<div>
-									<dt class="text-[var(--fs-muted)]">Post-time lookup JSON</dt>
-									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{postTimeApiUrl}</dd>
-								</div>
-								<div>
-									<dt class="text-[var(--fs-muted)]">Web component snippet</dt>
-									<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{pillSnippet}</dd>
-								</div>
-							</dl>
-						</div>
-					</div>
-				</div>
-
-				<!-- Panel 3: Import & Export -->
-				<div
-					role="tabpanel"
-					aria-labelledby="studio-tab-portability"
-					hidden={studioTab !== 'portability'}
+		<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+			<h2 class="fs-h2">Collage &amp; live embeds</h2>
+			{#if data.isOwner}
+				<a
+					href={resolve('/settings')}
+					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
 				>
-					<div class="grid gap-8 p-6 md:grid-cols-2">
-						<div>
-							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Import Last.fm history</h3>
-							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-								Bring your historical plays into FediScrobble quietly without flooding followers.
-							</p>
+					Publish collage, configure digest &amp; embeds in Settings →
+				</a>
+			{/if}
+		</div>
 
-							<div class="mt-4 flex gap-4 border-b border-[var(--fs-line)]">
-								<button
-									type="button"
-									aria-pressed={importMode === 'csv'}
-									onclick={() => {
-										importMode = 'csv';
-									}}
-									class="fs-tab {importMode === 'csv'
-										? 'border-b-2 border-[var(--fs-accent)] text-[var(--fs-accent)]'
-										: ''}"
-								>
-									Last.fm CSV file
-								</button>
-								<button
-									type="button"
-									aria-pressed={importMode === 'api'}
-									onclick={() => {
-										importMode = 'api';
-									}}
-									class="fs-tab {importMode === 'api'
-										? 'border-b-2 border-[var(--fs-accent)] text-[var(--fs-accent)]'
-										: ''}"
-								>
-									Last.fm username API
-								</button>
-							</div>
-
-							<form onsubmit={runLastFmImport} class="mt-4 space-y-3">
-								{#if importMode === 'csv'}
-									<input
-										type="file"
-										accept=".csv,text/csv"
-										onchange={(e) => {
-											const files = e.currentTarget.files;
-											lastfmFile = files && files.length > 0 ? files[0] : null;
-										}}
-										class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
-									/>
-								{:else}
-									<input
-										type="text"
-										bind:value={lastfmUsername}
-										required
-										placeholder="Last.fm username"
-										class="fs-input w-full"
-									/>
-									<input
-										type="password"
-										bind:value={lastfmApiKey}
-										placeholder="Last.fm API key (optional if configured on server)"
-										class="fs-input w-full"
-									/>
-								{/if}
-								<button type="submit" disabled={importing} class="fs-btn-primary">
-									{importing ? 'Importing...' : 'Start Last.fm import'}
-								</button>
-							</form>
-
-							{#if importMsg}
-								<p class="fs-meta mt-3 text-[var(--fs-accent)]">{importMsg}</p>
-							{/if}
-						</div>
-
-						<div>
-							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Download your archive</h3>
-							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-								Your listening history belongs to you. Export every scrobble anytime in standard
-								open formats.
-							</p>
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<div class="mt-5 flex flex-wrap gap-3">
-								<a href="/api/export?format=listenbrainz" class="fs-btn-ghost">
-									Export ListenBrainz JSON
-								</a>
-								<a href="/api/export?format=activitystreams" class="fs-btn-ghost">
-									Export ActivityStreams JSON-LD
-								</a>
-							</div>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
-							<p class="fs-meta mt-3 text-[var(--fs-muted)]">
-								ListenBrainz JSON works with other scrobblers; ActivityStreams JSON-LD is the open
-								Fediverse/ActivityPub format for archiving or moving your listening history.
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<!-- Panel 4: Bridges & Migration -->
-				<div role="tabpanel" aria-labelledby="studio-tab-bridges" hidden={studioTab !== 'bridges'}>
-					<div class="grid gap-8 p-6 md:grid-cols-2">
-						<div>
-							<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
-								ATProto &amp; teal.fm bridge
-							</h3>
-							<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-								Two-way sync between <code>fm.teal.feed.play</code> records on your Bluesky PDS and FediScrobble.
-							</p>
-
-							<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3">
-								<input
-									type="text"
-									bind:value={atHandle}
-									required
-									placeholder="you.bsky.social or did:plc:..."
-									class="fs-input w-full"
-								/>
-								<input
-									type="password"
-									bind:value={atAppPassword}
-									placeholder={data.atprotoMirror?.hasAppPassword
-										? 'App password saved (leave blank to keep)'
-										: 'ATProto app password (needed for outbound sync)'}
-									class="fs-input w-full"
-								/>
-								<div class="fs-meta flex flex-wrap gap-4 text-[var(--fs-ink)]">
-									<label class="flex items-center gap-2">
-										<input
-											type="checkbox"
-											bind:checked={atSyncInbound}
-											class="accent-[var(--fs-accent)]"
-										/>
-										Pull inbound plays
-									</label>
-									<label class="flex items-center gap-2">
-										<input
-											type="checkbox"
-											bind:checked={atSyncOutbound}
-											class="accent-[var(--fs-accent)]"
-										/>
-										Mirror public plays outbound
-									</label>
-								</div>
-								<div class="flex flex-wrap gap-2.5">
-									<button type="submit" disabled={atSaving} class="fs-btn-primary">
-										Save bridge
-									</button>
-									{#if data.atprotoMirror}
-										<button
-											type="button"
-											disabled={atSaving}
-											onclick={syncAtProtoNow}
-											class="fs-btn-ghost"
-										>
-											Sync now
-										</button>
-										<button
-											type="button"
-											disabled={atSaving}
-											onclick={disconnectAtProto}
-											class="fs-btn-ghost text-[var(--fs-danger)]"
-										>
-											Disconnect
-										</button>
-									{/if}
-								</div>
-							</form>
-
-							{#if data.atprotoMirror?.lastError}
-								<p class="fs-meta mt-2.5 text-[var(--fs-danger)]">
-									Last error: {data.atprotoMirror.lastError}
-								</p>
-							{/if}
-							{#if atMsg}
-								<p class="fs-meta mt-2.5 text-[var(--fs-accent)]">{atMsg}</p>
-							{/if}
-						</div>
-
-						<div class="space-y-5">
-							<div>
-								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
-									ActivityPub migration &amp; legacy scrobblers
-								</h3>
-								<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-									Configure <code>alsoKnownAs</code> actor aliases or broadcast an ActivityPub
-									<code>Move</code> to transfer followers.
-								</p>
-								<label for="aka-uris" class="fs-meta mt-3 block font-medium text-[var(--fs-ink)]">
-									Actor aliases (one URI per line)
-								</label>
-								<textarea
-									id="aka-uris"
-									rows={2}
-									bind:value={akaInput}
-									placeholder="https://old.scrobble.example/users/you"
-									class="fs-input mt-1.5 w-full"></textarea>
-								<button
-									type="button"
-									disabled={migrationSaving}
-									onclick={saveAlsoKnownAs}
-									class="fs-btn-ghost mt-2"
-								>
-									Save aliases
-								</button>
-							</div>
-
-							<div class="border-t border-[var(--fs-line)] pt-4">
-								<label for="move-target" class="fs-meta block font-medium text-[var(--fs-ink)]">
-									Move followers to new actor URI
-								</label>
-								<div class="mt-1.5 flex gap-2">
-									<input
-										id="move-target"
-										type="url"
-										bind:value={moveTargetInput}
-										placeholder="https://new.scrobble.example/users/you"
-										class="fs-input flex-1"
-									/>
-									<button
-										type="button"
-										disabled={migrationSaving || !moveTargetInput.trim()}
-										onclick={triggerAccountMove}
-										class="fs-btn-ghost text-[var(--fs-gold)]"
-									>
-										Move
-									</button>
-								</div>
-								{#if data.profile.movedToUri}
-									<button
-										type="button"
-										disabled={migrationSaving}
-										onclick={cancelMove}
-										class="fs-meta mt-2 text-[var(--fs-muted)] hover:text-[var(--fs-ink)]"
-									>
-										Cancel move redirect
-									</button>
-								{/if}
-								{#if migrationMsg}
-									<p class="fs-meta mt-2 text-[var(--fs-accent)]">{migrationMsg}</p>
-								{/if}
-							</div>
-
-							<p class="fs-meta border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
-								Legacy Audioscrobbler 2.0 endpoint:
-								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}/2.0/</code>
-							</p>
-						</div>
-					</div>
-				</div>
+		<div class="fs-panel grid gap-8 p-6 lg:grid-cols-12">
+			<div class="lg:col-span-6">
+				<img
+					src={collageImageUrl}
+					alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
+					class="w-full rounded-xl border border-[var(--fs-line)]"
+					loading="lazy"
+				/>
 			</div>
-		{:else}
-			<!-- Visitor Collage & Embeds View -->
-			<div class="fs-panel grid gap-8 p-6 lg:grid-cols-12">
-				<div class="lg:col-span-6">
+			<div class="space-y-5 lg:col-span-6">
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
+					<div class="fs-meta flex items-center gap-3">
+						<select
+							bind:value={collageSize}
+							aria-label="Collage grid size"
+							class="fs-input fs-meta py-1"
+						>
+							<option value={3}>3x3</option>
+							<option value={4}>4x4</option>
+							<option value={5}>5x5</option>
+						</select>
+						<label class="flex items-center gap-1.5 text-[var(--fs-muted)]">
+							<input
+								type="checkbox"
+								bind:checked={collageLabels}
+								class="accent-[var(--fs-accent)]"
+							/>
+							Titles
+						</label>
+					</div>
+				</div>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={collageImageUrl}
+					download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
+					class="fs-btn-ghost"
+				>
+					Download collage PNG
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+
+				<div class="border-t border-[var(--fs-line)] pt-5">
+					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Live listening badge</h3>
 					<img
-						src={collageImageUrl}
-						alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
-						class="w-full rounded-xl border border-[var(--fs-line)]"
-						loading="lazy"
+						src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
+						alt={`Live listening badge for ${data.profile.handle}`}
+						class="mt-3 h-8"
 					/>
-				</div>
-				<div class="space-y-5 lg:col-span-6">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
-						<div class="fs-meta flex items-center gap-3">
-							<select
-								bind:value={collageSize}
-								aria-label="Collage grid size"
-								class="fs-input fs-meta py-1"
-							>
-								<option value={3}>3x3</option>
-								<option value={4}>4x4</option>
-								<option value={5}>5x5</option>
-							</select>
-							<label class="flex items-center gap-1.5 text-[var(--fs-muted)]">
-								<input
-									type="checkbox"
-									bind:checked={collageLabels}
-									class="accent-[var(--fs-accent)]"
-								/>
-								Titles
-							</label>
-						</div>
-					</div>
-					<!-- eslint-disable svelte/no-navigation-without-resolve -->
-					<a
-						href={collageImageUrl}
-						download={`fediscrobble-${data.profile.username}-${collageSize}x${collageSize}-${data.period}.png`}
-						class="fs-btn-ghost"
-					>
-						Download collage PNG
-					</a>
-					<!-- eslint-enable svelte/no-navigation-without-resolve -->
-
-					<div class="border-t border-[var(--fs-line)] pt-5">
-						<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Live listening badge</h3>
-						<img
-							src={`/api/v1/actors/${encodeURIComponent(data.profile.username)}/badge.svg`}
-							alt={`Live listening badge for ${data.profile.handle}`}
-							class="mt-3 h-8"
-						/>
-						<p class="fs-meta mt-3 text-[var(--fs-muted)]">
-							Public JSON endpoint:
-							<code class="font-mono break-all text-[var(--fs-ink)]">{nowPlayingApiUrl}</code>
-						</p>
-					</div>
+					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+						Public JSON endpoint:
+						<code class="font-mono break-all text-[var(--fs-ink)]">{nowPlayingApiUrl}</code>
+					</p>
 				</div>
 			</div>
-		{/if}
+		</div>
 	</section>
 </main>

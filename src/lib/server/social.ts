@@ -199,6 +199,25 @@ export async function getFriendsFeed(viewerActorId: string) {
 					.orderBy(desc(scrobbles.listenedAt))
 					.limit(40);
 
+	const followers = await db
+		.select({
+			followId: apFollows.id,
+			state: apFollows.state,
+			actorId: actors.id,
+			handle: actors.handle,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			uri: actors.uri,
+			isLocal: actors.isLocal
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
+		.where(eq(apFollows.targetActorId, viewerActorId))
+		.orderBy(desc(apFollows.createdAt));
+
+	const pendingFollowerRequests = followers.filter((f) => f.state === 'pending');
+	const acceptedFollowers = followers.filter((f) => f.state === 'accepted');
+
 	const relays = await db
 		.select()
 		.from(relaySubscriptions)
@@ -206,6 +225,8 @@ export async function getFriendsFeed(viewerActorId: string) {
 
 	return {
 		following,
+		followers: acceptedFollowers,
+		pendingFollowerRequests,
 		listeningRoom,
 		recentPlays,
 		relays

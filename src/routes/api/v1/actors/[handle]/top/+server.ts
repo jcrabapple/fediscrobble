@@ -4,7 +4,12 @@ import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { releases, scrobbles } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
-import { CORS_HEADERS, corsPreflight, resolvePublicActor } from '#lib/server/public-api';
+import {
+	CORS_HEADERS,
+	corsPreflight,
+	resolvePublicActor,
+	resolvePublicProfileWebUrl
+} from '#lib/server/public-api';
 import type { StatsPeriod } from '#lib/server/scrobble';
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
@@ -77,9 +82,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 	]);
 
 	const origin = getPublicOrigin(url.origin);
-	const profileUrl = resolved.username
-		? `${origin}/users/${encodeURIComponent(resolved.username)}`
-		: resolved.actor.uri;
+	const profileUrl = resolvePublicProfileWebUrl(resolved.actor, resolved.username, origin);
 
 	return json(
 		{

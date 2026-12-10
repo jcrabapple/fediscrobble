@@ -61,12 +61,17 @@ GET https://{origin}/.well-known/fediscrobble
 	"version": "1.0",
 	"software": "fediscrobble",
 	"endpoint": "https://fediscrobble.app",
+	"listenbrainz_api": "https://fediscrobble.app",
+	"audioscrobbler_api": "https://fediscrobble.app/2.0/",
+	"stream": "https://fediscrobble.app/api/v1/stream/listens",
+	"taste_compare": "https://fediscrobble.app/api/v1/taste/compare?a={handleA}&b={handleB}",
 	"actors": {
 		"now_playing": "https://fediscrobble.app/api/v1/actors/{handle}/now-playing",
 		"at": "https://fediscrobble.app/api/v1/actors/{handle}/at?ts={iso8601}",
 		"top": "https://fediscrobble.app/api/v1/actors/{handle}/top",
 		"badge": "https://fediscrobble.app/api/v1/actors/{handle}/badge.svg",
-		"collage": "https://fediscrobble.app/api/v1/actors/{handle}/collage.png"
+		"collage": "https://fediscrobble.app/api/v1/actors/{handle}/collage.png",
+		"rotation": "https://fediscrobble.app/users/{username}/rotation"
 	}
 }
 ```
@@ -83,15 +88,22 @@ GET https://{origin}/.well-known/fediscrobble
 GET /api/v1/actors/{handle}/now-playing
 ```
 
-Response (`200 OK`, `Cache-Control: public, max-age=30`):
+Response (`200 OK`, `Cache-Control: public, max-age=15` when playing; `public, max-age=30` when idle):
 
 ```json
 {
 	"playing": true,
+	"actor": {
+		"handle": "@jcrabapple@fediscrobble.app",
+		"display_name": "Jason",
+		"url": "https://fediscrobble.app/users/jcrabapple"
+	},
 	"track": "a n 0 m a l y",
 	"artist": "STARSET",
 	"album": "SILOS",
 	"cover_url": "https://cdn-images.dzcdn.net/...",
+	"started_at": null,
+	"expires_at": "2026-12-08T17:20:00.000Z",
 	"url": "https://fediscrobble.app/users/jcrabapple"
 }
 ```
@@ -104,7 +116,7 @@ GET /api/v1/actors/{handle}/at?ts=2026-12-08T17:15:00.000Z&window=300
 
 - `ts` _(required)_: ISO 8601 timestamp (e.g. Mastodon `status.created_at`) or Unix epoch seconds.
 - `window` _(optional)_: Match tolerance in seconds (`60`–`900`, default `300` = ±5 minutes).
-- `Cache-Control`: `public, max-age=3600` for historical posts (`> 10m` old), `public, max-age=30` for recent posts.
+- `Cache-Control`: `public, max-age=3600` for historical posts older than `window + 120s`, `public, max-age=30` for recent posts.
 
 Response (`200 OK`):
 

@@ -1,7 +1,14 @@
 import type { RequestHandler } from './$types';
-import { handleAudioscrobblerRequest } from '#lib/server/audioscrobbler';
+import {
+	LFM_CORS_HEADERS,
+	handleAudioscrobblerRequest,
+	lfmErrorResponse
+} from '#lib/server/audioscrobbler';
 
 export const trailingSlash = 'ignore';
+
+export const OPTIONS: RequestHandler = () =>
+	new Response(null, { status: 204, headers: LFM_CORS_HEADERS });
 
 async function collectParams(request: Request, url: URL): Promise<URLSearchParams> {
 	const merged = new URLSearchParams(url.searchParams);
@@ -45,6 +52,11 @@ async function collectParams(request: Request, url: URL): Promise<URLSearchParam
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const params = await collectParams(request, url);
+	const method = (params.get('method') || '').trim().toLowerCase();
+	const asJson = (params.get('format') || '').trim().toLowerCase() === 'json';
+	if (method && method !== 'user.getinfo') {
+		return lfmErrorResponse(6, 'Write and auth methods require HTTP POST', asJson, 405);
+	}
 	return handleAudioscrobblerRequest(params);
 };
 

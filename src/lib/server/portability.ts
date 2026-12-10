@@ -94,11 +94,29 @@ export function parseLastFmCsv(csvText: string): LastFmTrackEntry[] {
 	if (rows.length === 0) return [];
 
 	const firstRowLower = rows[0].map((c) => c.trim().toLowerCase());
-	const hasHeader =
-		firstRowLower.includes('artist') ||
-		firstRowLower.includes('track') ||
-		firstRowLower.includes('uts') ||
-		firstRowLower.includes('utc_time');
+	const headerTokens = new Set([
+		'artist',
+		'artist_name',
+		'album',
+		'release',
+		'release_name',
+		'track',
+		'track_name',
+		'title',
+		'song',
+		'uts',
+		'timestamp',
+		'utc_time',
+		'date',
+		'listened_at',
+		'datetime',
+		'album_mbid',
+		'release_mbid',
+		'track_mbid',
+		'recording_mbid'
+	]);
+	const headerMatchCount = firstRowLower.filter((col) => headerTokens.has(col)).length;
+	const hasHeader = headerMatchCount >= 2;
 
 	let artistIdx = 0;
 	let albumIdx = 1;
@@ -321,6 +339,7 @@ export async function exportListenBrainzArchive(actorId: string) {
 				additional_info: {
 					...(scrobble.durationMs ? { duration_ms: scrobble.durationMs } : {}),
 					...(mbid ? { release_mbid: mbid } : {}),
+					...(scrobble.recordingMbid ? { recording_mbid: scrobble.recordingMbid } : {}),
 					submission_client: scrobble.source,
 					fediscrobble_visibility: scrobble.visibility
 				}
@@ -397,13 +416,18 @@ export async function exportActivityStreamsArchive(actorId: string, originFallba
 				...(scrobble.durationMs && scrobble.durationMs > 0
 					? { duration: `PT${Math.round(scrobble.durationMs / 1000)}S` }
 					: {}),
-				url: mbid ? `https://musicbrainz.org/release/${mbid}` : actorUri,
+				url: scrobble.recordingMbid
+					? `https://musicbrainz.org/recording/${scrobble.recordingMbid}`
+					: mbid
+						? `https://musicbrainz.org/release/${mbid}`
+						: actorUri,
 				content: JSON.stringify({
 					trackName: scrobble.trackName,
 					artistName: scrobble.artistName,
 					albumName: scrobble.albumName || undefined,
 					durationMs: scrobble.durationMs || undefined,
-					releaseMbid: mbid || undefined
+					releaseMbid: mbid || undefined,
+					recordingMbid: scrobble.recordingMbid || undefined
 				})
 			}
 		};

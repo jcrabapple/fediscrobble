@@ -1,6 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { syncLocalActorFromMastodon } from '#lib/server/auth';
+import { broadcastActorUpdate } from '#lib/server/federation';
 
 export const POST: RequestHandler = async ({ locals }) => {
 	if (!locals.user) {
@@ -17,6 +18,8 @@ export const POST: RequestHandler = async ({ locals }) => {
 	if (!synced) {
 		error(502, `Could not refresh profile from ${locals.user.account.instanceDomain}`);
 	}
+
+	void broadcastActorUpdate(locals.user.account.username);
 
 	return json({
 		ok: true,

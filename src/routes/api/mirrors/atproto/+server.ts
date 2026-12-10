@@ -3,7 +3,13 @@ import { and, eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { mirrors } from '#lib/server/db/schema';
-import { encryptMirrorSecret, resolveAtProtoIdentity } from '#lib/server/atproto';
+import {
+	decryptMirrorSecret,
+	encryptMirrorSecret,
+	invalidateAtProtoSessionCache,
+	resolveAtProtoIdentity,
+	verifyAtProtoCredentials
+} from '#lib/server/atproto';
 import { assertPublicHttpUrl } from '#lib/server/url';
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -21,20 +27,23 @@ export const GET: RequestHandler = async ({ locals }) => {
 		return json({ mirror: null });
 	}
 
-	return json({
-		mirror: {
-			id: mirror.id,
-			handle: mirror.handle,
-			did: mirror.did,
-			pdsUrl: mirror.pdsUrl,
-			hasAppPassword: Boolean(mirror.credentialsEnc),
-			syncOutbound: mirror.syncOutbound,
-			syncInbound: mirror.syncInbound,
-			enabled: mirror.enabled,
-			lastSyncAt: mirror.lastSyncAt,
-			lastError: mirror.lastError
-		}
-	});
+	return json(
+		{
+			mirror: {
+				id: mirror.id,
+				handle: mirror.handle,
+				did: mirror.did,
+				pdsUrl: mirror.pdsUrl,
+				hasAppPassword: Boolean(mirror.credentialsEnc),
+				syncOutbound: mirror.syncOutbound,
+				syncInbound: mirror.syncInbound,
+				enabled: mirror.enabled,
+				lastSyncAt: mirror.lastSyncAt,
+				lastError: mirror.lastError
+			}
+		},
+		{ headers: { 'Cache-Control': 'private, no-store' } }
+	);
 };
 
 export const POST: RequestHandler = async ({ locals, request }) => {
@@ -87,6 +96,17 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		if (syncOutbound && !credentialsEnc) {
 			error(400, 'An ATProto App Password is required to enable outbound mirroring');
 		}
+
+		if (syncOutbound && credentialsEnc) {
+			const plainPassword = body.appPassword?.trim() || decryptMirrorSecret(credentialsEnc);
+			const verified = await verifyAtProtoCredentials(pdsUrl, handle || did, plainPassword);
+			if (did && verified.did !== did) {
+				error(400, 'ATProto App Password does not match the specified DID');
+			}
+			did = verified.did;
+		}
+
+		invalidateAtProtoSessionCache(locals.user.actor.id);
 
 		const syncInbound = body.syncInbound ?? true;
 		const enabled = body.enabled ?? true;
@@ -145,6 +165,8 @@ export const DELETE: RequestHandler = async ({ locals }) => {
 	await db
 		.delete(mirrors)
 		.where(and(eq(mirrors.actorId, locals.user.actor.id), eq(mirrors.provider, 'atproto')));
+
+	invalidateAtProtoSessionCache(locals.user.actor.id);
 
 	return json({ status: 'removed' });
 };

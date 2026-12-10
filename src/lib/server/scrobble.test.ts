@@ -60,6 +60,22 @@ describe('scrobble deduplication and stats', () => {
 			listenedAt: new Date(t0.getTime() + 180_000)
 		});
 		expect(later.status).toBe('recorded');
+
+		// Short tracks (< 120s) scale dedup window down so back-to-back repeats are recorded
+		const shortFirst = await recordScrobble(testActorId, {
+			artistName: 'Napalm Death',
+			trackName: 'You Suffer',
+			durationMs: 30_000,
+			listenedAt: new Date('2026-12-08T12:00:00Z')
+		});
+		expect(shortFirst.status).toBe('recorded');
+		const shortRepeat = await recordScrobble(testActorId, {
+			artistName: 'Napalm Death',
+			trackName: 'You Suffer',
+			durationMs: 30_000,
+			listenedAt: new Date('2026-12-08T12:00:35Z')
+		});
+		expect(shortRepeat.status).toBe('recorded');
 	});
 
 	it('updates now playing and returns profile stats', async () => {
@@ -183,6 +199,28 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 		} as Parameters<typeof plexWebhook>[0]);
 		expect(trackRes.status).toBe(200);
 		expect(await trackRes.json()).toEqual({ status: 'ok', action: 'recorded' });
+
+		// Shared/managed Plex user (owner: false) must be ignored by default
+		const guestReq = new Request(`https://fediscrobble.app/api/webhooks/plex?token=${testToken}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				event: 'media.scrobble',
+				owner: false,
+				Account: { title: 'GuestUser' },
+				Metadata: {
+					type: 'track',
+					title: 'Guest Song',
+					grandparentTitle: 'Guest Artist',
+					duration: 180000
+				}
+			})
+		});
+		const guestRes = await plexWebhook({
+			request: guestReq,
+			url: new URL(guestReq.url)
+		} as Parameters<typeof plexWebhook>[0]);
+		expect(await guestRes.json()).toEqual({ status: 'ignored', reason: 'not_server_owner' });
 
 		// Verify actor row still intact
 		const [acc] = await db

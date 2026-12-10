@@ -30,6 +30,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					avatarUrl: locals.user.actor.avatarUrl,
 					instanceDomain: locals.user.account.instanceDomain,
 					defaultVisibility: locals.user.account.defaultVisibility,
+					requireFollowApproval: locals.user.account.requireFollowApproval,
 					hasScrobbleToken: Boolean(locals.user.account.scrobbleTokenHash)
 				}
 			: null,

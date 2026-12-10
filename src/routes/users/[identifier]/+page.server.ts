@@ -1,11 +1,10 @@
 import { error } from '@sveltejs/kit';
-import { and, eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
-import { actors, localAccounts, mirrors } from '#lib/server/db/schema';
+import { actors, localAccounts } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
-import { parseAccountPrefs } from '#lib/server/scheduler';
 import { getActorLikes } from '#lib/server/listenbrainz';
 import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
 import { isAcceptedFollower } from '#lib/server/social';
@@ -21,6 +20,7 @@ export async function _loadProfilePageData(args: {
 	locals: App.Locals;
 }) {
 	const { identifier, url, locals } = args;
+	const lowerIdentifier = identifier.trim().toLowerCase();
 	const [row] = await db
 		.select({
 			actorId: actors.id,
@@ -32,14 +32,12 @@ export async function _loadProfilePageData(args: {
 			summary: actors.summary,
 			avatarUrl: actors.avatarUrl,
 			featuredItemJson: actors.featuredItemJson,
-			alsoKnownAsJson: actors.alsoKnownAsJson,
 			movedToUri: actors.movedToUri,
-			prefsJson: localAccounts.prefsJson,
 			uri: actors.uri
 		})
 		.from(localAccounts)
 		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-		.where(eq(localAccounts.username, identifier))
+		.where(sql`lower(${localAccounts.username}) = ${lowerIdentifier}`)
 		.limit(1);
 
 	if (!row) {
@@ -59,7 +57,11 @@ export async function _loadProfilePageData(args: {
 		}),
 		getActorMilestonesAndStreaks(row.actorId, canViewFollowersOnly),
 		getRotationCrate(row.actorId),
-		getActorLikes(row.actorId, { limit: 5, offset: 0 })
+		getActorLikes(row.actorId, {
+			limit: 5,
+			offset: 0,
+			includeFollowersOnly: canViewFollowersOnly
+		})
 	]);
 
 	let tasteWithViewer = null;
@@ -71,40 +73,6 @@ export async function _loadProfilePageData(args: {
 		});
 	}
 
-	let atprotoMirror = null;
-	if (isOwner) {
-		const [mirrorRow] = await db
-			.select()
-			.from(mirrors)
-			.where(and(eq(mirrors.actorId, row.actorId), eq(mirrors.provider, 'atproto')))
-			.limit(1);
-		if (mirrorRow) {
-			atprotoMirror = {
-				handle: mirrorRow.handle,
-				did: mirrorRow.did,
-				pdsUrl: mirrorRow.pdsUrl,
-				hasAppPassword: Boolean(mirrorRow.credentialsEnc),
-				syncOutbound: mirrorRow.syncOutbound,
-				syncInbound: mirrorRow.syncInbound,
-				enabled: mirrorRow.enabled,
-				lastSyncAt: mirrorRow.lastSyncAt,
-				lastError: mirrorRow.lastError
-			};
-		}
-	}
-
-	let alsoKnownAs: string[] = [];
-	if (row.alsoKnownAsJson) {
-		try {
-			const parsedAka = JSON.parse(row.alsoKnownAsJson) as unknown;
-			if (Array.isArray(parsedAka)) {
-				alsoKnownAs = parsedAka.filter((u): u is string => typeof u === 'string');
-			}
-		} catch {
-			alsoKnownAs = [];
-		}
-	}
-
 	let featured: FeaturedPin | null = null;
 	if (row.featuredItemJson) {
 		try {
@@ -114,7 +82,6 @@ export async function _loadProfilePageData(args: {
 		}
 	}
 
-	const prefs = isOwner ? parseAccountPrefs(row.prefsJson) : null;
 	const publicOrigin = getPublicOrigin(url.origin);
 
 	return {
@@ -132,14 +99,11 @@ export async function _loadProfilePageData(args: {
 		},
 		publicOrigin,
 		featured,
-		weeklyDigest: prefs?.weeklyDigest ?? null,
 		milestones,
 		rotation,
 		recentLikes,
 		tasteWithViewer,
 		viewerUsername: locals.user?.account.username ?? null,
-		atprotoMirror,
-		alsoKnownAs,
 		period,
 		isOwner,
 		stats

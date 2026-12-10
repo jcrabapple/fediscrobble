@@ -8,9 +8,13 @@
 	let generatedToken = $state<string | null>(null);
 	let generating = $state(false);
 	let tokenError = $state<string | null>(null);
+	let visError = $state<string | null>(null);
 	let copiedField = $state<string | null>(null);
 	let savingVis = $state(false);
 	let activeChart = $state<'artists' | 'tracks' | 'listeners'>('artists');
+	let livePaused = $state(false);
+	let streamError = $state(false);
+	let rotateDialog = $state<HTMLDialogElement | null>(null);
 
 	type LivePlayItem = PageData['discovery']['justPlayed'][number];
 	let streamedPlays = $state<LivePlayItem[]>([]);
@@ -28,9 +32,10 @@
 	});
 
 	$effect(() => {
-		if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+		if (typeof window === 'undefined' || typeof EventSource === 'undefined' || livePaused) return;
 		const es = new EventSource('/api/v1/stream/listens');
 		const onListen = (ev: MessageEvent<string>) => {
+			streamError = false;
 			try {
 				const payload = JSON.parse(ev.data) as {
 					id: string;
@@ -62,9 +67,19 @@
 				// Ignore malformed stream events
 			}
 		};
+		const onOpen = () => {
+			streamError = false;
+		};
+		const onError = () => {
+			streamError = true;
+		};
 		es.addEventListener('listen', onListen);
+		es.addEventListener('open', onOpen);
+		es.addEventListener('error', onError);
 		return () => {
 			es.removeEventListener('listen', onListen);
+			es.removeEventListener('open', onOpen);
+			es.removeEventListener('error', onError);
 			es.close();
 		};
 	});
@@ -96,7 +111,16 @@
 		}
 	}
 
+	function requestTokenGeneration() {
+		if (data.user?.hasScrobbleToken) {
+			rotateDialog?.showModal();
+		} else {
+			void rotateToken();
+		}
+	}
+
 	async function rotateToken() {
+		rotateDialog?.close();
 		generating = true;
 		tokenError = null;
 		try {
@@ -107,6 +131,7 @@
 			}
 			const body = (await res.json()) as { token: string };
 			generatedToken = body.token;
+			await invalidateAll();
 		} catch (err) {
 			tokenError = err instanceof Error ? err.message : 'Network error';
 		} finally {
@@ -116,13 +141,20 @@
 
 	async function updateVisibility(visibility: string) {
 		savingVis = true;
+		visError = null;
 		try {
-			await fetch('/api/settings/visibility', {
+			const res = await fetch('/api/settings/visibility', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ visibility })
 			});
+			if (!res.ok) {
+				visError = `Failed to update default scope (${res.status})`;
+				return;
+			}
 			await invalidateAll();
+		} catch (err) {
+			visError = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			savingVis = false;
 		}
@@ -135,10 +167,14 @@
 	] as const;
 
 	function handleChartTabKeydown(e: KeyboardEvent, index: number) {
-		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+		let nextIndex: number;
+		if (e.key === 'ArrowRight') nextIndex = (index + 1) % chartTabs.length;
+		else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + chartTabs.length) % chartTabs.length;
+		else if (e.key === 'Home') nextIndex = 0;
+		else if (e.key === 'End') nextIndex = chartTabs.length - 1;
+		else return;
+
 		e.preventDefault();
-		const dir = e.key === 'ArrowRight' ? 1 : -1;
-		const nextIndex = (index + dir + chartTabs.length) % chartTabs.length;
 		const next = chartTabs[nextIndex];
 		activeChart = next.id;
 		document.getElementById(`club-tab-${next.id}`)?.focus();
@@ -194,11 +230,17 @@
 						class="fs-input fs-meta py-1.5"
 					>
 						<option value="public">Public (club charts &amp; relay)</option>
-						<option value="unlisted">Unlisted (profile &amp; friends)</option>
-						<option value="followers">Followers only (private circle)</option>
+						<option value="unlisted">
+							Unlisted (profile, friends &amp; direct API/pills — hidden from Club)
+						</option>
+						<option value="followers">Followers only (private circle · approval required)</option>
 					</select>
+					<a href={resolve('/settings')} class="fs-btn-ghost">Settings</a>
 				</div>
 			</div>
+			{#if visError}
+				<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{visError}</p>
+			{/if}
 
 			<div
 				class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
@@ -220,7 +262,12 @@
 					>
 						{copiedField === 'origin' ? 'Copied server URL' : 'Copy server URL'}
 					</button>
-					<button type="button" onclick={rotateToken} disabled={generating} class="fs-btn-primary">
+					<button
+						type="button"
+						onclick={requestTokenGeneration}
+						disabled={generating}
+						class="fs-btn-primary"
+					>
 						{generating
 							? 'Generating...'
 							: data.user.hasScrobbleToken
@@ -231,11 +278,11 @@
 			</div>
 
 			{#if tokenError}
-				<p class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
+				<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
 			{/if}
 
 			{#if generatedToken}
-				<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
+				<div role="status" class="mt-5 border-t border-[var(--fs-line)] pt-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<p class="fs-meta text-[var(--fs-muted)]">
 							Save this scrobble token now. For security it is only displayed once:
@@ -333,9 +380,30 @@
 	<div class="grid gap-10 lg:grid-cols-12">
 		<!-- Left Column: Live Just Played Stream -->
 		<section class="lg:col-span-5">
-			<div class="mb-4 flex items-baseline justify-between gap-3">
-				<h2 class="fs-h2">Just played</h2>
-				<p class="fs-meta text-[var(--fs-muted)]">Real-time public spins</p>
+			<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+				<div>
+					<h2 class="fs-h2">Just played</h2>
+					<p class="fs-meta text-[var(--fs-muted)]">
+						{#if livePaused}
+							Live stream paused
+						{:else if streamError}
+							Reconnecting to live stream…
+						{:else}
+							Real-time public spins
+						{/if}
+					</p>
+				</div>
+				<button
+					type="button"
+					onclick={() => {
+						livePaused = !livePaused;
+						if (livePaused) streamError = false;
+					}}
+					aria-pressed={livePaused}
+					class="fs-btn-ghost px-3 py-1 text-xs"
+				>
+					{livePaused ? 'Resume live' : 'Pause live'}
+				</button>
 			</div>
 
 			{#if liveFeed.length === 0}
@@ -437,6 +505,7 @@
 								type="button"
 								role="tab"
 								id={`club-tab-${tab.id}`}
+								aria-controls={`club-panel-${tab.id}`}
 								aria-selected={activeChart === tab.id}
 								tabindex={activeChart === tab.id ? 0 : -1}
 								onclick={() => {
@@ -451,6 +520,7 @@
 					</div>
 
 					<div
+						id="club-panel-artists"
 						role="tabpanel"
 						aria-labelledby="club-tab-artists"
 						hidden={activeChart !== 'artists'}
@@ -492,7 +562,12 @@
 						</div>
 					</div>
 
-					<div role="tabpanel" aria-labelledby="club-tab-tracks" hidden={activeChart !== 'tracks'}>
+					<div
+						id="club-panel-tracks"
+						role="tabpanel"
+						aria-labelledby="club-tab-tracks"
+						hidden={activeChart !== 'tracks'}
+					>
 						<div class="p-4">
 							{#if data.discovery.topTracks.length === 0}
 								<p class="fs-body text-[var(--fs-muted)]">No track plays recorded this week.</p>
@@ -533,6 +608,7 @@
 					</div>
 
 					<div
+						id="club-panel-listeners"
 						role="tabpanel"
 						aria-labelledby="club-tab-listeners"
 						hidden={activeChart !== 'listeners'}
@@ -622,7 +698,7 @@
 									{#if listener.avatarUrl}
 										<img
 											src={listener.avatarUrl}
-											alt={listener.displayName}
+											alt=""
 											class="h-10 w-10 shrink-0 rounded-full object-cover"
 										/>
 									{:else}
@@ -647,3 +723,19 @@
 		</section>
 	</div>
 </main>
+
+<dialog
+	bind:this={rotateDialog}
+	aria-labelledby="home-rotate-title"
+	class="fs-panel m-auto max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
+>
+	<h2 id="home-rotate-title" class="fs-h2">Rotate scrobble token?</h2>
+	<p class="fs-body mt-2 text-[var(--fs-muted)]">
+		Generating a new token immediately invalidates your current ListenBrainz, Audioscrobbler, and
+		Plex webhook token. Update your music players afterward.
+	</p>
+	<div class="mt-5 flex justify-end gap-2.5">
+		<button type="button" onclick={() => rotateDialog?.close()} class="fs-btn-ghost">Cancel</button>
+		<button type="button" onclick={rotateToken} class="fs-btn-primary">Rotate token</button>
+	</div>
+</dialog>

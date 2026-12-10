@@ -343,8 +343,11 @@ export async function getActorMilestonesAndStreaks(
 	const artistFirstSeen = new Map<string, { displayName: string; firstAt: Date }>();
 	const albumSet = new Set<string>();
 
+	const nowMs = now.getTime();
 	for (const row of playRows) {
-		daySet.add(utcDayKey(row.listenedAt));
+		if (row.listenedAt.getTime() <= nowMs) {
+			daySet.add(utcDayKey(row.listenedAt));
+		}
 		if (row.releaseId) albumSet.add(row.releaseId);
 		const key = normalizeKeyPart(row.artistName);
 		if (key && !artistFirstSeen.has(key)) {

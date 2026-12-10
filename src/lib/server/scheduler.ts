@@ -71,51 +71,59 @@ export function getIsoWeekKey(date: Date): string {
 	return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
-export async function updateWeeklyDigestPrefs(
+export function updateWeeklyDigestPrefs(
 	actorId: string,
 	patch: Partial<WeeklyDigestPrefs>
 ): Promise<WeeklyDigestPrefs> {
-	const [account] = await db
-		.select({ prefsJson: localAccounts.prefsJson })
-		.from(localAccounts)
-		.where(eq(localAccounts.actorId, actorId))
-		.limit(1);
+	const next = db.transaction(
+		(tx) => {
+			const account = tx
+				.select({ prefsJson: localAccounts.prefsJson })
+				.from(localAccounts)
+				.where(eq(localAccounts.actorId, actorId))
+				.limit(1)
+				.get();
 
-	let rawObj: Record<string, unknown> = {};
-	if (account?.prefsJson) {
-		try {
-			const parsed = JSON.parse(account.prefsJson) as unknown;
-			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-				rawObj = parsed as Record<string, unknown>;
+			let rawObj: Record<string, unknown> = {};
+			if (account?.prefsJson) {
+				try {
+					const parsed = JSON.parse(account.prefsJson) as unknown;
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						rawObj = parsed as Record<string, unknown>;
+					}
+				} catch {
+					rawObj = {};
+				}
 			}
-		} catch {
-			rawObj = {};
-		}
-	}
 
-	const current = parseAccountPrefs(account?.prefsJson);
-	const next: WeeklyDigestPrefs = {
-		...current.weeklyDigest,
-		...patch,
-		size:
-			patch.size === 4 || patch.size === 5
-				? patch.size
-				: patch.size === 3
-					? 3
-					: current.weeklyDigest.size
-	};
+			const current = parseAccountPrefs(account?.prefsJson);
+			const updated: WeeklyDigestPrefs = {
+				...current.weeklyDigest,
+				...patch,
+				size:
+					patch.size === 4 || patch.size === 5
+						? patch.size
+						: patch.size === 3
+							? 3
+							: current.weeklyDigest.size
+			};
 
-	const updatedPrefs = {
-		...rawObj,
-		weeklyDigest: next
-	};
+			const updatedPrefs = {
+				...rawObj,
+				weeklyDigest: updated
+			};
 
-	await db
-		.update(localAccounts)
-		.set({ prefsJson: JSON.stringify(updatedPrefs) })
-		.where(eq(localAccounts.actorId, actorId));
+			tx.update(localAccounts)
+				.set({ prefsJson: JSON.stringify(updatedPrefs) })
+				.where(eq(localAccounts.actorId, actorId))
+				.run();
 
-	return next;
+			return updated;
+		},
+		{ behavior: 'immediate' }
+	);
+
+	return Promise.resolve(next);
 }
 
 export interface DigestPassSummary {
@@ -137,6 +145,26 @@ export async function runWeeklyDigestPass(options?: {
 		digestPassInFlight = null;
 	});
 	return digestPassInFlight;
+}
+
+function getScheduledDigestTimestampForIsoWeek(
+	now: Date,
+	dayOfWeekUtc: number,
+	hourUtc: number
+): Date {
+	// ISO week starts Monday (offset 0) through Sunday (offset 6)
+	const utcDay = now.getUTCDay(); // 0=Sun..6=Sat
+	const daysSinceMonday = (utcDay + 6) % 7;
+	const mondayMs = Date.UTC(
+		now.getUTCFullYear(),
+		now.getUTCMonth(),
+		now.getUTCDate() - daysSinceMonday,
+		0,
+		0,
+		0
+	);
+	const targetOffsetFromMonday = (dayOfWeekUtc + 6) % 7;
+	return new Date(mondayMs + targetOffsetFromMonday * 86_400_000 + hourUtc * 3_600_000);
 }
 
 async function executeWeeklyDigestPass(options?: {
@@ -171,9 +199,8 @@ async function executeWeeklyDigestPass(options?: {
 				summary.skipped += 1;
 				continue;
 			}
-			const isScheduledWindow =
-				now.getUTCDay() === wd.dayOfWeekUtc && now.getUTCHours() >= wd.hourUtc;
-			if (!isScheduledWindow) {
+			const scheduledAt = getScheduledDigestTimestampForIsoWeek(now, wd.dayOfWeekUtc, wd.hourUtc);
+			if (now.getTime() < scheduledAt.getTime()) {
 				summary.skipped += 1;
 				continue;
 			}
@@ -185,7 +212,7 @@ async function executeWeeklyDigestPass(options?: {
 				size: wd.size,
 				period: '7d',
 				showLabels: wd.showLabels,
-				includeFollowersOnly: false
+				publicOnly: true
 			});
 
 			if (collage.albums.length === 0) {
@@ -194,6 +221,7 @@ async function executeWeeklyDigestPass(options?: {
 			}
 
 			await publishCollageToFediverse({
+				actorId: account.actorId,
 				username: account.username,
 				instanceDomain: account.instanceDomain,
 				accessToken: account.accessToken,
@@ -208,7 +236,8 @@ async function executeWeeklyDigestPass(options?: {
 				lastDigestIsoWeek: currentWeek
 			});
 			summary.published += 1;
-		} catch {
+		} catch (err) {
+			console.error(`[scheduler] Weekly digest failed for ${account.username}:`, err);
 			summary.errors += 1;
 		}
 	}
@@ -235,12 +264,18 @@ export function startWeeklyDigestScheduler() {
 	// Check every 30 minutes whether any opt-in users are due for their weekly digest or ATProto sync
 	const timer = setInterval(
 		() => {
-			void runWeeklyDigestPass();
+			void runWeeklyDigestPass().catch((err) => {
+				console.error('[scheduler] Weekly digest pass error:', err);
+			});
 			if (!atprotoSyncInFlight) {
 				atprotoSyncInFlight = true;
-				void runAtProtoInboundSyncPass().finally(() => {
-					atprotoSyncInFlight = false;
-				});
+				void runAtProtoInboundSyncPass()
+					.catch((err) => {
+						console.error('[scheduler] ATProto inbound sync error:', err);
+					})
+					.finally(() => {
+						atprotoSyncInFlight = false;
+					});
 			}
 		},
 		30 * 60 * 1000

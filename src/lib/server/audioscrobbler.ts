@@ -19,26 +19,37 @@ export interface ParsedAudioscrobblerTrack {
 	recordingMbid: string | null;
 }
 
+export const LFM_CORS_HEADERS: Record<string, string> = {
+	'Access-Control-Allow-Origin': '*',
+	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+	'Access-Control-Allow-Headers': 'Content-Type'
+};
+
 function escapeXml(str: string): string {
-	return str
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&apos;');
+	return (
+		str
+			// Strip illegal XML 1.0 control characters
+			// eslint-disable-next-line no-control-regex
+			.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;')
+			.replace(/'/g, '&apos;')
+	);
 }
 
 export function lfmErrorResponse(code: number, message: string, asJson: boolean, status = 200) {
 	if (asJson) {
 		return new Response(JSON.stringify({ error: code, message }), {
 			status,
-			headers: { 'Content-Type': 'application/json; charset=utf-8' }
+			headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
 		});
 	}
 	const xml = `<?xml version="1.0" encoding="utf-8"?>\n<lfm status="failed">\n  <error code="${code}">${escapeXml(message)}</error>\n</lfm>`;
 	return new Response(xml, {
 		status,
-		headers: { 'Content-Type': 'application/xml; charset=utf-8' }
+		headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/xml; charset=utf-8' }
 	});
 }
 
@@ -46,7 +57,7 @@ export function lfmOkXml(innerXml: string) {
 	const xml = `<?xml version="1.0" encoding="utf-8"?>\n<lfm status="ok">\n${innerXml}\n</lfm>`;
 	return new Response(xml, {
 		status: 200,
-		headers: { 'Content-Type': 'application/xml; charset=utf-8' }
+		headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/xml; charset=utf-8' }
 	});
 }
 
@@ -189,7 +200,7 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 		if (asJson) {
 			return new Response(JSON.stringify({ session }), {
 				status: 200,
-				headers: { 'Content-Type': 'application/json; charset=utf-8' }
+				headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
 			});
 		}
 		return lfmOkXml(
@@ -245,7 +256,10 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 						playcount: String(playcount)
 					}
 				}),
-				{ status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+				{
+					status: 200,
+					headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+				}
 			);
 		}
 		return lfmOkXml(
@@ -290,7 +304,10 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 						ignoredMessage: { code: '0', '#text': '' }
 					}
 				}),
-				{ status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+				{
+					status: 200,
+					headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+				}
 			);
 		}
 		return lfmOkXml(
@@ -313,7 +330,7 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 		const visibility = (match.account.defaultVisibility || 'public') as ScrobbleVisibility;
 		let accepted = 0;
 		let ignored = 0;
-		const results: Array<{ track: ParsedAudioscrobblerTrack; ignoredCode: string }> = [];
+		const results: Array<{ track: ParsedAudioscrobblerTrack; duplicate: boolean }> = [];
 
 		for (const item of batch) {
 			const res = await recordScrobble(match.actor.id, {
@@ -328,10 +345,10 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 			});
 			if (res.status === 'recorded') {
 				accepted += 1;
-				results.push({ track: item, ignoredCode: '0' });
+				results.push({ track: item, duplicate: false });
 			} else {
 				ignored += 1;
-				results.push({ track: item, ignoredCode: '1' });
+				results.push({ track: item, duplicate: true });
 			}
 		}
 
@@ -340,26 +357,29 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 				JSON.stringify({
 					scrobbles: {
 						'@attr': { accepted, ignored },
-						scrobble: results.map(({ track, ignoredCode }) => ({
+						scrobble: results.map(({ track, duplicate }) => ({
 							artist: { corrected: '0', '#text': track.artistName },
 							track: { corrected: '0', '#text': track.trackName },
 							album: { corrected: '0', '#text': track.albumName },
 							timestamp: String(Math.floor(track.listenedAt.getTime() / 1000)),
 							ignoredMessage: {
-								code: ignoredCode,
-								'#text': ignoredCode === '0' ? '' : 'Duplicate within +/-120s'
+								code: '0',
+								'#text': duplicate ? 'Duplicate within dedup window' : ''
 							}
 						}))
 					}
 				}),
-				{ status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+				{
+					status: 200,
+					headers: { ...LFM_CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+				}
 			);
 		}
 
 		const itemsXml = results
 			.map(
-				({ track, ignoredCode }) =>
-					`    <scrobble>\n      <track corrected="0">${escapeXml(track.trackName)}</track>\n      <artist corrected="0">${escapeXml(track.artistName)}</artist>\n      <album corrected="0">${escapeXml(track.albumName)}</album>\n      <timestamp>${Math.floor(track.listenedAt.getTime() / 1000)}</timestamp>\n      <ignoredMessage code="${ignoredCode}">${ignoredCode === '0' ? '' : 'Duplicate within +/-120s'}</ignoredMessage>\n    </scrobble>`
+				({ track, duplicate }) =>
+					`    <scrobble>\n      <track corrected="0">${escapeXml(track.trackName)}</track>\n      <artist corrected="0">${escapeXml(track.artistName)}</artist>\n      <album corrected="0">${escapeXml(track.albumName)}</album>\n      <timestamp>${Math.floor(track.listenedAt.getTime() / 1000)}</timestamp>\n      <ignoredMessage code="0">${duplicate ? 'Duplicate within dedup window' : ''}</ignoredMessage>\n    </scrobble>`
 			)
 			.join('\n');
 
@@ -368,5 +388,5 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 		);
 	}
 
-	return lfmErrorResponse(10, `Unsupported method: ${method}`, asJson, 400);
+	return lfmErrorResponse(3, `Unsupported method: ${method}`, asJson, 400);
 }

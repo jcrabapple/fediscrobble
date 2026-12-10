@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors } from '#lib/server/db/schema';
-import type { FeaturedPin } from '#lib/server/federation';
+import { broadcastActorUpdate, type FeaturedPin } from '#lib/server/federation';
 
 export const POST: RequestHandler = async ({ locals, request }) => {
 	if (!locals.user) {
@@ -35,6 +35,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		.update(actors)
 		.set({ featuredItemJson: serialized, updatedAt: new Date() })
 		.where(eq(actors.id, locals.user.actor.id));
+
+	void broadcastActorUpdate(locals.user.account.username);
 
 	return json({ featured: serialized ? (JSON.parse(serialized) as FeaturedPin) : null });
 };

@@ -1,3 +1,4 @@
+import { building } from '$app/env';
 import { sequence } from '@sveltejs/kit/hooks';
 import { fedifyHook } from '@fedify/sveltekit';
 import { eq } from 'drizzle-orm';
@@ -9,6 +10,7 @@ import { getSessionUser } from '#lib/server/auth';
 import { startWeeklyDigestScheduler } from '#lib/server/scheduler';
 
 const isBuildOrTest =
+	building ||
 	Boolean(process.env.VITEST) ||
 	process.env.npm_lifecycle_event === 'build' ||
 	process.env.npm_lifecycle_event === 'check';
@@ -49,10 +51,15 @@ function reconcileLocalActorsOrigin() {
 	}
 }
 
+const FEDIFY_QUEUE_KEY = '__fediscrobbleFederationQueueStarted' as const;
+type GlobalWithFedifyQueue = typeof globalThis & { [FEDIFY_QUEUE_KEY]?: boolean };
+
 if (!isBuildOrTest) {
 	reconcileLocalActorsOrigin();
 	startWeeklyDigestScheduler();
-	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+	const g = globalThis as GlobalWithFedifyQueue;
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1' && !g[FEDIFY_QUEUE_KEY]) {
+		g[FEDIFY_QUEUE_KEY] = true;
 		void federation.startQueue(undefined);
 	}
 }
@@ -69,7 +76,7 @@ function isCsrfExemptPath(pathname: string, request: Request): boolean {
 		pathname === '/2.0/' ||
 		pathname === '/api/webhooks/plex' ||
 		pathname === '/api/webhooks/plex/' ||
-		pathname.startsWith('/api/v1/') ||
+		/^\/api\/v1\/actors\/[^/]+\/at\/?$/.test(pathname) ||
 		pathname === '/inbox' ||
 		pathname === '/inbox/' ||
 		/^\/users\/[^/]+\/inbox\/?$/.test(pathname)
@@ -127,6 +134,15 @@ const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	}
 	if (!response.headers.has('x-frame-options')) {
 		response.headers.set('x-frame-options', 'SAMEORIGIN');
+	}
+	if (!response.headers.has('content-security-policy')) {
+		const contentType = response.headers.get('content-type') ?? '';
+		if (contentType.includes('text/html')) {
+			response.headers.set(
+				'content-security-policy',
+				"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:"
+			);
+		}
 	}
 	return response;
 };

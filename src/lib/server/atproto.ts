@@ -1,18 +1,22 @@
-import { and, eq } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
-import { actors, apFollows, mirrors } from './db/schema';
+import { actors, apFollows, localAccounts, mirrors, scrobbles } from './db/schema';
 import { getPublicOrigin } from './federation';
 import {
 	recordScrobble,
 	registerScrobbleMirrorHook,
 	updateNowPlaying,
 	type FederatedScrobblePayload,
-	type ScrobbleInput
+	type ScrobbleInput,
+	type ScrobbleVisibility
 } from './scrobble';
 import { assertPublicHttpUrl, safePublicFetch } from './url';
 
 export const TEAL_PLAY_COLLECTION = 'fm.teal.feed.play';
+export const TEAL_ALPHA_PLAY_COLLECTION = 'fm.teal.alpha.feed.play';
+export const TEAL_READ_COLLECTIONS = [TEAL_PLAY_COLLECTION, TEAL_ALPHA_PLAY_COLLECTION] as const;
 
 export interface TealPlayArtist {
 	artistName: string;
@@ -73,7 +77,8 @@ export function scrobbleToTealPlayRecord(
 
 export function tealPlayRecordToScrobbleInput(
 	record: Partial<TealPlayRecord>,
-	atUri: string
+	atUri: string,
+	options?: { visibility?: ScrobbleVisibility; skipFederation?: boolean }
 ): ScrobbleInput | null {
 	const trackName = record.trackName?.trim() || '';
 	const artistFromObjects =
@@ -110,9 +115,10 @@ export function tealPlayRecordToScrobbleInput(
 		recordingMbid: record.recordingMbId?.trim() || null,
 		listenedAt,
 		source: 'atproto',
-		visibility: 'public',
+		visibility: options?.visibility ?? 'public',
 		apActivityUri: atUri,
-		skipFederation: true
+		atprotoUri: atUri,
+		skipFederation: options?.skipFederation ?? true
 	};
 }
 
@@ -204,82 +210,195 @@ export async function resolveAtProtoIdentity(
 export async function fetchAtProtoTealPlays(
 	pdsUrl: string,
 	did: string,
-	limit = 50
+	limit = 50,
+	options?: { sinceMs?: number; maxPages?: number }
 ): Promise<Array<{ uri: string; value: TealPlayRecord }>> {
 	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
-	const listUrl = new URL('/xrpc/com.atproto.repo.listRecords', safeOrigin);
-	listUrl.searchParams.set('repo', did);
-	listUrl.searchParams.set('collection', TEAL_PLAY_COLLECTION);
-	listUrl.searchParams.set('limit', String(Math.min(100, Math.max(1, limit))));
+	const pageLimit = Math.min(100, Math.max(1, limit));
+	const maxPages = Math.min(5, Math.max(1, options?.maxPages ?? 3));
+	const sinceMs = options?.sinceMs ?? 0;
 
-	const res = await safePublicFetch(listUrl.href, {
-		headers: { 'User-Agent': 'FediScrobble/0.4.0' },
-		signal: AbortSignal.timeout(10000)
-	});
+	const seenUris = new Set<string>();
+	const collected: Array<{ uri: string; value: TealPlayRecord }> = [];
+	let succeededCollections = 0;
+	let lastErrorStatus: number | null = null;
 
-	if (!res.ok) {
-		throw new Error(`ATProto listRecords failed (HTTP ${res.status})`);
+	for (const collection of TEAL_READ_COLLECTIONS) {
+		let cursor: string | undefined;
+		for (let page = 0; page < maxPages; page++) {
+			const listUrl = new URL('/xrpc/com.atproto.repo.listRecords', safeOrigin);
+			listUrl.searchParams.set('repo', did);
+			listUrl.searchParams.set('collection', collection);
+			listUrl.searchParams.set('limit', String(pageLimit));
+			if (cursor) {
+				listUrl.searchParams.set('cursor', cursor);
+			}
+
+			const res = await safePublicFetch(listUrl.href, {
+				headers: { 'User-Agent': 'FediScrobble/0.4.0' },
+				signal: AbortSignal.timeout(10000)
+			});
+
+			if (!res.ok) {
+				lastErrorStatus = res.status;
+				break;
+			}
+
+			succeededCollections += 1;
+			const data = (await res.json()) as {
+				records?: Array<{ uri: string; value: TealPlayRecord }>;
+				cursor?: string;
+			};
+			const pageRecords = data.records ?? [];
+			let reachedWatermark = false;
+
+			for (const rec of pageRecords) {
+				if (!rec?.uri || seenUris.has(rec.uri)) continue;
+				seenUris.add(rec.uri);
+				collected.push(rec);
+				if (sinceMs > 0 && rec.value?.playedTime) {
+					const ts = Date.parse(rec.value.playedTime);
+					if (Number.isFinite(ts) && ts <= sinceMs) {
+						reachedWatermark = true;
+					}
+				}
+			}
+
+			if (!data.cursor || pageRecords.length < pageLimit || reachedWatermark) {
+				break;
+			}
+			cursor = data.cursor;
+		}
 	}
 
-	const data = (await res.json()) as {
-		records?: Array<{ uri: string; value: TealPlayRecord }>;
-	};
-	return data.records ?? [];
+	if (succeededCollections === 0 && lastErrorStatus !== null) {
+		throw new Error(`ATProto listRecords failed (HTTP ${lastErrorStatus})`);
+	}
+
+	return collected;
 }
 
 async function createAtProtoSession(
 	pdsUrl: string,
 	identifier: string,
 	appPassword: string
-): Promise<{ accessJwt: string; did: string }> {
+): Promise<{ accessJwt: string; refreshJwt?: string; did: string }> {
 	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
-	const res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.server.createSession`, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			'User-Agent': 'FediScrobble/0.4.0'
+	const res = await safePublicFetch(
+		`${safeOrigin}/xrpc/com.atproto.server.createSession`,
+		{
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'User-Agent': 'FediScrobble/0.4.0'
+			},
+			body: JSON.stringify({ identifier, password: appPassword }),
+			signal: AbortSignal.timeout(10000)
 		},
-		body: JSON.stringify({ identifier, password: appPassword }),
-		signal: AbortSignal.timeout(10000)
-	});
+		0
+	);
 
 	if (!res.ok) {
 		throw new Error(`ATProto createSession failed (HTTP ${res.status})`);
 	}
 
-	const data = (await res.json()) as { accessJwt?: string; did?: string };
+	const data = (await res.json()) as { accessJwt?: string; refreshJwt?: string; did?: string };
 	if (!data.accessJwt || !data.did) {
 		throw new Error('ATProto session response missing accessJwt or did');
 	}
-	return { accessJwt: data.accessJwt, did: data.did };
+	return { accessJwt: data.accessJwt, refreshJwt: data.refreshJwt, did: data.did };
+}
+
+async function refreshAtProtoSession(
+	pdsUrl: string,
+	refreshJwt: string
+): Promise<{ accessJwt: string; refreshJwt?: string; did: string } | null> {
+	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
+	const res = await safePublicFetch(
+		`${safeOrigin}/xrpc/com.atproto.server.refreshSession`,
+		{
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${refreshJwt}`,
+				'User-Agent': 'FediScrobble/0.4.0'
+			},
+			signal: AbortSignal.timeout(10000)
+		},
+		0
+	);
+	if (!res.ok) return null;
+	const data = (await res.json()) as { accessJwt?: string; refreshJwt?: string; did?: string };
+	if (!data.accessJwt || !data.did) return null;
+	return { accessJwt: data.accessJwt, refreshJwt: data.refreshJwt, did: data.did };
+}
+
+async function isExpiredTokenResponse(res: Response): Promise<boolean> {
+	if (res.status === 401) return true;
+	if (res.status !== 400) return false;
+	try {
+		const body = (await res.clone().json()) as { error?: string };
+		return body?.error === 'ExpiredToken' || body?.error === 'InvalidToken';
+	} catch {
+		return false;
+	}
 }
 
 const ATPROTO_SESSION_TTL_MS = 25 * 60 * 1000;
+const MAX_ATPROTO_SESSION_CACHE = 200;
 const atprotoSessionCache = new Map<
 	string,
-	{ accessJwt: string; did: string; expiresAt: number }
+	{ accessJwt: string; refreshJwt?: string; did: string; expiresAt: number }
 >();
 
+export function invalidateAtProtoSessionCache(actorId: string): void {
+	const prefix = `${actorId}::`;
+	for (const key of atprotoSessionCache.keys()) {
+		if (key.startsWith(prefix)) {
+			atprotoSessionCache.delete(key);
+		}
+	}
+}
+
+export async function verifyAtProtoCredentials(
+	pdsUrl: string,
+	identifier: string,
+	appPassword: string
+): Promise<{ did: string }> {
+	const session = await createAtProtoSession(pdsUrl, identifier, appPassword);
+	return { did: session.did };
+}
+
 async function getOrCreateAtProtoSession(
+	actorId: string,
 	pdsUrl: string,
 	identifier: string,
 	appPassword: string,
 	forceRefresh = false
 ): Promise<{ accessJwt: string; did: string }> {
 	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
-	const cacheKey = `${safeOrigin}::${identifier}`;
-	if (!forceRefresh) {
-		const cached = atprotoSessionCache.get(cacheKey);
-		if (cached && cached.expiresAt > Date.now()) {
-			return { accessJwt: cached.accessJwt, did: cached.did };
-		}
+	const credHash = createHash('sha256').update(appPassword).digest('hex');
+	const cacheKey = `${actorId}::${safeOrigin}::${identifier}::${credHash}`;
+	const cached = atprotoSessionCache.get(cacheKey);
+	if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+		return { accessJwt: cached.accessJwt, did: cached.did };
 	}
-	const session = await createAtProtoSession(safeOrigin, identifier, appPassword);
+
+	let session: { accessJwt: string; refreshJwt?: string; did: string } | null = null;
+	if (cached?.refreshJwt) {
+		session = await refreshAtProtoSession(safeOrigin, cached.refreshJwt).catch(() => null);
+	}
+	if (!session) {
+		session = await createAtProtoSession(safeOrigin, identifier, appPassword);
+	}
+	if (atprotoSessionCache.size >= MAX_ATPROTO_SESSION_CACHE) {
+		const oldestKey = atprotoSessionCache.keys().next().value;
+		if (oldestKey) atprotoSessionCache.delete(oldestKey);
+	}
 	atprotoSessionCache.set(cacheKey, {
 		...session,
 		expiresAt: Date.now() + ATPROTO_SESSION_TTL_MS
 	});
-	return session;
+	return { accessJwt: session.accessJwt, did: session.did };
 }
 
 export async function mirrorScrobbleToAtProto(
@@ -307,28 +426,18 @@ export async function mirrorScrobbleToAtProto(
 		if (!appPassword) return;
 
 		const identifier = mirror.handle || mirror.did;
-		let session = await getOrCreateAtProtoSession(mirror.pdsUrl, identifier, appPassword);
+		let session = await getOrCreateAtProtoSession(
+			payload.actorId,
+			mirror.pdsUrl,
+			identifier,
+			appPassword
+		);
 		const record = scrobbleToTealPlayRecord(payload);
 		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
 
-		let res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.repo.createRecord`, {
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${session.accessJwt}`,
-				'Content-Type': 'application/json',
-				'User-Agent': 'FediScrobble/0.4.0'
-			},
-			body: JSON.stringify({
-				repo: session.did,
-				collection: TEAL_PLAY_COLLECTION,
-				record
-			}),
-			signal: AbortSignal.timeout(10000)
-		});
-
-		if (res.status === 401) {
-			session = await getOrCreateAtProtoSession(mirror.pdsUrl, identifier, appPassword, true);
-			res = await safePublicFetch(`${safeOrigin}/xrpc/com.atproto.repo.createRecord`, {
+		let res = await safePublicFetch(
+			`${safeOrigin}/xrpc/com.atproto.repo.createRecord`,
+			{
 				method: 'POST',
 				headers: {
 					Authorization: `Bearer ${session.accessJwt}`,
@@ -341,11 +450,48 @@ export async function mirrorScrobbleToAtProto(
 					record
 				}),
 				signal: AbortSignal.timeout(10000)
-			});
+			},
+			0
+		);
+
+		if (await isExpiredTokenResponse(res)) {
+			session = await getOrCreateAtProtoSession(
+				payload.actorId,
+				mirror.pdsUrl,
+				identifier,
+				appPassword,
+				true
+			);
+			res = await safePublicFetch(
+				`${safeOrigin}/xrpc/com.atproto.repo.createRecord`,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${session.accessJwt}`,
+						'Content-Type': 'application/json',
+						'User-Agent': 'FediScrobble/0.4.0'
+					},
+					body: JSON.stringify({
+						repo: session.did,
+						collection: TEAL_PLAY_COLLECTION,
+						record
+					}),
+					signal: AbortSignal.timeout(10000)
+				},
+				0
+			);
 		}
 
 		if (!res.ok) {
 			throw new Error(`createRecord HTTP ${res.status}`);
+		}
+
+		const created = (await res.json().catch(() => null)) as { uri?: string } | null;
+		if (created?.uri) {
+			await db
+				.update(scrobbles)
+				.set({ atprotoUri: created.uri })
+				.where(eq(scrobbles.id, payload.scrobbleId));
 		}
 
 		await db
@@ -357,6 +503,79 @@ export async function mirrorScrobbleToAtProto(
 			.update(mirrors)
 			.set({ lastError: err instanceof Error ? err.message : 'Outbound ATProto mirror failed' })
 			.where(eq(mirrors.id, mirror.id));
+	}
+}
+
+export async function deleteAtProtoPlayRecord(actorId: string, atprotoUri: string): Promise<void> {
+	if (!atprotoUri.startsWith('at://')) return;
+	const parts = atprotoUri.slice('at://'.length).split('/');
+	if (parts.length < 3) return;
+	const [repo, collection, rkey] = parts;
+	if (!repo || !collection || !rkey) return;
+
+	const [mirror] = await db
+		.select()
+		.from(mirrors)
+		.where(
+			and(
+				eq(mirrors.actorId, actorId),
+				eq(mirrors.provider, 'atproto'),
+				eq(mirrors.enabled, true),
+				eq(mirrors.syncOutbound, true)
+			)
+		)
+		.limit(1);
+
+	if (!mirror || !mirror.pdsUrl || !mirror.credentialsEnc) return;
+
+	try {
+		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
+		if (!appPassword) return;
+		const identifier = mirror.handle || mirror.did;
+		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
+		let session = await getOrCreateAtProtoSession(actorId, mirror.pdsUrl, identifier, appPassword);
+		const body = JSON.stringify({ repo: session.did, collection, rkey });
+
+		const res = await safePublicFetch(
+			`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
+			{
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${session.accessJwt}`,
+					'Content-Type': 'application/json',
+					'User-Agent': 'FediScrobble/0.4.0'
+				},
+				body,
+				signal: AbortSignal.timeout(10000)
+			},
+			0
+		);
+
+		if (await isExpiredTokenResponse(res)) {
+			session = await getOrCreateAtProtoSession(
+				actorId,
+				mirror.pdsUrl,
+				identifier,
+				appPassword,
+				true
+			);
+			await safePublicFetch(
+				`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${session.accessJwt}`,
+						'Content-Type': 'application/json',
+						'User-Agent': 'FediScrobble/0.4.0'
+					},
+					body: JSON.stringify({ repo: session.did, collection, rkey }),
+					signal: AbortSignal.timeout(10000)
+				},
+				0
+			);
+		}
+	} catch {
+		// Best-effort PDS delete
 	}
 }
 
@@ -384,13 +603,26 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 		throw new Error('No enabled ATProto mirror configured');
 	}
 
-	const records = await fetchAtProtoTealPlays(mirror.pdsUrl, mirror.did, 50);
+	const [localAcct] = await db
+		.select({ defaultVisibility: localAccounts.defaultVisibility })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1);
+	const visibility = (localAcct?.defaultVisibility || 'public') as ScrobbleVisibility;
+
+	const records = await fetchAtProtoTealPlays(mirror.pdsUrl, mirror.did, 50, {
+		sinceMs: mirror.watermarkAt?.getTime() ?? 0
+	});
 	let imported = 0;
 	let duplicates = 0;
 	let latestTime = mirror.watermarkAt?.getTime() ?? 0;
+	let newestPlay: ScrobbleInput | null = null;
 
 	for (const rec of records) {
-		const input = tealPlayRecordToScrobbleInput(rec.value, rec.uri);
+		const input = tealPlayRecordToScrobbleInput(rec.value, rec.uri, {
+			visibility,
+			skipFederation: true
+		});
 		if (!input) continue;
 
 		const res = await recordScrobble(actorId, input);
@@ -402,6 +634,26 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 		if (input.listenedAt && input.listenedAt.getTime() > latestTime) {
 			latestTime = input.listenedAt.getTime();
 		}
+		if (
+			input.listenedAt &&
+			(!newestPlay?.listenedAt || input.listenedAt.getTime() > newestPlay.listenedAt.getTime())
+		) {
+			newestPlay = input;
+		}
+	}
+
+	if (
+		newestPlay?.listenedAt &&
+		Math.abs(Date.now() - newestPlay.listenedAt.getTime()) < 5 * 60 * 1000
+	) {
+		await updateNowPlaying(actorId, {
+			trackName: newestPlay.trackName,
+			artistName: newestPlay.artistName,
+			albumName: newestPlay.albumName,
+			durationMs: newestPlay.durationMs,
+			releaseMbid: newestPlay.releaseMbid,
+			visibility
+		});
 	}
 
 	await db
@@ -416,13 +668,61 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 	return { fetched: records.length, imported, duplicates };
 }
 
+async function syncSingleAtProtoFriendActor(
+	friendActorId: string,
+	did: string,
+	pdsUrl: string
+): Promise<{ imported: number; duplicates: number }> {
+	const records = await fetchAtProtoTealPlays(pdsUrl, did, 30, { maxPages: 1 });
+	let imported = 0;
+	let duplicates = 0;
+	let newestPlay: ScrobbleInput | null = null;
+
+	for (const rec of records) {
+		// Scope imported ATProto friends to 'unlisted' so they fill Listening Rooms without polluting local Club leaderboards
+		const input = tealPlayRecordToScrobbleInput(rec.value, rec.uri, {
+			visibility: 'unlisted',
+			skipFederation: true
+		});
+		if (!input) continue;
+
+		const res = await recordScrobble(friendActorId, input);
+		if (res.status === 'recorded') {
+			imported += 1;
+		} else {
+			duplicates += 1;
+		}
+		if (
+			input.listenedAt &&
+			(!newestPlay?.listenedAt || input.listenedAt.getTime() > newestPlay.listenedAt.getTime())
+		) {
+			newestPlay = input;
+		}
+	}
+
+	if (
+		newestPlay?.listenedAt &&
+		Math.abs(Date.now() - newestPlay.listenedAt.getTime()) < 5 * 60 * 1000
+	) {
+		await updateNowPlaying(friendActorId, {
+			trackName: newestPlay.trackName,
+			artistName: newestPlay.artistName,
+			albumName: newestPlay.albumName,
+			durationMs: newestPlay.durationMs,
+			releaseMbid: newestPlay.releaseMbid,
+			visibility: 'unlisted'
+		});
+	}
+
+	return { imported, duplicates };
+}
+
 export async function importAtProtoFriendPlays(
 	viewerActorId: string,
 	rawFriendHandle: string
 ): Promise<{ friendHandle: string; did: string; imported: number; duplicates: number }> {
 	// Always resolve authoritative PDS from the DID document for third-party friend imports
 	const identity = await resolveAtProtoIdentity(rawFriendHandle);
-	const records = await fetchAtProtoTealPlays(identity.pdsUrl, identity.did, 30);
 
 	const friendUri = `at://${identity.did}`;
 	const friendHandle = `@${identity.handle}@atproto`;
@@ -460,41 +760,11 @@ export async function importAtProtoFriendPlays(
 		})
 		.onConflictDoNothing();
 
-	let imported = 0;
-	let duplicates = 0;
-	let newestPlay: ScrobbleInput | null = null;
-
-	for (const rec of records) {
-		const input = tealPlayRecordToScrobbleInput(rec.value, rec.uri);
-		if (!input) continue;
-
-		const res = await recordScrobble(friendActor.id, input);
-		if (res.status === 'recorded') {
-			imported += 1;
-		} else {
-			duplicates += 1;
-		}
-		if (
-			input.listenedAt &&
-			(!newestPlay?.listenedAt || input.listenedAt.getTime() > newestPlay.listenedAt.getTime())
-		) {
-			newestPlay = input;
-		}
-	}
-
-	if (
-		newestPlay?.listenedAt &&
-		Math.abs(Date.now() - newestPlay.listenedAt.getTime()) < 5 * 60 * 1000
-	) {
-		await updateNowPlaying(friendActor.id, {
-			trackName: newestPlay.trackName,
-			artistName: newestPlay.artistName,
-			albumName: newestPlay.albumName,
-			durationMs: newestPlay.durationMs,
-			releaseMbid: newestPlay.releaseMbid,
-			visibility: 'public'
-		});
-	}
+	const { imported, duplicates } = await syncSingleAtProtoFriendActor(
+		friendActor.id,
+		identity.did,
+		identity.pdsUrl
+	);
 
 	return {
 		friendHandle,
@@ -526,5 +796,24 @@ export async function runAtProtoInboundSyncPass(): Promise<{ synced: number; err
 				.where(eq(mirrors.id, m.id));
 		}
 	}
+
+	// Also refresh followed ATProto/teal.fm friends so Listening Rooms stay live
+	const followedFriends = await db
+		.selectDistinct({ id: actors.id, uri: actors.uri })
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+		.where(and(eq(apFollows.state, 'accepted'), sql`${actors.uri} LIKE 'at://did:%'`));
+
+	for (const friend of followedFriends) {
+		try {
+			const did = friend.uri.slice('at://'.length).split('/')[0];
+			const identity = await resolveAtProtoIdentity(did);
+			await syncSingleAtProtoFriendActor(friend.id, identity.did, identity.pdsUrl);
+			synced += 1;
+		} catch {
+			errors += 1;
+		}
+	}
+
 	return { synced, errors };
 }

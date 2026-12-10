@@ -18,6 +18,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 			status: 200,
 			headers: {
 				'Content-Type': 'application/activity+json; charset=utf-8',
+				'Cache-Control': 'private, no-store',
 				'Content-Disposition': `attachment; filename="fediscrobble-${username}-activitystreams-${dateStamp}.jsonld"`
 			}
 		});
@@ -28,6 +29,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 		status: 200,
 		headers: {
 			'Content-Type': 'application/json; charset=utf-8',
+			'Cache-Control': 'private, no-store',
 			'Content-Disposition': `attachment; filename="fediscrobble-${username}-listenbrainz-${dateStamp}.json"`
 		}
 	});

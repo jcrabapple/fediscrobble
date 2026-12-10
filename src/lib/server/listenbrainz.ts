@@ -10,7 +10,9 @@ import {
 	scrobbles,
 	trackFeedback
 } from './db/schema';
-import { normalizeTrackKey } from './metadata';
+import { deleteAtProtoPlayRecord } from './atproto';
+import { emitDeleteForScrobble } from './federation';
+import { normalizeAlbumKey, normalizeTrackKey } from './metadata';
 import { resolvePublicActor } from './public-api';
 import { extractAuthToken, findAccountByScrobbleToken } from './scrobble';
 import { isAcceptedFollower } from './social';
@@ -166,7 +168,13 @@ export async function getLbUserListens(params: {
 		conditions.push(gte(scrobbles.listenedAt, new Date((params.minTs + 1) * 1000)));
 	}
 
-	const [rows, bounds] = await Promise.all([
+	const isForwardFromMinTs =
+		typeof params.minTs === 'number' &&
+		Number.isFinite(params.minTs) &&
+		params.minTs > 0 &&
+		!(typeof params.maxTs === 'number' && Number.isFinite(params.maxTs) && params.maxTs > 0);
+
+	const [rawRows, bounds] = await Promise.all([
 		db
 			.select({
 				id: scrobbles.id,
@@ -182,7 +190,7 @@ export async function getLbUserListens(params: {
 			.from(scrobbles)
 			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 			.where(and(...conditions))
-			.orderBy(desc(scrobbles.listenedAt))
+			.orderBy(isForwardFromMinTs ? asc(scrobbles.listenedAt) : desc(scrobbles.listenedAt))
 			.limit(limit),
 		db
 			.select({
@@ -193,6 +201,8 @@ export async function getLbUserListens(params: {
 			.where(baseVis)
 			.then((r) => r[0] ?? { latest: null, oldest: null })
 	]);
+
+	const rows = isForwardFromMinTs ? [...rawRows].reverse() : rawRows;
 
 	const listens = rows.map((row) => {
 		const tsSec = Math.floor(row.listenedAt.getTime() / 1000);
@@ -608,17 +618,25 @@ export async function getLbListeningActivity(params: {
 			});
 		}
 	} else if (bucketMode === 'month') {
-		const monthsBack = params.range === 'half_yearly' ? 5 : 11;
-		for (let i = monthsBack; i >= 0; i--) {
-			const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-			const nextM = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
-			const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+		let y = bounds.fromDate.getUTCFullYear();
+		let m = bounds.fromDate.getUTCMonth();
+		const endY = now.getUTCFullYear();
+		const endM = now.getUTCMonth();
+		while (y < endY || (y === endY && m <= endM)) {
+			const d = new Date(Date.UTC(y, m, 1));
+			const nextM = Date.UTC(y, m + 1, 1);
+			const key = `${y}-${String(m + 1).padStart(2, '0')}`;
 			buckets.set(key, {
 				fromSec: Math.floor(d.getTime() / 1000),
 				toSec: Math.floor((nextM - 1000) / 1000),
 				label: key,
 				count: 0
 			});
+			m += 1;
+			if (m > 11) {
+				m = 0;
+				y += 1;
+			}
 		}
 	} else {
 		const firstYear = rows[0]?.listenedAt.getUTCFullYear() ?? now.getUTCFullYear();
@@ -672,21 +690,29 @@ export async function deleteLbListen(params: {
 	const direct = await db
 		.delete(scrobbles)
 		.where(and(eq(scrobbles.actorId, params.actorId), eq(scrobbles.id, params.recordingMsid)))
-		.returning({ id: scrobbles.id });
+		.returning({
+			id: scrobbles.id,
+			apActivityUri: scrobbles.apActivityUri,
+			atprotoUri: scrobbles.atprotoUri,
+			visibility: scrobbles.visibility
+		});
 
-	if (direct.length > 0) {
-		return direct.length;
-	}
+	const deletedRows = [...direct];
 
 	if (
+		deletedRows.length === 0 &&
 		typeof params.listenedAtSec === 'number' &&
 		Number.isFinite(params.listenedAtSec) &&
 		params.listenedAtSec > 0
 	) {
 		const start = new Date(params.listenedAtSec * 1000);
 		const end = new Date((params.listenedAtSec + 1) * 1000 - 1);
-		const [candidate] = await db
-			.select({ id: scrobbles.id })
+		const candidates = await db
+			.select({
+				id: scrobbles.id,
+				artistName: scrobbles.artistName,
+				trackName: scrobbles.trackName
+			})
 			.from(scrobbles)
 			.where(
 				and(
@@ -695,18 +721,39 @@ export async function deleteLbListen(params: {
 					lte(scrobbles.listenedAt, end)
 				)
 			)
-			.limit(1);
+			.limit(10);
 
-		if (candidate) {
+		const matched = candidates.find(
+			(c) => makeSyntheticMsid(c.artistName, c.trackName) === params.recordingMsid
+		);
+		if (matched) {
 			const fallback = await db
 				.delete(scrobbles)
-				.where(and(eq(scrobbles.actorId, params.actorId), eq(scrobbles.id, candidate.id)))
-				.returning({ id: scrobbles.id });
-			return fallback.length;
+				.where(and(eq(scrobbles.actorId, params.actorId), eq(scrobbles.id, matched.id)))
+				.returning({
+					id: scrobbles.id,
+					apActivityUri: scrobbles.apActivityUri,
+					atprotoUri: scrobbles.atprotoUri,
+					visibility: scrobbles.visibility
+				});
+			deletedRows.push(...fallback);
 		}
 	}
 
-	return 0;
+	for (const row of deletedRows) {
+		if (row.apActivityUri) {
+			void emitDeleteForScrobble({
+				actorId: params.actorId,
+				apActivityUri: row.apActivityUri,
+				visibility: row.visibility
+			});
+		}
+		if (row.atprotoUri) {
+			void deleteAtProtoPlayRecord(params.actorId, row.atprotoUri);
+		}
+	}
+
+	return deletedRows.length;
 }
 
 interface ResolvedFeedbackTrack {
@@ -717,7 +764,9 @@ interface ResolvedFeedbackTrack {
 	durationMs: number | null;
 	recordingMbid: string | null;
 	recordingMsid: string;
+	releaseId: string | null;
 	releaseMbid: string | null;
+	visibility?: 'public' | 'unlisted' | 'followers';
 }
 
 async function resolveFeedbackTrack(params: {
@@ -755,7 +804,9 @@ async function resolveFeedbackTrack(params: {
 				durationMs: existingFb.durationMs ?? null,
 				recordingMbid: recordingMbid ?? existingFb.recordingMbid ?? null,
 				recordingMsid: recordingMsid ?? existingFb.recordingMsid,
-				releaseMbid: existingFb.releaseMbid ?? null
+				releaseId: existingFb.releaseId ?? null,
+				releaseMbid: existingFb.releaseMbid ?? null,
+				visibility: (existingFb.visibility as 'public' | 'unlisted' | 'followers') || 'public'
 			};
 		}
 	}
@@ -768,12 +819,14 @@ async function resolveFeedbackTrack(params: {
 		const [scrobbleRow] = await db
 			.select({
 				id: scrobbles.id,
+				releaseId: scrobbles.releaseId,
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
 				normalizedTrackKey: scrobbles.normalizedTrackKey,
 				durationMs: scrobbles.durationMs,
 				recordingMbid: scrobbles.recordingMbid,
+				visibility: scrobbles.visibility,
 				releaseMbid: releases.mbid
 			})
 			.from(scrobbles)
@@ -791,7 +844,9 @@ async function resolveFeedbackTrack(params: {
 				durationMs: scrobbleRow.durationMs ?? null,
 				recordingMbid: recordingMbid ?? scrobbleRow.recordingMbid ?? null,
 				recordingMsid: scrobbleRow.id,
-				releaseMbid: scrobbleRow.releaseMbid ?? null
+				releaseId: scrobbleRow.releaseId ?? null,
+				releaseMbid: scrobbleRow.releaseMbid ?? null,
+				visibility: (scrobbleRow.visibility as 'public' | 'unlisted' | 'followers') || 'public'
 			};
 		}
 	}
@@ -815,7 +870,9 @@ async function resolveFeedbackTrack(params: {
 				durationMs: null,
 				recordingMbid,
 				recordingMsid,
-				releaseMbid: null
+				releaseId: currentNp.releaseId ?? null,
+				releaseMbid: null,
+				visibility: (currentNp.visibility as 'public' | 'unlisted' | 'followers') || 'public'
 			};
 		}
 	}
@@ -829,21 +886,33 @@ async function resolveFeedbackTrack(params: {
 	) {
 		const artistName = trackMetadata.artist_name.trim();
 		const trackName = trackMetadata.track_name.trim();
+		const albumName =
+			typeof trackMetadata.release_name === 'string' ? trackMetadata.release_name.trim() : '';
+		let matchedReleaseId: string | null = null;
+		if (albumName) {
+			const [rel] = await db
+				.select({ id: releases.id })
+				.from(releases)
+				.where(eq(releases.normalizedKey, normalizeAlbumKey(artistName, albumName)))
+				.limit(1);
+			matchedReleaseId = rel?.id ?? null;
+		}
 		return {
 			normalizedTrackKey: normalizeTrackKey(artistName, trackName),
 			trackName,
 			artistName,
-			albumName:
-				typeof trackMetadata.release_name === 'string' ? trackMetadata.release_name.trim() : '',
+			albumName,
 			durationMs:
 				typeof trackMetadata.additional_info?.duration_ms === 'number'
 					? Math.round(trackMetadata.additional_info.duration_ms)
 					: null,
 			recordingMbid,
 			recordingMsid: recordingMsid ?? makeSyntheticMsid(artistName, trackName),
+			releaseId: matchedReleaseId,
 			releaseMbid:
-				typeof trackMetadata.additional_info?.release_mbid === 'string'
-					? trackMetadata.additional_info.release_mbid
+				typeof trackMetadata.additional_info?.release_mbid === 'string' &&
+				trackMetadata.additional_info.release_mbid.trim()
+					? trackMetadata.additional_info.release_mbid.trim()
 					: null
 		};
 	}
@@ -891,11 +960,22 @@ export async function recordLbFeedback(params: {
 		return;
 	}
 
+	let visibility = resolved.visibility;
+	if (!visibility) {
+		const [acct] = await db
+			.select({ defaultVisibility: localAccounts.defaultVisibility })
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, params.actorId))
+			.limit(1);
+		visibility = (acct?.defaultVisibility as 'public' | 'unlisted' | 'followers') || 'public';
+	}
+
 	const now = new Date();
 	await db
 		.insert(trackFeedback)
 		.values({
 			actorId: params.actorId,
+			releaseId: resolved.releaseId,
 			normalizedTrackKey: resolved.normalizedTrackKey,
 			trackName: resolved.trackName,
 			artistName: resolved.artistName,
@@ -905,11 +985,13 @@ export async function recordLbFeedback(params: {
 			recordingMsid: resolved.recordingMsid,
 			releaseMbid: resolved.releaseMbid,
 			score: params.score,
+			visibility,
 			createdAt: now
 		})
 		.onConflictDoUpdate({
 			target: [trackFeedback.actorId, trackFeedback.normalizedTrackKey],
 			set: {
+				releaseId: resolved.releaseId,
 				trackName: resolved.trackName,
 				artistName: resolved.artistName,
 				albumName: resolved.albumName,
@@ -918,6 +1000,7 @@ export async function recordLbFeedback(params: {
 				recordingMsid: resolved.recordingMsid,
 				releaseMbid: resolved.releaseMbid,
 				score: params.score,
+				visibility,
 				createdAt: now
 			}
 		});
@@ -926,6 +1009,7 @@ export async function recordLbFeedback(params: {
 export async function getLbUserFeedback(params: {
 	actorId: string;
 	username: string;
+	visibilities: Array<'public' | 'unlisted' | 'followers'>;
 	count: number;
 	offset: number;
 	score?: number | null;
@@ -935,7 +1019,10 @@ export async function getLbUserFeedback(params: {
 	const offset = Math.max(0, params.offset || 0);
 	const includeMetadata = params.includeMetadata !== false;
 
-	const conditions = [eq(trackFeedback.actorId, params.actorId)];
+	const conditions = [
+		eq(trackFeedback.actorId, params.actorId),
+		inArray(trackFeedback.visibility, params.visibilities)
+	];
 	if (params.score === 1 || params.score === -1) {
 		conditions.push(eq(trackFeedback.score, params.score));
 	}
@@ -1013,11 +1100,17 @@ export interface LovedTrackItem {
 
 export async function getActorLikes(
 	actorId: string,
-	options: { limit?: number; offset?: number } = {}
+	options: { limit?: number; offset?: number; includeFollowersOnly?: boolean } = {}
 ): Promise<{ items: LovedTrackItem[]; totalCount: number }> {
 	const limit = Math.min(100, Math.max(1, options.limit ?? 25));
 	const offset = Math.max(0, options.offset ?? 0);
-	const whereClause = and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1));
+	const allowedVisibilities: Array<'public' | 'unlisted' | 'followers'> =
+		options.includeFollowersOnly ? ['public', 'unlisted', 'followers'] : ['public', 'unlisted'];
+	const whereClause = and(
+		eq(trackFeedback.actorId, actorId),
+		eq(trackFeedback.score, 1),
+		inArray(trackFeedback.visibility, allowedVisibilities)
+	);
 
 	const [rows, totalRow] = await Promise.all([
 		db
@@ -1030,7 +1123,7 @@ export async function getActorLikes(
 				createdAt: trackFeedback.createdAt
 			})
 			.from(trackFeedback)
-			.leftJoin(releases, eq(trackFeedback.releaseMbid, releases.mbid))
+			.leftJoin(releases, eq(trackFeedback.releaseId, releases.id))
 			.where(whereClause)
 			.orderBy(desc(trackFeedback.createdAt))
 			.limit(limit)
@@ -1042,13 +1135,36 @@ export async function getActorLikes(
 			.then((r) => Number(r[0]?.total ?? 0))
 	]);
 
+	// Backfill cover URLs via unique normalizedKey for legacy feedback rows lacking releaseId
+	const missingCoverKeys = [
+		...new Set(
+			rows
+				.filter((r) => !r.coverUrl && r.albumName.trim())
+				.map((r) => normalizeAlbumKey(r.artistName, r.albumName))
+		)
+	];
+	const coverByNormKey = new Map<string, string>();
+	if (missingCoverKeys.length > 0) {
+		const matchedReleases = await db
+			.select({ normalizedKey: releases.normalizedKey, coverUrl: releases.coverUrl })
+			.from(releases)
+			.where(inArray(releases.normalizedKey, missingCoverKeys));
+		for (const rel of matchedReleases) {
+			if (rel.coverUrl) coverByNormKey.set(rel.normalizedKey, rel.coverUrl);
+		}
+	}
+
 	return {
 		items: rows.map((r) => ({
 			normalizedTrackKey: r.normalizedTrackKey,
 			trackName: r.trackName,
 			artistName: r.artistName,
 			albumName: r.albumName,
-			coverUrl: r.coverUrl ?? null,
+			coverUrl:
+				r.coverUrl ??
+				(r.albumName.trim()
+					? (coverByNormKey.get(normalizeAlbumKey(r.artistName, r.albumName)) ?? null)
+					: null),
 			createdAt: r.createdAt
 		})),
 		totalCount: totalRow

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { and, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles } from '#lib/server/db/schema';
@@ -17,6 +17,32 @@ const DEFAULT_WINDOW_SEC = 300;
 const MIN_WINDOW_SEC = 60;
 const MAX_WINDOW_SEC = 900;
 const MAX_BATCH_TIMESTAMPS = 50;
+const MAX_CANDIDATE_SCROBBLES = 1000;
+const MIN_QUERY_EPOCH_MS = Date.UTC(1990, 0, 1);
+const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+
+function isTimestampInAllowedRange(date: Date): boolean {
+	const ms = date.getTime();
+	return ms >= MIN_QUERY_EPOCH_MS && ms <= Date.now() + MAX_FUTURE_SKEW_MS;
+}
+
+function mergeTimeIntervals(
+	intervals: Array<{ startMs: number; endMs: number }>
+): Array<{ startMs: number; endMs: number }> {
+	if (intervals.length <= 1) return intervals;
+	const sorted = [...intervals].sort((a, b) => a.startMs - b.startMs);
+	const merged: Array<{ startMs: number; endMs: number }> = [sorted[0]];
+	for (let i = 1; i < sorted.length; i++) {
+		const prev = merged[merged.length - 1];
+		const curr = sorted[i];
+		if (curr.startMs <= prev.endMs) {
+			prev.endMs = Math.max(prev.endMs, curr.endMs);
+		} else {
+			merged.push({ ...curr });
+		}
+	}
+	return merged;
+}
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
@@ -39,19 +65,25 @@ async function resolveMatchesForTimestamps(
 	const now = new Date();
 	const nowMs = now.getTime();
 
-	let minMs = Infinity;
-	let maxMs = -Infinity;
 	let hasRecentQuery = false;
 
 	const maxTrackSpanMs = 30 * 60 * 1000;
+	const rawIntervals: Array<{ startMs: number; endMs: number }> = [];
 	for (const { date } of timestamps) {
 		const ms = date.getTime();
-		if (ms - windowMs - maxTrackSpanMs < minMs) minMs = ms - windowMs - maxTrackSpanMs;
-		if (ms + windowMs > maxMs) maxMs = ms + windowMs;
+		rawIntervals.push({
+			startMs: ms - windowMs - maxTrackSpanMs,
+			endMs: ms + windowMs
+		});
 		if (Math.abs(nowMs - ms) <= windowMs) {
 			hasRecentQuery = true;
 		}
 	}
+
+	const mergedIntervals = mergeTimeIntervals(rawIntervals);
+	const timeWindowPredicates = mergedIntervals.map(({ startMs, endMs }) =>
+		and(gte(scrobbles.listenedAt, new Date(startMs)), lte(scrobbles.listenedAt, new Date(endMs)))
+	);
 
 	const [candidateScrobbles, currentNowPlaying] = await Promise.all([
 		db
@@ -69,10 +101,10 @@ async function resolveMatchesForTimestamps(
 				and(
 					eq(scrobbles.actorId, actorId),
 					inArray(scrobbles.visibility, ['public', 'unlisted']),
-					gte(scrobbles.listenedAt, new Date(minMs)),
-					lte(scrobbles.listenedAt, new Date(maxMs))
+					timeWindowPredicates.length === 1 ? timeWindowPredicates[0] : or(...timeWindowPredicates)
 				)
-			),
+			)
+			.limit(MAX_CANDIDATE_SCROBBLES),
 		hasRecentQuery
 			? db
 					.select()
@@ -209,7 +241,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 	const parsedList: Array<{ raw: string; date: Date }> = [];
 	for (const raw of rawList) {
 		const date = parseQueryTimestamp(raw);
-		if (!date) {
+		if (!date || !isTimestampInAllowedRange(date)) {
 			return json({ error: `Invalid timestamp: ${raw}` }, { status: 400, headers: CORS_HEADERS });
 		}
 		parsedList.push({ raw, date });
@@ -293,7 +325,7 @@ export const POST: RequestHandler = async ({ params, request, url }) => {
 			);
 		}
 		const date = parseQueryTimestamp(raw);
-		if (!date) {
+		if (!date || !isTimestampInAllowedRange(date)) {
 			return json({ error: `Invalid timestamp: ${raw}` }, { status: 400, headers: CORS_HEADERS });
 		}
 		parsedList.push({ raw, date });

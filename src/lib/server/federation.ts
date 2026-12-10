@@ -10,8 +10,11 @@ import {
 import {
 	Accept,
 	Announce,
+	Application,
 	Audio,
+	Collection,
 	Create,
+	Delete,
 	Endpoints,
 	Follow,
 	Image,
@@ -21,18 +24,23 @@ import {
 	PUBLIC_COLLECTION,
 	Person,
 	PropertyValue,
+	Reject,
 	Undo,
+	Update,
 	isActor,
 	type Actor,
 	type Recipient
 } from '@fedify/vocab';
 import { SqliteKvStore, SqliteMessageQueue } from '@fedify/sqlite';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { decryptSecret } from './crypto';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { getAllowedInstances, sanitizeAvatarUrl } from './auth';
+import { decryptSecret, encryptSecret } from './crypto';
 import { db, fedifySqlite } from './db';
 import {
 	actors,
 	apFollows,
+	apNotes,
+	collageSnapshots,
 	localAccounts,
 	relaySubscriptions,
 	releases,
@@ -44,7 +52,46 @@ import {
 	updateNowPlaying,
 	type FederatedScrobblePayload
 } from './scrobble';
-import { assertPublicHttpUrl, isPrivateHost } from './url';
+import { assertPublicHttpUrl, isPrivateHost, safePublicFetch } from './url';
+
+export const INSTANCE_ACTOR_IDENTIFIER = '__instance__';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeUuid(raw: string | null | undefined): string | null {
+	if (!raw || typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	return UUID_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizePublicEndpointUrl(raw: string | null | undefined): string | null {
+	if (!raw) return null;
+	try {
+		return assertPublicHttpUrl(raw, 'endpoint URL').href;
+	} catch {
+		return null;
+	}
+}
+
+function inferImageMediaType(url: string): string {
+	try {
+		const pathname = new URL(url).pathname.toLowerCase();
+		if (pathname.endsWith('.png')) return 'image/png';
+		if (pathname.endsWith('.webp')) return 'image/webp';
+		if (pathname.endsWith('.gif')) return 'image/gif';
+	} catch {
+		// fall through to default
+	}
+	return 'image/jpeg';
+}
+
+async function getOptionalSignedDocumentLoader(ctx: Context<void>, identifier: string) {
+	if (typeof ctx.getDocumentLoader !== 'function') return undefined;
+	try {
+		return await ctx.getDocumentLoader({ identifier });
+	} catch {
+		return undefined;
+	}
+}
 
 if (typeof (globalThis as { Temporal?: unknown }).Temporal === 'undefined') {
 	(globalThis as { Temporal?: unknown }).Temporal = TemporalPolyfill;
@@ -71,13 +118,44 @@ export const federation = createFederation<void>({
 });
 
 async function findLocalUserByUsername(username: string) {
+	const cleaned = username.trim().toLowerCase();
+	if (!cleaned) return null;
 	const [row] = await db
 		.select({ actor: actors, account: localAccounts })
 		.from(localAccounts)
 		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
-		.where(eq(localAccounts.username, username))
+		.where(sql`lower(${localAccounts.username}) = ${cleaned}`)
 		.limit(1);
 	return row ?? null;
+}
+
+async function ensureInstanceActorRow(originFallback?: string) {
+	const origin = getPublicOrigin(originFallback);
+	const host = new URL(origin).host;
+	const uri = `${origin}/users/${INSTANCE_ACTOR_IDENTIFIER}`;
+	const handle = `@${INSTANCE_ACTOR_IDENTIFIER}@${host}`;
+
+	const [existing] = await db.select().from(actors).where(eq(actors.uri, uri)).limit(1);
+	if (existing) return existing;
+
+	await db
+		.insert(actors)
+		.values({
+			uri,
+			handle,
+			displayName: 'FediScrobble',
+			summary: 'FediScrobble instance actor',
+			isLocal: true,
+			inboxUri: `${uri}/inbox`,
+			sharedInboxUri: `${origin}/inbox`
+		})
+		.onConflictDoNothing({ target: actors.uri });
+
+	const [created] = await db.select().from(actors).where(eq(actors.uri, uri)).limit(1);
+	if (!created) {
+		throw new Error('Failed to initialize instance actor');
+	}
+	return created;
 }
 
 async function upsertRemoteActor(remote: Actor): Promise<typeof actors.$inferSelect | null> {
@@ -88,13 +166,13 @@ async function upsertRemoteActor(remote: Actor): Promise<typeof actors.$inferSel
 	const handle = `@${pref}@${host}`;
 	const displayName = remote.name?.toString() || pref;
 	const summary = remote.summary?.toString() || '';
-	const inboxUri = remote.inboxId?.href ?? null;
-	const sharedInboxUri = remote.endpoints?.sharedInbox?.href ?? null;
+	const inboxUri = sanitizePublicEndpointUrl(remote.inboxId?.href);
+	const sharedInboxUri = sanitizePublicEndpointUrl(remote.endpoints?.sharedInbox?.href);
 
 	let avatarUrl: string | null = null;
 	const icon = await remote.getIcon();
 	if (icon?.url instanceof URL) {
-		avatarUrl = icon.url.href;
+		avatarUrl = sanitizeAvatarUrl(icon.url.href);
 	}
 
 	const [existing] = await db.select().from(actors).where(eq(actors.uri, uri)).limit(1);
@@ -146,24 +224,25 @@ export function buildListenActivity(
 	const audioUri = new URL(`${listenUri.href}#audio`);
 	const published = Temporal.Instant.fromEpochMilliseconds(payload.listenedAt.getTime());
 
-	const mbUrl = payload.recordingMbid
-		? new URL(`https://musicbrainz.org/recording/${encodeURIComponent(payload.recordingMbid)}`)
-		: payload.releaseMbid
-			? new URL(`https://musicbrainz.org/release/${encodeURIComponent(payload.releaseMbid)}`)
-			: new URL(`/users/${encodeURIComponent(username)}`, origin);
+	const mbUrls: URL[] = [];
+	if (payload.recordingMbid) {
+		mbUrls.push(
+			new URL(`https://musicbrainz.org/recording/${encodeURIComponent(payload.recordingMbid)}`)
+		);
+	}
+	if (payload.releaseMbid) {
+		mbUrls.push(
+			new URL(`https://musicbrainz.org/release/${encodeURIComponent(payload.releaseMbid)}`)
+		);
+	}
 
 	const summaryText = payload.albumName
 		? `${payload.artistName} - ${payload.albumName}`
 		: payload.artistName;
 
-	const structuredContent = JSON.stringify({
-		trackName: payload.trackName,
-		artistName: payload.artistName,
-		albumName: payload.albumName || undefined,
-		durationMs: payload.durationMs || undefined,
-		releaseMbid: payload.releaseMbid || undefined,
-		recordingMbid: payload.recordingMbid || undefined
-	});
+	const contentHtml = payload.albumName
+		? `<p>Listened to <strong>${escapeHtml(payload.trackName)}</strong> by ${escapeHtml(payload.artistName)} (${escapeHtml(payload.albumName)})</p>`
+		: `<p>Listened to <strong>${escapeHtml(payload.trackName)}</strong> by ${escapeHtml(payload.artistName)}</p>`;
 
 	const to = payload.visibility === 'public' ? PUBLIC_COLLECTION : followersUri;
 	const ccs =
@@ -173,16 +252,34 @@ export function buildListenActivity(
 				? [PUBLIC_COLLECTION]
 				: [];
 
+	const contexts: Collection[] = [];
+	if (payload.albumName) {
+		contexts.push(
+			new Collection({
+				...(payload.releaseMbid
+					? {
+							id: new URL(
+								`https://musicbrainz.org/release/${encodeURIComponent(payload.releaseMbid)}`
+							)
+						}
+					: {}),
+				name: payload.albumName
+			})
+		);
+	}
+
 	const audio = new Audio({
 		id: audioUri,
 		name: payload.trackName,
 		summary: summaryText,
-		content: structuredContent,
+		content: contentHtml,
+		attributions: [new Person({ name: payload.artistName })],
+		...(contexts.length > 0 ? { contexts } : {}),
 		duration:
 			payload.durationMs && payload.durationMs > 0
 				? Temporal.Duration.from({ milliseconds: payload.durationMs })
 				: undefined,
-		url: mbUrl,
+		...(mbUrls.length > 0 ? { urls: mbUrls } : {}),
 		published,
 		to,
 		ccs
@@ -198,7 +295,12 @@ export function buildListenActivity(
 	});
 }
 
-export function parseIncomingListen(listen: Listen, audio: Audio) {
+function extractMbidFromUrl(raw: string, kind: 'recording' | 'release'): string | null {
+	const match = raw.match(new RegExp(`musicbrainz\\.org/${kind}/([0-9a-f-]{36})`, 'i'));
+	return match?.[1] ? sanitizeUuid(match[1]) : null;
+}
+
+export async function parseIncomingListen(listen: Listen, audio: Audio) {
 	const rawName = audio.name?.toString()?.trim() || '';
 	let trackName = rawName;
 	let artistName = '';
@@ -207,6 +309,45 @@ export function parseIncomingListen(listen: Listen, audio: Audio) {
 	let releaseMbid: string | null = null;
 	let recordingMbid: string | null = null;
 
+	// 1. Standard ActivityStreams 2.0 attributedTo (artists)
+	try {
+		const artistNames: string[] = [];
+		for await (const attr of audio.getAttributions()) {
+			const name = attr?.name?.toString()?.trim();
+			if (name) artistNames.push(name);
+		}
+		if (artistNames.length > 0) {
+			artistName = artistNames.join(', ');
+		}
+	} catch {
+		// ignore remote attribution resolution failures
+	}
+
+	// 2. Standard ActivityStreams 2.0 context (album + MusicBrainz release ID)
+	try {
+		for await (const ctxObj of audio.getContexts()) {
+			const ctxName = ctxObj?.name?.toString()?.trim();
+			if (ctxName && !albumName) {
+				albumName = ctxName;
+			}
+			const ctxId = ctxObj?.id?.href;
+			if (ctxId && !releaseMbid) {
+				releaseMbid = extractMbidFromUrl(ctxId, 'release');
+			}
+		}
+	} catch {
+		// ignore remote context resolution failures
+	}
+
+	// 3. Extract MusicBrainz recording/release URLs from audio.urls
+	for (const u of audio.urls) {
+		const href = u instanceof URL ? u.href : u.href?.href;
+		if (!href) continue;
+		if (!recordingMbid) recordingMbid = extractMbidFromUrl(href, 'recording');
+		if (!releaseMbid) releaseMbid = extractMbidFromUrl(href, 'release');
+	}
+
+	// 4. Backward-compatible JSON-in-content support from legacy FediScrobble peers
 	const contentStr = audio.content?.toString()?.trim();
 	if (contentStr && contentStr.startsWith('{')) {
 		try {
@@ -218,17 +359,20 @@ export function parseIncomingListen(listen: Listen, audio: Audio) {
 				releaseMbid?: string;
 				recordingMbid?: string;
 			};
-			if (parsed.trackName) trackName = parsed.trackName.trim();
-			if (parsed.artistName) artistName = parsed.artistName.trim();
-			if (parsed.albumName) albumName = parsed.albumName.trim();
-			if (typeof parsed.durationMs === 'number') durationMs = parsed.durationMs;
-			if (parsed.releaseMbid) releaseMbid = parsed.releaseMbid;
-			if (parsed.recordingMbid) recordingMbid = parsed.recordingMbid;
+			if (parsed.trackName && !trackName) trackName = parsed.trackName.trim();
+			if (parsed.artistName && !artistName) artistName = parsed.artistName.trim();
+			if (parsed.albumName && !albumName) albumName = parsed.albumName.trim();
+			if (typeof parsed.durationMs === 'number' && !durationMs) durationMs = parsed.durationMs;
+			if (parsed.releaseMbid && !releaseMbid) releaseMbid = sanitizeUuid(parsed.releaseMbid);
+			if (parsed.recordingMbid && !recordingMbid) {
+				recordingMbid = sanitizeUuid(parsed.recordingMbid);
+			}
 		} catch {
 			// Fall back to summary parsing
 		}
 	}
 
+	// 5. Fallback to summary ("Artist - Album")
 	if (!artistName) {
 		const summary = audio.summary?.toString()?.trim() || '';
 		if (summary.includes(' - ')) {
@@ -262,23 +406,59 @@ export function parseIncomingListen(listen: Listen, audio: Audio) {
 	};
 }
 
-async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
+export async function ingestRemoteListenActivity(
+	ctx: Context<void>,
+	listen: Listen,
+	options?: { fromRelay?: boolean }
+): Promise<boolean> {
 	const remoteActor = await listen.getActor(ctx);
-	if (!remoteActor || !isActor(remoteActor) || !remoteActor.id) return;
+	if (!remoteActor || !isActor(remoteActor) || !remoteActor.id) return false;
 
-	// Verify Listen activity origin matches the claimed actor's origin when an ID is provided
-	if (listen.id && listen.id.origin !== remoteActor.id.origin) {
-		return;
+	// Require non-null Listen ID matching the claimed actor's origin
+	if (!listen.id || listen.id.origin !== remoteActor.id.origin) {
+		return false;
 	}
 
 	const obj = await listen.getObject(ctx);
-	if (!(obj instanceof Audio)) return;
+	if (!(obj instanceof Audio)) return false;
 
 	const storedActor = await upsertRemoteActor(remoteActor);
-	if (!storedActor || storedActor.isLocal) return;
+	if (!storedActor || storedActor.isLocal) return false;
 
-	const parsed = parseIncomingListen(listen, obj);
-	if (!parsed.trackName || !parsed.artistName) return;
+	const toIds = [...listen.toIds.map((u) => u.href), ...listen.ccIds.map((u) => u.href)];
+	const isPublic = toIds.includes(PUBLIC_COLLECTION.href);
+	const isDirectPublic = listen.toIds.some((u) => u.href === PUBLIC_COLLECTION.href);
+	const remoteFollowersHref = remoteActor.followersId?.href ?? null;
+	const isFollowersAddressed = Boolean(remoteFollowersHref && toIds.includes(remoteFollowersHref));
+
+	let visibility: 'public' | 'unlisted' | 'followers';
+	if (isDirectPublic) {
+		visibility = 'public';
+	} else if (isPublic) {
+		visibility = 'unlisted';
+	} else if (isFollowersAddressed) {
+		visibility = 'followers';
+	} else {
+		// Reject private/direct-only listens not addressed to public or followers
+		return false;
+	}
+
+	if (options?.fromRelay) {
+		// Relays may only syndicate public listens
+		if (visibility !== 'public') return false;
+	} else {
+		// Direct inbox Listen: require at least one local user with an accepted follow of this actor
+		const [localFollower] = await db
+			.select({ id: apFollows.id })
+			.from(apFollows)
+			.innerJoin(localAccounts, eq(apFollows.followerActorId, localAccounts.actorId))
+			.where(and(eq(apFollows.targetActorId, storedActor.id), eq(apFollows.state, 'accepted')))
+			.limit(1);
+		if (!localFollower) return false;
+	}
+
+	const parsed = await parseIncomingListen(listen, obj);
+	if (!parsed.trackName || !parsed.artistName) return false;
 
 	// Clamp future-dated timestamps (> 10 minutes ahead) to prevent leaderboard pinning
 	const nowMs = Date.now();
@@ -286,22 +466,27 @@ async function ingestRemoteListenActivity(ctx: Context<void>, listen: Listen) {
 		parsed.listenedAt = new Date(nowMs);
 	}
 
-	const toIds = [...listen.toIds.map((u) => u.href), ...listen.ccIds.map((u) => u.href)];
-	const isPublic = toIds.includes(PUBLIC_COLLECTION.href);
-	const isDirectPublic = listen.toIds.some((u) => u.href === PUBLIC_COLLECTION.href);
-	const visibility = isDirectPublic ? 'public' : isPublic ? 'unlisted' : 'followers';
+	const safeReleaseMbid = sanitizeUuid(parsed.releaseMbid);
+	const safeRecordingMbid = sanitizeUuid(parsed.recordingMbid);
 
 	await recordScrobble(storedActor.id, {
 		...parsed,
+		releaseMbid: safeReleaseMbid,
+		recordingMbid: safeRecordingMbid,
 		visibility,
 		source: 'activitypub',
-		apActivityUri: listen.id?.href ?? null,
+		apActivityUri: listen.id.href,
 		skipFederation: true
 	});
 
 	if (Math.abs(nowMs - parsed.listenedAt.getTime()) < 5 * 60 * 1000) {
-		await updateNowPlaying(storedActor.id, { ...parsed, visibility });
+		await updateNowPlaying(storedActor.id, {
+			...parsed,
+			releaseMbid: safeReleaseMbid,
+			visibility
+		});
 	}
+	return true;
 }
 
 export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move): Promise<boolean> {
@@ -341,7 +526,7 @@ export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move)
 		.set({ movedToUri: targetObj.id.href, updatedAt: new Date() })
 		.where(eq(actors.id, oldActor.id));
 
-	// Migrate all local users who followed oldActor to follow newActor
+	// Migrate all local users with accepted follows from oldActor to newActor
 	const localFollowers = await db
 		.select({
 			followId: apFollows.id,
@@ -350,28 +535,72 @@ export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move)
 		})
 		.from(apFollows)
 		.innerJoin(localAccounts, eq(apFollows.followerActorId, localAccounts.actorId))
-		.where(eq(apFollows.targetActorId, oldActor.id));
+		.where(and(eq(apFollows.targetActorId, oldActor.id), eq(apFollows.state, 'accepted')));
 
 	for (const follower of localFollowers) {
 		await db.delete(apFollows).where(eq(apFollows.id, follower.followId));
+
+		// Send Undo(Follow) to oldActor so the old server stops delivering to us
+		if (oldActor.inboxUri && process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+			try {
+				const oldUri = new URL(oldActor.uri);
+				const oldRecipient: Recipient = {
+					id: oldUri,
+					inboxId: new URL(oldActor.inboxUri),
+					endpoints: oldActor.sharedInboxUri
+						? { sharedInbox: new URL(oldActor.sharedInboxUri) }
+						: null
+				};
+				await ctx.sendActivity(
+					{ identifier: follower.username },
+					oldRecipient,
+					new Undo({
+						id: new URL(
+							`/users/${encodeURIComponent(follower.username)}/undos/${crypto.randomUUID()}`,
+							ctx.origin
+						),
+						actor: ctx.getActorUri(follower.username),
+						to: oldUri,
+						object: new Follow({
+							actor: ctx.getActorUri(follower.username),
+							object: oldUri
+						})
+					})
+				);
+			} catch {
+				// Best-effort Undo(Follow) delivery
+			}
+		}
+
 		if (follower.followerActorId === newActor.id) continue;
 
-		await db
+		const followActivityUri = !newActor.isLocal
+			? new URL(
+					`/users/${encodeURIComponent(follower.username)}/follows/${crypto.randomUUID()}`,
+					ctx.origin
+				).href
+			: null;
+
+		const inserted = await db
 			.insert(apFollows)
 			.values({
 				followerActorId: follower.followerActorId,
 				targetActorId: newActor.id,
-				state: newActor.isLocal ? 'accepted' : 'pending'
+				state: newActor.isLocal ? 'accepted' : 'pending',
+				followActivityUri
 			})
-			.onConflictDoNothing();
+			.onConflictDoNothing()
+			.returning({ id: apFollows.id });
 
-		if (!newActor.isLocal && process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		if (
+			inserted.length > 0 &&
+			!newActor.isLocal &&
+			followActivityUri &&
+			process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+		) {
 			try {
 				const followActivity = new Follow({
-					id: new URL(
-						`/users/${encodeURIComponent(follower.username)}/follows/${crypto.randomUUID()}`,
-						ctx.origin
-					),
+					id: new URL(followActivityUri),
 					actor: ctx.getActorUri(follower.username),
 					object: targetObj.id,
 					to: targetObj.id
@@ -388,28 +617,50 @@ export async function handleIncomingMoveActivity(ctx: Context<void>, move: Move)
 
 federation
 	.setActorDispatcher('/users/{identifier}', async (ctx, identifier) => {
+		if (identifier === INSTANCE_ACTOR_IDENTIFIER) {
+			await ensureInstanceActorRow(ctx.origin);
+			const keys = await ctx.getActorKeyPairs(identifier);
+			return new Application({
+				id: ctx.getActorUri(identifier),
+				preferredUsername: identifier,
+				name: 'FediScrobble',
+				summary: 'FediScrobble instance actor',
+				url: new URL('/', ctx.origin),
+				inbox: ctx.getInboxUri(identifier),
+				endpoints: new Endpoints({
+					sharedInbox: ctx.getInboxUri()
+				}),
+				publicKeys: keys.map((k) => k.cryptographicKey),
+				assertionMethods: keys.map((k) => k.multikey)
+			});
+		}
+
 		const row = await findLocalUserByUsername(identifier);
 		if (!row) return null;
 
 		const keys = await ctx.getActorKeyPairs(identifier);
+		const safeMastoUri = escapeHtml(row.account.mastodonActorUri);
+		const rotationUrl = `${ctx.origin}/users/${encodeURIComponent(identifier)}/rotation`;
+		const safeRotationUrl = escapeHtml(rotationUrl);
 		const profileAttachments: PropertyValue[] = [
 			new PropertyValue({
 				name: 'Fediverse',
-				value: row.account.mastodonActorUri
+				value: `<a href="${safeMastoUri}" rel="me nofollow noopener noreferrer">${safeMastoUri}</a>`
 			}),
 			new PropertyValue({
 				name: 'Current Rotation',
-				value: `${ctx.origin}/users/${encodeURIComponent(identifier)}/rotation`
+				value: `<a href="${safeRotationUrl}" rel="nofollow noopener noreferrer">${safeRotationUrl}</a>`
 			})
 		];
 		if (row.actor.featuredItemJson) {
 			try {
 				const pin = JSON.parse(row.actor.featuredItemJson) as FeaturedPin;
 				if (pin?.title) {
+					const rawFeatured = pin.subtitle ? `${pin.title} — ${pin.subtitle}` : pin.title;
 					profileAttachments.push(
 						new PropertyValue({
 							name: `Featured ${pin.type}`,
-							value: pin.subtitle ? `${pin.title} — ${pin.subtitle}` : pin.title
+							value: escapeHtml(rawFeatured)
 						})
 					);
 				}
@@ -432,60 +683,83 @@ federation
 			}
 		}
 
+		let successorUrl: URL | undefined;
+		if (row.actor.movedToUri) {
+			try {
+				successorUrl = new URL(row.actor.movedToUri);
+			} catch {
+				successorUrl = undefined;
+			}
+		}
+
+		let iconImg: Image | undefined;
+		if (row.actor.avatarUrl) {
+			try {
+				iconImg = new Image({ url: new URL(row.actor.avatarUrl) });
+			} catch {
+				iconImg = undefined;
+			}
+		}
+
 		return new Person({
 			id: ctx.getActorUri(identifier),
 			preferredUsername: row.account.username,
 			name: row.actor.displayName || row.account.username,
 			summary: row.actor.summary || `FediScrobble profile for ${row.actor.handle}`,
 			url: new URL(`/users/${encodeURIComponent(identifier)}`, ctx.origin),
+			discoverable: true,
+			manuallyApprovesFollowers: row.account.requireFollowApproval,
 			inbox: ctx.getInboxUri(identifier),
 			outbox: ctx.getOutboxUri(identifier),
 			followers: ctx.getFollowersUri(identifier),
 			following: ctx.getFollowingUri(identifier),
 			featured: ctx.getFeaturedUri(identifier),
 			aliases: alsoKnownAs.length > 0 ? alsoKnownAs : undefined,
-			successor: row.actor.movedToUri ? new URL(row.actor.movedToUri) : undefined,
+			successor: successorUrl,
 			attachments: profileAttachments,
 			endpoints: new Endpoints({
 				sharedInbox: ctx.getInboxUri()
 			}),
-			icon: row.actor.avatarUrl ? new Image({ url: new URL(row.actor.avatarUrl) }) : undefined,
+			icon: iconImg,
 			publicKeys: keys.map((k) => k.cryptographicKey),
 			assertionMethods: keys.map((k) => k.multikey)
 		});
 	})
-	.setKeyPairsDispatcher(async (_ctx, identifier) => {
-		const row = await findLocalUserByUsername(identifier);
-		if (!row) return [];
+	.setKeyPairsDispatcher(async (ctx, identifier) => {
+		const actorRow =
+			identifier === INSTANCE_ACTOR_IDENTIFIER
+				? await ensureInstanceActorRow(ctx.origin)
+				: (await findLocalUserByUsername(identifier))?.actor;
+		if (!actorRow) return [];
 
 		if (
-			row.actor.rsaPublicKeyJwk &&
-			row.actor.rsaPrivateKeyJwk &&
-			row.actor.ed25519PublicKeyJwk &&
-			row.actor.ed25519PrivateKeyJwk
+			actorRow.rsaPublicKeyJwk &&
+			actorRow.rsaPrivateKeyJwk &&
+			actorRow.ed25519PublicKeyJwk &&
+			actorRow.ed25519PrivateKeyJwk
 		) {
 			return [
 				{
-					publicKey: await importJwk(JSON.parse(row.actor.rsaPublicKeyJwk) as JsonWebKey, 'public'),
+					publicKey: await importJwk(JSON.parse(actorRow.rsaPublicKeyJwk) as JsonWebKey, 'public'),
 					privateKey: await importJwk(
-						JSON.parse(row.actor.rsaPrivateKeyJwk) as JsonWebKey,
+						JSON.parse(decryptSecret(actorRow.rsaPrivateKeyJwk)) as JsonWebKey,
 						'private'
 					)
 				},
 				{
 					publicKey: await importJwk(
-						JSON.parse(row.actor.ed25519PublicKeyJwk) as JsonWebKey,
+						JSON.parse(actorRow.ed25519PublicKeyJwk) as JsonWebKey,
 						'public'
 					),
 					privateKey: await importJwk(
-						JSON.parse(row.actor.ed25519PrivateKeyJwk) as JsonWebKey,
+						JSON.parse(decryptSecret(actorRow.ed25519PrivateKeyJwk)) as JsonWebKey,
 						'private'
 					)
 				}
 			];
 		}
 
-		let pending = keyGenInFlight.get(row.actor.id);
+		let pending = keyGenInFlight.get(actorRow.id);
 		if (!pending) {
 			pending = (async () => {
 				const rsa = await generateCryptoKeyPair('RSASSA-PKCS1-v1_5');
@@ -495,18 +769,20 @@ federation
 					.update(actors)
 					.set({
 						rsaPublicKeyJwk: JSON.stringify(await exportJwk(rsa.publicKey)),
-						rsaPrivateKeyJwk: JSON.stringify(await exportJwk(rsa.privateKey)),
+						rsaPrivateKeyJwk: encryptSecret(JSON.stringify(await exportJwk(rsa.privateKey))),
 						ed25519PublicKeyJwk: JSON.stringify(await exportJwk(ed25519.publicKey)),
-						ed25519PrivateKeyJwk: JSON.stringify(await exportJwk(ed25519.privateKey)),
+						ed25519PrivateKeyJwk: encryptSecret(
+							JSON.stringify(await exportJwk(ed25519.privateKey))
+						),
 						updatedAt: new Date()
 					})
-					.where(eq(actors.id, row.actor.id));
+					.where(eq(actors.id, actorRow.id));
 
 				return [rsa, ed25519];
 			})().finally(() => {
-				keyGenInFlight.delete(row.actor.id);
+				keyGenInFlight.delete(actorRow.id);
 			});
-			keyGenInFlight.set(row.actor.id, pending);
+			keyGenInFlight.set(actorRow.id, pending);
 		}
 		return pending;
 	});
@@ -524,26 +800,81 @@ federation.setObjectDispatcher(
 		if (!row) return null;
 
 		const [play] = await db
-			.select()
+			.select({
+				scrobble: scrobbles,
+				releaseMbid: releases.mbid
+			})
 			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 			.where(and(eq(scrobbles.id, id), eq(scrobbles.actorId, row.actor.id)))
 			.limit(1);
 
-		if (!play || (play.visibility !== 'public' && play.visibility !== 'unlisted')) {
+		if (
+			!play ||
+			(play.scrobble.visibility !== 'public' && play.scrobble.visibility !== 'unlisted')
+		) {
 			return null;
 		}
 
 		return buildListenActivity(ctx.origin, row.account.username, {
-			scrobbleId: play.id,
+			scrobbleId: play.scrobble.id,
 			actorId: row.actor.id,
-			trackName: play.trackName,
-			artistName: play.artistName,
-			albumName: play.albumName,
-			durationMs: play.durationMs,
-			releaseMbid: null,
-			recordingMbid: null,
-			visibility: play.visibility,
-			listenedAt: play.listenedAt
+			trackName: play.scrobble.trackName,
+			artistName: play.scrobble.artistName,
+			albumName: play.scrobble.albumName,
+			durationMs: play.scrobble.durationMs,
+			releaseMbid: play.releaseMbid ?? null,
+			recordingMbid: play.scrobble.recordingMbid ?? null,
+			visibility: play.scrobble.visibility,
+			listenedAt: play.scrobble.listenedAt
+		});
+	}
+);
+
+federation.setObjectDispatcher(
+	Note,
+	'/users/{identifier}/notes/{id}',
+	async (ctx, { identifier, id }) => {
+		const row = await findLocalUserByUsername(identifier);
+		if (!row) return null;
+
+		const [noteRow] = await db
+			.select()
+			.from(apNotes)
+			.where(and(eq(apNotes.id, id), eq(apNotes.actorId, row.actor.id)))
+			.limit(1);
+
+		if (!noteRow || (noteRow.visibility !== 'public' && noteRow.visibility !== 'unlisted')) {
+			return null;
+		}
+
+		const followersUri = ctx.getFollowersUri(identifier);
+		const attachments: Image[] = [];
+		if (noteRow.attachmentUrl) {
+			try {
+				attachments.push(
+					new Image({
+						url: new URL(noteRow.attachmentUrl),
+						mediaType: noteRow.attachmentMediaType || 'image/png',
+						name: noteRow.attachmentAlt || undefined
+					})
+				);
+			} catch {
+				// ignore malformed stored URL
+			}
+		}
+
+		return new Note({
+			id: new URL(
+				`/users/${encodeURIComponent(identifier)}/notes/${encodeURIComponent(noteRow.id)}`,
+				ctx.origin
+			),
+			attribution: ctx.getActorUri(identifier),
+			content: noteRow.contentHtml,
+			attachments,
+			published: Temporal.Instant.fromEpochMilliseconds(noteRow.publishedAt.getTime()),
+			to: noteRow.visibility === 'public' ? PUBLIC_COLLECTION : followersUri,
+			ccs: noteRow.visibility === 'public' ? [followersUri] : [PUBLIC_COLLECTION]
 		});
 	}
 );
@@ -557,17 +888,21 @@ federation
 			.select({ follower: actors })
 			.from(apFollows)
 			.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
-			.where(and(eq(apFollows.targetActorId, row.actor.id), eq(apFollows.state, 'accepted')));
+			.where(
+				and(
+					eq(apFollows.targetActorId, row.actor.id),
+					eq(apFollows.state, 'accepted'),
+					isNotNull(actors.inboxUri)
+				)
+			);
 
-		const items: Recipient[] = followerRows
-			.filter((r) => Boolean(r.follower.inboxUri))
-			.map((r) => ({
-				id: new URL(r.follower.uri),
-				inboxId: r.follower.inboxUri ? new URL(r.follower.inboxUri) : null,
-				endpoints: r.follower.sharedInboxUri
-					? { sharedInbox: new URL(r.follower.sharedInboxUri) }
-					: null
-			}));
+		const items: Recipient[] = followerRows.map((r) => ({
+			id: new URL(r.follower.uri),
+			inboxId: r.follower.inboxUri ? new URL(r.follower.inboxUri) : null,
+			endpoints: r.follower.sharedInboxUri
+				? { sharedInbox: new URL(r.follower.sharedInboxUri) }
+				: null
+		}));
 
 		return { items };
 	})
@@ -577,7 +912,14 @@ federation
 		const [res] = await db
 			.select({ c: sql<number>`count(*)` })
 			.from(apFollows)
-			.where(and(eq(apFollows.targetActorId, row.actor.id), eq(apFollows.state, 'accepted')));
+			.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
+			.where(
+				and(
+					eq(apFollows.targetActorId, row.actor.id),
+					eq(apFollows.state, 'accepted'),
+					isNotNull(actors.inboxUri)
+				)
+			);
 		return Number(res?.c ?? 0);
 	});
 
@@ -590,7 +932,13 @@ federation
 			.select({ uri: actors.uri })
 			.from(apFollows)
 			.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
-			.where(and(eq(apFollows.followerActorId, row.actor.id), eq(apFollows.state, 'accepted')));
+			.where(
+				and(
+					eq(apFollows.followerActorId, row.actor.id),
+					eq(apFollows.state, 'accepted'),
+					sql`${actors.uri} LIKE 'http%'`
+				)
+			);
 
 		return {
 			items: followingRows.map((r) => new URL(r.uri))
@@ -602,7 +950,14 @@ federation
 		const [res] = await db
 			.select({ c: sql<number>`count(*)` })
 			.from(apFollows)
-			.where(and(eq(apFollows.followerActorId, row.actor.id), eq(apFollows.state, 'accepted')));
+			.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+			.where(
+				and(
+					eq(apFollows.followerActorId, row.actor.id),
+					eq(apFollows.state, 'accepted'),
+					sql`${actors.uri} LIKE 'http%'`
+				)
+			);
 		return Number(res?.c ?? 0);
 	});
 
@@ -614,10 +969,12 @@ federation.setFeaturedDispatcher('/users/{identifier}/featured', async (ctx, ide
 	try {
 		const pin = JSON.parse(row.actor.featuredItemJson) as FeaturedPin;
 		if (!pin?.title) return { items: [] };
+		const pinText = `Pinned ${pin.type}: ${pin.title}${pin.subtitle ? ` — ${pin.subtitle}` : ''}`;
 		const note = new Note({
 			id: new URL(`/users/${encodeURIComponent(identifier)}#featured`, ctx.origin),
 			attribution: ctx.getActorUri(identifier),
-			content: `Pinned ${pin.type}: ${pin.title}${pin.subtitle ? ` — ${pin.subtitle}` : ''}`,
+			content: `<p>${escapeHtml(pinText)}</p>`,
+			published: Temporal.Instant.fromEpochMilliseconds(row.actor.updatedAt.getTime()),
 			to: PUBLIC_COLLECTION
 		});
 		return { items: [note] };
@@ -650,7 +1007,7 @@ federation.setOutboxDispatcher('/users/{identifier}/outbox', async (ctx, identif
 			albumName: scrobble.albumName,
 			durationMs: scrobble.durationMs,
 			releaseMbid: mbid ?? null,
-			recordingMbid: null,
+			recordingMbid: scrobble.recordingMbid ?? null,
 			visibility: 'public',
 			listenedAt: scrobble.listenedAt
 		})
@@ -661,6 +1018,7 @@ federation.setOutboxDispatcher('/users/{identifier}/outbox', async (ctx, identif
 
 federation
 	.setInboxListeners('/users/{identifier}/inbox', '/inbox')
+	.setSharedKeyDispatcher(() => ({ identifier: INSTANCE_ACTOR_IDENTIFIER }))
 	.on(Follow, async (ctx, follow) => {
 		if (!follow.id || !follow.objectId) return;
 		const parsedTarget = ctx.parseUri(follow.objectId);
@@ -674,6 +1032,34 @@ federation
 
 		const storedFollower = await upsertRemoteActor(follower);
 		if (!storedFollower) return;
+
+		const [existingFollow] = await db
+			.select({ state: apFollows.state })
+			.from(apFollows)
+			.where(
+				and(
+					eq(apFollows.followerActorId, storedFollower.id),
+					eq(apFollows.targetActorId, localTarget.actor.id)
+				)
+			)
+			.limit(1);
+
+		const requiresApproval =
+			localTarget.account.requireFollowApproval && existingFollow?.state !== 'accepted';
+
+		if (requiresApproval) {
+			await db
+				.insert(apFollows)
+				.values({
+					followerActorId: storedFollower.id,
+					targetActorId: localTarget.actor.id,
+					state: 'pending'
+				})
+				.onConflictDoNothing({
+					target: [apFollows.followerActorId, apFollows.targetActorId]
+				});
+			return;
+		}
 
 		await db
 			.insert(apFollows)
@@ -702,10 +1088,51 @@ federation
 		);
 	})
 	.on(Accept, async (ctx, accept) => {
+		if (!accept.actorId) return;
+
+		// 1. Handle URI-reference Accept(Follow) matched directly via stored followActivityUri
+		if (accept.objectId) {
+			const [pendingByUri] = await db
+				.select({
+					id: apFollows.id,
+					targetUri: actors.uri
+				})
+				.from(apFollows)
+				.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+				.where(eq(apFollows.followActivityUri, accept.objectId.href))
+				.limit(1);
+
+			if (pendingByUri && pendingByUri.targetUri === accept.actorId.href) {
+				await db
+					.update(apFollows)
+					.set({ state: 'accepted' })
+					.where(eq(apFollows.id, pendingByUri.id));
+				return;
+			}
+		}
+
 		const obj = await accept.getObject(ctx);
 		if (!(obj instanceof Follow) || !obj.actorId || !obj.objectId) return;
-		// Guard against third-party forged Accept(Follow)
-		if (!accept.actorId || accept.actorId.href !== obj.objectId.href) return;
+
+		// 2. Handle Music Relay Accept(Follow(object: PUBLIC_COLLECTION or relayActor))
+		const [relay] = await db
+			.select({ id: relaySubscriptions.id })
+			.from(relaySubscriptions)
+			.where(eq(relaySubscriptions.relayUri, accept.actorId.href))
+			.limit(1);
+		if (
+			relay &&
+			(obj.objectId.href === PUBLIC_COLLECTION.href || obj.objectId.href === accept.actorId.href)
+		) {
+			await db
+				.update(relaySubscriptions)
+				.set({ state: 'accepted', enabled: true })
+				.where(eq(relaySubscriptions.id, relay.id));
+			return;
+		}
+
+		// 3. Guard against third-party forged Accept(Follow)
+		if (accept.actorId.href !== obj.objectId.href) return;
 
 		const parsedFollower = ctx.parseUri(obj.actorId);
 		if (parsedFollower?.type !== 'actor') return;
@@ -730,10 +1157,26 @@ federation
 			);
 	})
 	.on(Undo, async (ctx, undo) => {
+		if (!undo.actorId) return;
 		const obj = await undo.getObject(ctx);
+
+		if (obj instanceof Listen) {
+			const listenId = obj.id?.href ?? undo.objectId?.href;
+			if (listenId) {
+				try {
+					if (new URL(listenId).origin === undo.actorId.origin) {
+						await db.delete(scrobbles).where(eq(scrobbles.apActivityUri, listenId));
+					}
+				} catch {
+					// ignore malformed URI
+				}
+			}
+			return;
+		}
+
 		if (!(obj instanceof Follow) || !obj.actorId || !obj.objectId) return;
 		// Guard against third-party forged Undo(Follow)
-		if (!undo.actorId || undo.actorId.href !== obj.actorId.href) return;
+		if (undo.actorId.href !== obj.actorId.href) return;
 
 		const parsedTarget = ctx.parseUri(obj.objectId);
 		if (parsedTarget?.type !== 'actor') return;
@@ -756,8 +1199,29 @@ federation
 				)
 			);
 	})
+	.on(Delete, async (_ctx, del) => {
+		if (!del.actorId || !del.objectId) return;
+		// Remote actor self-deletion (GDPR / Fediverse account removal)
+		if (del.actorId.href === del.objectId.href) {
+			await db
+				.delete(actors)
+				.where(and(eq(actors.uri, del.objectId.href), eq(actors.isLocal, false)));
+			return;
+		}
+		// Remote Listen deletion (verify same origin with deleting actor)
+		if (del.objectId.origin === del.actorId.origin) {
+			await db.delete(scrobbles).where(eq(scrobbles.apActivityUri, del.objectId.href));
+		}
+	})
+	.on(Update, async (ctx, update) => {
+		if (!update.actorId) return;
+		const obj = await update.getObject(ctx);
+		if (obj && isActor(obj) && obj.id && obj.id.href === update.actorId.href) {
+			await upsertRemoteActor(obj);
+		}
+	})
 	.on(Listen, async (ctx, listen) => {
-		await ingestRemoteListenActivity(ctx, listen);
+		await ingestRemoteListenActivity(ctx, listen, { fromRelay: false });
 	})
 	.on(Announce, async (ctx, announce) => {
 		if (!announce.actorId) return;
@@ -784,7 +1248,7 @@ federation
 			verifiedObj.actorId &&
 			verifiedObj.id.origin === verifiedObj.actorId.origin
 		) {
-			await ingestRemoteListenActivity(ctx, verifiedObj);
+			await ingestRemoteListenActivity(ctx, verifiedObj, { fromRelay: true });
 		}
 	})
 	.on(Move, async (ctx, move) => {
@@ -812,9 +1276,82 @@ federation.setNodeInfoDispatcher('/nodeinfo/2.1', async () => {
 			localPosts: Number(scrobbleCount?.c ?? 0),
 			localComments: 0
 		},
-		openRegistrations: true
+		openRegistrations: getAllowedInstances().length === 0
 	};
 });
+
+export async function emitDeleteForScrobble(params: {
+	actorId: string;
+	apActivityUri: string;
+	visibility: string;
+}): Promise<void> {
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+	if (!params.apActivityUri || !/^https?:\/\//i.test(params.apActivityUri)) return;
+
+	const [localRow] = await db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, params.actorId))
+		.limit(1);
+	if (!localRow) return;
+
+	try {
+		const origin = getPublicOrigin();
+		const ctx = federation.createContext(new URL(origin), undefined);
+		const deleteActivity = new Delete({
+			id: new URL(
+				`/users/${encodeURIComponent(localRow.username)}/deletes/${crypto.randomUUID()}`,
+				origin
+			),
+			actor: ctx.getActorUri(localRow.username),
+			object: new URL(params.apActivityUri),
+			to:
+				params.visibility === 'public' ? PUBLIC_COLLECTION : ctx.getFollowersUri(localRow.username),
+			ccs: params.visibility === 'public' ? [ctx.getFollowersUri(localRow.username)] : []
+		});
+
+		await ctx.sendActivity({ identifier: localRow.username }, 'followers', deleteActivity, {
+			preferSharedInbox: true
+		});
+
+		if (params.visibility === 'public') {
+			const relays = await db
+				.select()
+				.from(relaySubscriptions)
+				.where(eq(relaySubscriptions.enabled, true));
+			if (relays.length > 0) {
+				const relayRecipients: Recipient[] = relays.map((r) => ({
+					id: new URL(r.relayUri),
+					inboxId: new URL(r.inboxUri)
+				}));
+				await ctx.sendActivity({ identifier: localRow.username }, relayRecipients, deleteActivity);
+			}
+		}
+	} catch {
+		// Best-effort outbound Delete delivery
+	}
+}
+
+export async function broadcastActorUpdate(username: string): Promise<void> {
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+	try {
+		const origin = getPublicOrigin();
+		const ctx = federation.createContext(new URL(origin), undefined);
+		const updateActivity = new Update({
+			id: new URL(`/users/${encodeURIComponent(username)}/updates/${crypto.randomUUID()}`, origin),
+			actor: ctx.getActorUri(username),
+			object: ctx.getActorUri(username),
+			to: PUBLIC_COLLECTION,
+			ccs: [ctx.getFollowersUri(username)],
+			published: Temporal.Instant.fromEpochMilliseconds(Date.now())
+		});
+		await ctx.sendActivity({ identifier: username }, 'followers', updateActivity, {
+			preferSharedInbox: true
+		});
+	} catch {
+		// Best-effort actor Update delivery
+	}
+}
 
 export async function emitListenForScrobble(
 	payload: FederatedScrobblePayload
@@ -881,18 +1418,34 @@ export async function followActorByHandleOrUri(
 			if (targetLocal.actor.id === localActorId) {
 				throw new Error('You cannot follow yourself');
 			}
+			const [existingLocalFollow] = await db
+				.select({ state: apFollows.state })
+				.from(apFollows)
+				.where(
+					and(
+						eq(apFollows.followerActorId, localActorId),
+						eq(apFollows.targetActorId, targetLocal.actor.id)
+					)
+				)
+				.limit(1);
+
+			if (existingLocalFollow?.state === 'accepted') {
+				return { targetHandle: targetLocal.actor.handle, state: 'accepted' };
+			}
+
+			const nextState = targetLocal.account.requireFollowApproval ? 'pending' : 'accepted';
 			await db
 				.insert(apFollows)
 				.values({
 					followerActorId: localActorId,
 					targetActorId: targetLocal.actor.id,
-					state: 'accepted'
+					state: nextState
 				})
 				.onConflictDoUpdate({
 					target: [apFollows.followerActorId, apFollows.targetActorId],
-					set: { state: 'accepted' }
+					set: { state: nextState }
 				});
-			return { targetHandle: targetLocal.actor.handle, state: 'accepted' };
+			return { targetHandle: targetLocal.actor.handle, state: nextState };
 		}
 	}
 
@@ -903,7 +1456,10 @@ export async function followActorByHandleOrUri(
 			? trimmed
 			: `@${trimmed}`;
 
-	const remoteObj = await ctx.lookupObject(lookupArg);
+	const documentLoader = await getOptionalSignedDocumentLoader(ctx, localUsername);
+	const remoteObj = documentLoader
+		? await ctx.lookupObject(lookupArg, { documentLoader })
+		: await ctx.lookupObject(lookupArg);
 	if (!remoteObj || !isActor(remoteObj) || !remoteObj.id) {
 		throw new Error(`Could not resolve ActivityPub actor for ${trimmed}`);
 	}
@@ -928,26 +1484,34 @@ export async function followActorByHandleOrUri(
 		return { targetHandle: storedTarget.handle, state: 'accepted' };
 	}
 
+	const followActivityId = new URL(
+		`/users/${encodeURIComponent(localUsername)}/follows/${crypto.randomUUID()}`,
+		origin
+	);
+
 	await db
 		.insert(apFollows)
 		.values({
 			followerActorId: localActorId,
 			targetActorId: storedTarget.id,
-			state: 'pending'
+			state: 'pending',
+			followActivityUri: followActivityId.href
 		})
-		.onConflictDoNothing();
+		.onConflictDoUpdate({
+			target: [apFollows.followerActorId, apFollows.targetActorId],
+			set: { followActivityUri: followActivityId.href }
+		});
 
 	const followActivity = new Follow({
-		id: new URL(
-			`/users/${encodeURIComponent(localUsername)}/follows/${crypto.randomUUID()}`,
-			origin
-		),
+		id: followActivityId,
 		actor: ctx.getActorUri(localUsername),
 		object: remoteObj.id,
 		to: remoteObj.id
 	});
 
-	await ctx.sendActivity({ identifier: localUsername }, remoteObj, followActivity);
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		await ctx.sendActivity({ identifier: localUsername }, remoteObj, followActivity);
+	}
 	return { targetHandle: storedTarget.handle, state: 'pending' };
 }
 
@@ -1007,15 +1571,145 @@ export async function unfollowByFollowId(
 	}
 }
 
+export async function approveFollowerRequest(
+	ownerActorId: string,
+	ownerUsername: string,
+	followId: string
+): Promise<{ status: 'accepted' | 'not_found' }> {
+	const [row] = await db
+		.select({
+			followId: apFollows.id,
+			state: apFollows.state,
+			follower: actors
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
+		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)))
+		.limit(1);
+
+	if (!row) return { status: 'not_found' };
+
+	await db
+		.update(apFollows)
+		.set({ state: 'accepted' })
+		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
+
+	if (
+		row.state !== 'accepted' &&
+		!row.follower.isLocal &&
+		row.follower.inboxUri &&
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+	) {
+		try {
+			const origin = getPublicOrigin();
+			const ctx = federation.createContext(new URL(origin), undefined);
+			const followerUri = new URL(row.follower.uri);
+			const recipient: Recipient = {
+				id: followerUri,
+				inboxId: new URL(row.follower.inboxUri),
+				endpoints: row.follower.sharedInboxUri
+					? { sharedInbox: new URL(row.follower.sharedInboxUri) }
+					: null
+			};
+			await ctx.sendActivity(
+				{ identifier: ownerUsername },
+				recipient,
+				new Accept({
+					id: new URL(
+						`/users/${encodeURIComponent(ownerUsername)}/accepts/${crypto.randomUUID()}`,
+						origin
+					),
+					actor: ctx.getActorUri(ownerUsername),
+					to: followerUri,
+					object: new Follow({
+						actor: followerUri,
+						object: ctx.getActorUri(ownerUsername)
+					})
+				})
+			);
+		} catch {
+			// Best-effort Accept delivery
+		}
+	}
+
+	return { status: 'accepted' };
+}
+
+export async function rejectOrRemoveFollower(
+	ownerActorId: string,
+	ownerUsername: string,
+	followId: string
+): Promise<{ status: 'removed' | 'not_found' }> {
+	const [row] = await db
+		.select({
+			followId: apFollows.id,
+			state: apFollows.state,
+			follower: actors
+		})
+		.from(apFollows)
+		.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
+		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)))
+		.limit(1);
+
+	if (!row) return { status: 'not_found' };
+
+	await db
+		.delete(apFollows)
+		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
+
+	if (
+		!row.follower.isLocal &&
+		row.follower.inboxUri &&
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+	) {
+		try {
+			const origin = getPublicOrigin();
+			const ctx = federation.createContext(new URL(origin), undefined);
+			const followerUri = new URL(row.follower.uri);
+			const recipient: Recipient = {
+				id: followerUri,
+				inboxId: new URL(row.follower.inboxUri),
+				endpoints: row.follower.sharedInboxUri
+					? { sharedInbox: new URL(row.follower.sharedInboxUri) }
+					: null
+			};
+			await ctx.sendActivity(
+				{ identifier: ownerUsername },
+				recipient,
+				new Reject({
+					id: new URL(
+						`/users/${encodeURIComponent(ownerUsername)}/rejects/${crypto.randomUUID()}`,
+						origin
+					),
+					actor: ctx.getActorUri(ownerUsername),
+					to: followerUri,
+					object: new Follow({
+						actor: followerUri,
+						object: ctx.getActorUri(ownerUsername)
+					})
+				})
+			);
+		} catch {
+			// Best-effort Reject delivery
+		}
+	}
+
+	return { status: 'removed' };
+}
+
 export async function subscribeMusicRelay(
-	localUsername: string,
+	_localUsername: string,
 	rawRelayUri: string
 ): Promise<{ relayUri: string; inboxUri: string }> {
 	const parsed = assertPublicHttpUrl(rawRelayUri, 'relay URL');
 
 	const origin = getPublicOrigin();
+	await ensureInstanceActorRow(origin);
 	const ctx = federation.createContext(new URL(origin), undefined);
-	const relayObj = await ctx.lookupObject(parsed);
+	const documentLoader = await getOptionalSignedDocumentLoader(ctx, INSTANCE_ACTOR_IDENTIFIER);
+	const relayObj = documentLoader
+		? await ctx.lookupObject(parsed, { documentLoader })
+		: await ctx.lookupObject(parsed);
 	if (!relayObj || !isActor(relayObj) || !relayObj.id) {
 		throw new Error('Could not resolve ActivityPub relay actor');
 	}
@@ -1030,28 +1724,34 @@ export async function subscribeMusicRelay(
 		.values({
 			relayUri: relayObj.id.href,
 			inboxUri,
+			state: 'pending',
 			enabled: true
 		})
 		.onConflictDoUpdate({
 			target: relaySubscriptions.relayUri,
-			set: { inboxUri, enabled: true }
+			set: { inboxUri, state: 'pending', enabled: true }
 		});
 
 	const followRelay = new Follow({
 		id: new URL(
-			`/users/${encodeURIComponent(localUsername)}/relays/${crypto.randomUUID()}`,
+			`/users/${encodeURIComponent(INSTANCE_ACTOR_IDENTIFIER)}/relays/${crypto.randomUUID()}`,
 			origin
 		),
-		actor: ctx.getActorUri(localUsername),
+		actor: ctx.getActorUri(INSTANCE_ACTOR_IDENTIFIER),
 		object: PUBLIC_COLLECTION,
 		to: relayObj.id
 	});
 
-	await ctx.sendActivity({ identifier: localUsername }, relayObj, followRelay);
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		await ctx.sendActivity({ identifier: INSTANCE_ACTOR_IDENTIFIER }, relayObj, followRelay);
+	}
 	return { relayUri: relayObj.id.href, inboxUri };
 }
 
-export async function unsubscribeMusicRelay(localUsername: string, relayId: string): Promise<void> {
+export async function unsubscribeMusicRelay(
+	_localUsername: string,
+	relayId: string
+): Promise<void> {
 	const [relay] = await db
 		.select()
 		.from(relaySubscriptions)
@@ -1065,6 +1765,7 @@ export async function unsubscribeMusicRelay(localUsername: string, relayId: stri
 	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
 		try {
 			const origin = getPublicOrigin();
+			await ensureInstanceActorRow(origin);
 			const ctx = federation.createContext(new URL(origin), undefined);
 			const relayUri = new URL(relay.relayUri);
 			const recipient: Recipient = {
@@ -1073,17 +1774,17 @@ export async function unsubscribeMusicRelay(localUsername: string, relayId: stri
 			};
 			const undoActivity = new Undo({
 				id: new URL(
-					`/users/${encodeURIComponent(localUsername)}/relays/undo-${crypto.randomUUID()}`,
+					`/users/${encodeURIComponent(INSTANCE_ACTOR_IDENTIFIER)}/relays/undo-${crypto.randomUUID()}`,
 					origin
 				),
-				actor: ctx.getActorUri(localUsername),
+				actor: ctx.getActorUri(INSTANCE_ACTOR_IDENTIFIER),
 				to: relayUri,
 				object: new Follow({
-					actor: ctx.getActorUri(localUsername),
+					actor: ctx.getActorUri(INSTANCE_ACTOR_IDENTIFIER),
 					object: PUBLIC_COLLECTION
 				})
 			});
-			await ctx.sendActivity({ identifier: localUsername }, recipient, undoActivity);
+			await ctx.sendActivity({ identifier: INSTANCE_ACTOR_IDENTIFIER }, recipient, undoActivity);
 		} catch {
 			// Best-effort Undo delivery
 		}
@@ -1113,34 +1814,55 @@ export async function shareSpinToFediverse(params: {
 
 	const ctx = federation.createContext(new URL(origin), undefined);
 	const followersUri = ctx.getFollowersUri(params.username);
-	const noteId = new URL(
-		`/users/${encodeURIComponent(params.username)}/notes/${crypto.randomUUID()}`,
-		origin
-	);
+	const noteUuid = crypto.randomUUID();
+	const noteId = new URL(`/users/${encodeURIComponent(params.username)}/notes/${noteUuid}`, origin);
 	const createId = new URL(`${noteId.href}/activity`);
-	const published = Temporal.Instant.fromEpochMilliseconds(Date.now());
+	const publishedDate = new Date();
+	const published = Temporal.Instant.fromEpochMilliseconds(publishedDate.getTime());
 
 	const attachments: Image[] = [];
+	let storedAttachmentUrl: string | null = null;
+	let storedAttachmentMediaType: string | null = null;
+	let storedAttachmentAlt: string | null = null;
 	if (params.coverUrl) {
 		try {
-			const coverParsed = new URL(params.coverUrl);
+			const coverParsed = assertPublicHttpUrl(params.coverUrl, 'cover URL');
+			const mediaType = inferImageMediaType(coverParsed.href);
+			const alt = `Album artwork for ${params.albumName || params.trackName} by ${params.artistName}`;
 			attachments.push(
 				new Image({
 					url: coverParsed,
-					name: `Album artwork for ${params.albumName || params.trackName} by ${params.artistName}`
+					mediaType,
+					name: alt
 				})
 			);
+			storedAttachmentUrl = coverParsed.href;
+			storedAttachmentMediaType = mediaType;
+			storedAttachmentAlt = alt;
 		} catch {
 			// ignore invalid cover URL
 		}
 	}
 
+	const contentHtml = `${
+		params.comment?.trim() ? `<p>${escapeHtml(params.comment.trim())}</p>` : ''
+	}<p>${escapeHtml(spinLine)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`;
+
+	await db.insert(apNotes).values({
+		id: noteUuid,
+		actorId: params.actorId,
+		contentHtml,
+		attachmentUrl: storedAttachmentUrl,
+		attachmentMediaType: storedAttachmentMediaType,
+		attachmentAlt: storedAttachmentAlt,
+		visibility: 'public',
+		publishedAt: publishedDate
+	});
+
 	const note = new Note({
 		id: noteId,
 		attribution: ctx.getActorUri(params.username),
-		content: `<p>${escapeHtml(spinLine)}</p>${
-			params.comment?.trim() ? `<p>${escapeHtml(params.comment.trim())}</p>` : ''
-		}<p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`,
+		content: contentHtml,
 		attachments,
 		published,
 		to: PUBLIC_COLLECTION,
@@ -1164,20 +1886,24 @@ export async function shareSpinToFediverse(params: {
 
 	let mastodonUrl: string | null = null;
 	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
-	if (params.postToMastodon && mastodonToken) {
+	if (params.postToMastodon && mastodonToken && !isPrivateHost(params.instanceDomain)) {
 		try {
-			const resp = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${mastodonToken}`,
-					'Content-Type': 'application/json'
+			const resp = await safePublicFetch(
+				`https://${params.instanceDomain}/api/v1/statuses`,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${mastodonToken}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({
+						status: plainStatus,
+						visibility: 'public'
+					}),
+					signal: AbortSignal.timeout(10000)
 				},
-				body: JSON.stringify({
-					status: plainStatus,
-					visibility: 'public'
-				}),
-				signal: AbortSignal.timeout(10000)
-			});
+				0
+			);
 			if (resp.ok) {
 				const data = (await resp.json()) as { url?: string };
 				mastodonUrl = data.url ?? null;
@@ -1191,6 +1917,7 @@ export async function shareSpinToFediverse(params: {
 }
 
 export async function publishCollageToFediverse(params: {
+	actorId?: string;
 	username: string;
 	instanceDomain: string;
 	accessToken: string;
@@ -1200,10 +1927,23 @@ export async function publishCollageToFediverse(params: {
 	altText: string;
 	caption?: string;
 	postToMastodon?: boolean;
-}): Promise<{ noteUri: string; mastodonUrl: string | null }> {
+}): Promise<{ noteUri: string; snapshotUrl: string; mastodonUrl: string | null }> {
 	const origin = getPublicOrigin();
 	const profileUrl = `${origin}/users/${encodeURIComponent(params.username)}`;
-	const collageUrl = `${origin}/api/v1/actors/${encodeURIComponent(params.username)}/collage.png?size=${params.size}&period=${params.period}`;
+	const resolvedActorId =
+		params.actorId ?? (await findLocalUserByUsername(params.username))?.actor.id ?? null;
+
+	const snapshotId = crypto.randomUUID();
+	const snapshotUrl = `${origin}/api/v1/collages/${snapshotId}.png`;
+	if (resolvedActorId) {
+		await db.insert(collageSnapshots).values({
+			id: snapshotId,
+			actorId: resolvedActorId,
+			png: params.png,
+			altText: params.altText
+		});
+	}
+
 	const periodText =
 		params.period === '7d' ? 'this week' : params.period === '30d' ? 'this month' : 'all time';
 	const defaultCaption = `My ${params.size}x${params.size} top albums (${periodText}) on FediScrobble`;
@@ -1212,15 +1952,29 @@ export async function publishCollageToFediverse(params: {
 
 	const ctx = federation.createContext(new URL(origin), undefined);
 	const followersUri = ctx.getFollowersUri(params.username);
-	const noteId = new URL(
-		`/users/${encodeURIComponent(params.username)}/notes/${crypto.randomUUID()}`,
-		origin
-	);
+	const noteUuid = crypto.randomUUID();
+	const noteId = new URL(`/users/${encodeURIComponent(params.username)}/notes/${noteUuid}`, origin);
 	const createId = new URL(`${noteId.href}/activity`);
-	const published = Temporal.Instant.fromEpochMilliseconds(Date.now());
+	const publishedDate = new Date();
+	const published = Temporal.Instant.fromEpochMilliseconds(publishedDate.getTime());
+
+	const contentHtml = `<p>${escapeHtml(heading)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`;
+
+	if (resolvedActorId) {
+		await db.insert(apNotes).values({
+			id: noteUuid,
+			actorId: resolvedActorId,
+			contentHtml,
+			attachmentUrl: snapshotUrl,
+			attachmentMediaType: 'image/png',
+			attachmentAlt: params.altText,
+			visibility: 'public',
+			publishedAt: publishedDate
+		});
+	}
 
 	const imageAttachment = new Image({
-		url: new URL(collageUrl),
+		url: new URL(snapshotUrl),
 		mediaType: 'image/png',
 		name: params.altText
 	});
@@ -1228,7 +1982,7 @@ export async function publishCollageToFediverse(params: {
 	const note = new Note({
 		id: noteId,
 		attribution: ctx.getActorUri(params.username),
-		content: `<p>${escapeHtml(heading)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`,
+		content: contentHtml,
 		attachments: [imageAttachment],
 		published,
 		to: PUBLIC_COLLECTION,
@@ -1252,9 +2006,8 @@ export async function publishCollageToFediverse(params: {
 
 	let mastodonUrl: string | null = null;
 	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
-	if (params.postToMastodon && mastodonToken) {
+	if (params.postToMastodon && mastodonToken && !isPrivateHost(params.instanceDomain)) {
 		try {
-			const mediaIds: string[] = [];
 			const form = new FormData();
 			form.append(
 				'file',
@@ -1263,33 +2016,62 @@ export async function publishCollageToFediverse(params: {
 			);
 			form.append('description', params.altText.slice(0, 1500));
 
-			const mediaRes = await fetch(`https://${params.instanceDomain}/api/v2/media`, {
-				method: 'POST',
-				headers: { Authorization: `Bearer ${mastodonToken}` },
-				body: form,
-				signal: AbortSignal.timeout(15000)
-			});
+			const mediaRes = await safePublicFetch(
+				`https://${params.instanceDomain}/api/v2/media`,
+				{
+					method: 'POST',
+					headers: { Authorization: `Bearer ${mastodonToken}` },
+					body: form,
+					signal: AbortSignal.timeout(15000)
+				},
+				0
+			);
 
-			if (mediaRes.ok) {
-				const mediaBody = (await mediaRes.json()) as { id?: string };
-				if (mediaBody.id) {
-					mediaIds.push(mediaBody.id);
+			if (!mediaRes.ok) {
+				// Never silently post an imageless collage caption when media upload fails (e.g. missing write:media)
+				return { noteUri: noteId.href, snapshotUrl, mastodonUrl: null };
+			}
+
+			const mediaBody = (await mediaRes.json()) as { id?: string };
+			const mediaId = mediaBody.id;
+			if (!mediaId) {
+				return { noteUri: noteId.href, snapshotUrl, mastodonUrl: null };
+			}
+
+			// Mastodon /api/v2/media may return 202 Accepted while async media processing finishes
+			if (mediaRes.status === 202) {
+				for (let attempt = 0; attempt < 5; attempt++) {
+					await new Promise((resolve) => setTimeout(resolve, 800));
+					const pollRes = await safePublicFetch(
+						`https://${params.instanceDomain}/api/v1/media/${encodeURIComponent(mediaId)}`,
+						{
+							headers: { Authorization: `Bearer ${mastodonToken}` },
+							signal: AbortSignal.timeout(5000)
+						},
+						0
+					);
+					if (pollRes.status === 200) break;
+					if (pollRes.status !== 206) break;
 				}
 			}
 
-			const statusRes = await fetch(`https://${params.instanceDomain}/api/v1/statuses`, {
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${mastodonToken}`,
-					'Content-Type': 'application/json'
+			const statusRes = await safePublicFetch(
+				`https://${params.instanceDomain}/api/v1/statuses`,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${mastodonToken}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({
+						status: plainStatus,
+						visibility: 'public',
+						media_ids: [mediaId]
+					}),
+					signal: AbortSignal.timeout(10000)
 				},
-				body: JSON.stringify({
-					status: plainStatus,
-					visibility: 'public',
-					...(mediaIds.length > 0 ? { media_ids: mediaIds } : {})
-				}),
-				signal: AbortSignal.timeout(10000)
-			});
+				0
+			);
 
 			if (statusRes.ok) {
 				const statusData = (await statusRes.json()) as { url?: string };
@@ -1300,7 +2082,7 @@ export async function publishCollageToFediverse(params: {
 		}
 	}
 
-	return { noteUri: noteId.href, mastodonUrl };
+	return { noteUri: noteId.href, snapshotUrl, mastodonUrl };
 }
 
 export async function setActorAlsoKnownAs(actorId: string, rawUris: string[]): Promise<string[]> {
@@ -1322,6 +2104,15 @@ export async function setActorAlsoKnownAs(actorId: string, rawUris: string[]): P
 		})
 		.where(eq(actors.id, actorId));
 
+	const [acct] = await db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1);
+	if (acct) {
+		void broadcastActorUpdate(acct.username);
+	}
+
 	return cleaned;
 }
 
@@ -1339,7 +2130,10 @@ export async function initiateAccountMove(
 		throw new Error('Cannot migrate an account to itself');
 	}
 
-	const targetObj = await ctx.lookupObject(targetParsed);
+	const documentLoader = await getOptionalSignedDocumentLoader(ctx, username);
+	const targetObj = documentLoader
+		? await ctx.lookupObject(targetParsed, { documentLoader })
+		: await ctx.lookupObject(targetParsed);
 	if (!targetObj || !isActor(targetObj) || !targetObj.id) {
 		throw new Error('Could not resolve target ActivityPub actor');
 	}
@@ -1389,6 +2183,15 @@ export async function cancelAccountMove(actorId: string): Promise<void> {
 		.update(actors)
 		.set({ movedToUri: null, updatedAt: new Date() })
 		.where(eq(actors.id, actorId));
+
+	const [acct] = await db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1);
+	if (acct) {
+		void broadcastActorUpdate(acct.username);
+	}
 }
 
 function escapeHtml(text: string): string {
