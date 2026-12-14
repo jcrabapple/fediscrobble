@@ -768,7 +768,8 @@
 				<div>
 					<h2 class="fs-h2">Recent likes</h2>
 					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
-						Tracks loved from Pano Scrobbler, Web Scrobbler, or ListenBrainz clients.
+						Tracks loved from FediScrobble Android, Pano Scrobbler, Web Scrobbler, or ListenBrainz
+						clients.
 					</p>
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->

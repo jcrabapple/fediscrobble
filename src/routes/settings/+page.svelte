@@ -227,7 +227,7 @@
 		if (data.account.hasScrobbleToken) {
 			openConfirm({
 				title: 'Rotate scrobble token?',
-				body: 'Rotating your token immediately disconnects all existing scrobblers (Pano Scrobbler, Web Scrobbler, Navidrome, Plex webhook, Audioscrobbler 2.0 sessions) until you paste the new token into them.',
+				body: 'Rotating your token disconnects third-party ListenBrainz, Audioscrobbler 2.0, and Plex scrobblers using that token until you paste the new token into them (1-tap Android app device tokens stay connected separately).',
 				confirmLabel: 'Rotate token',
 				onConfirm: executeTokenGeneration
 			});
@@ -735,12 +735,22 @@
 
 			<section class="border-t border-[var(--fs-line)] pt-6">
 				<div class="flex flex-wrap items-center justify-between gap-4">
-					<div class="max-w-2xl">
-						<h2 class="fs-h2">Music player scrobble token</h2>
+					<div class="max-w-2xl min-w-0">
+						<h2 class="fs-h2">Music players &amp; scrobblers</h2>
 						<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-							Point Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, multi-scrobbler, or Plex at
-							<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code> with your personal
-							ListenBrainz token.
+							Use the
+							<a
+								href="https://github.com/jcrabapple/fediscrobble-android"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="font-medium text-[var(--fs-accent)] hover:underline"
+							>
+								FediScrobble Android app
+							</a>
+							with 1-tap sign-in, or point Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, multi-scrobbler,
+							or Plex at
+							<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
+							personal ListenBrainz token.
 						</p>
 					</div>
 					<div class="flex flex-wrap items-center gap-2.5">
@@ -764,6 +774,59 @@
 									: 'Generate scrobble token'}
 						</button>
 					</div>
+				</div>
+
+				<div class="mt-4 rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-4">
+					<h3 class="fs-meta font-semibold text-[var(--fs-ink)]">Recommended scrobbling apps</h3>
+					<ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+						<li>
+							<a
+								href="https://github.com/jcrabapple/fediscrobble-android"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										FediScrobble for Android
+									</span>
+									<span class="fs-meta block text-[var(--fs-muted)]">
+										1-tap sign-in · Dedicated Android app ·
+										github.com/jcrabapple/fediscrobble-android
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+						<li>
+							<a
+								href="https://github.com/jcrabapple/fediscrobble#step-3-connect-the-music-apps-you-already-use"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										Third-party scrobblers
+									</span>
+									<span class="fs-meta block text-[var(--fs-muted)]">
+										Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, Plex · Setup guide
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+					</ul>
 				</div>
 
 				{#if tokenStatus}

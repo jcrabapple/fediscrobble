@@ -45,7 +45,8 @@
 
 	{#if data.items.length === 0}
 		<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
-			No loved tracks yet. Love a track in Pano Scrobbler or Web Scrobbler and it will appear here.
+			No loved tracks yet. Love a track in FediScrobble Android, Pano Scrobbler, or Web Scrobbler
+			and it will appear here.
 		</div>
 	{:else}
 		<ul class="fs-panel divide-y divide-[var(--fs-line)]">

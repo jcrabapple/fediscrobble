@@ -250,13 +250,31 @@
 				<div class="max-w-2xl min-w-0">
 					<h2 class="fs-body font-semibold text-[var(--fs-ink)]">Connect your music players</h2>
 					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
-						Point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler, or Plex at
+						Use the
+						<a
+							href="https://github.com/jcrabapple/fediscrobble-android"
+							target="_blank"
+							rel="noopener noreferrer"
+							class="font-medium text-[var(--fs-accent)] hover:underline"
+						>
+							FediScrobble Android app
+						</a>
+						with 1-tap sign-in, or point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler, or
+						Plex at
 						<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
 						personal ListenBrainz token.
 					</p>
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2.5">
+					<a
+						href="https://github.com/jcrabapple/fediscrobble-android"
+						target="_blank"
+						rel="noopener noreferrer"
+						class="fs-btn-ghost"
+					>
+						Android app ↗
+					</a>
 					<button
 						type="button"
 						onclick={() => copyValue('origin', data.publicOrigin)}
@@ -323,8 +341,17 @@
 				<div class="max-w-2xl min-w-0">
 					<h1 class="fs-display">Share what you spin across the Fediverse</h1>
 					<p class="fs-body mt-3 max-w-[60ch] text-[var(--fs-muted)]">
-						Scrobble from Pano Scrobbler, Spotify, Navidrome, or Plex using your existing Mastodon,
-						GoToSocial, or Sharkey handle. Compare crates with friends and light up live listening
+						Scrobble with the
+						<a
+							href="https://github.com/jcrabapple/fediscrobble-android"
+							target="_blank"
+							rel="noopener noreferrer"
+							class="font-medium text-[var(--fs-accent)] hover:underline"
+						>
+							FediScrobble Android app
+						</a>
+						or third-party apps like Pano Scrobbler, Web Scrobbler, Navidrome, and Plex using your existing
+						Mastodon, GoToSocial, or Sharkey handle. Compare crates with friends and light up live listening
 						pills on your posts.
 					</p>
 

@@ -110,7 +110,15 @@ You do not need to install any new server software to use FediScrobble — you c
 
 Pick whichever app(s) you listen with below:
 
-#### Android / Linux / Windows: **Pano Scrobbler** _(Recommended)_
+#### Android: **FediScrobble for Android** _(1-tap sign-in)_
+
+A lightweight, FOSS Android scrobbler built specifically for FediScrobble — featuring 1-tap Chrome Custom Tab sign-in (no manual token pasting required), automatic playback detection, an offline queue, per-app toggles, and quick spin sharing.
+
+1. Install the latest signed APK from [github.com/jcrabapple/fediscrobble-android/releases](https://github.com/jcrabapple/fediscrobble-android/releases) (or track updates via [Obtainium](https://obtainium.imranr.dev/)).
+2. Open **FediScrobble**, enter `https://fediscrobble.app` _(or your self-hosted URL)_, and tap **Sign in with Fediverse** — Chrome Custom Tabs pairs your device automatically via PKCE.
+3. Grant **Notification Access** when prompted and choose which music players to scrobble under the **Players** tab.
+
+#### Android / Linux / Windows: **Pano Scrobbler** _(Third-Party)_
 
 Pano Scrobbler scrobbles from Spotify, Apple Music, YouTube Music, Tidal, Bandcamp, local players, and more — and supports FediScrobble's **Scrobbles**, **Following**, **Charts**, **Love**, and **Delete** tabs natively.
 
