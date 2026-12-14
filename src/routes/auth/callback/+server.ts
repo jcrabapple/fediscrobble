@@ -6,8 +6,10 @@ import {
 	OAUTH_SCOPES,
 	OAUTH_STATE_COOKIE_NAME,
 	consumeOAuthState,
+	createMobileAuthCode,
 	createSession,
 	ensureOAuthApp,
+	isAllowedMobileRedirectUri,
 	isInstanceAllowed,
 	sanitizeAvatarUrl,
 	sanitizeUsername
@@ -239,5 +241,21 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	const isSecure = publicOrigin.startsWith('https://') || url.protocol === 'https:';
 	await createSession(actorId, cookies, isSecure);
+
+	if (
+		oauthState.mobileRedirectUri &&
+		oauthState.mobileCodeChallenge &&
+		oauthState.mobileState &&
+		isAllowedMobileRedirectUri(oauthState.mobileRedirectUri)
+	) {
+		const mobileCode = await createMobileAuthCode(
+			actorId,
+			oauthState.mobileCodeChallenge,
+			oauthState.mobileRedirectUri
+		);
+		const target = `${oauthState.mobileRedirectUri}?code=${encodeURIComponent(mobileCode)}&state=${encodeURIComponent(oauthState.mobileState)}`;
+		redirect(302, target, { external: true });
+	}
+
 	redirect(302, '/');
 };

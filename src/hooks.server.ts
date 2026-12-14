@@ -72,6 +72,7 @@ function isCsrfExemptPath(pathname: string, request: Request): boolean {
 	// Token / session-key / HTTP-signature / public read-only endpoints that never use fs_session cookies
 	if (
 		pathname.startsWith('/1/') ||
+		pathname.startsWith('/api/v1/mobile/') ||
 		pathname === '/2.0' ||
 		pathname === '/2.0/' ||
 		pathname === '/api/webhooks/plex' ||
@@ -138,9 +139,12 @@ const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	if (!response.headers.has('content-security-policy')) {
 		const contentType = response.headers.get('content-type') ?? '';
 		if (contentType.includes('text/html')) {
+			const formActions = pathname.startsWith('/auth/mobile')
+				? "form-action 'self' https: fediscrobble:"
+				: "form-action 'self' https:";
 			response.headers.set(
 				'content-security-policy',
-				"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-ancestors 'self'; base-uri 'self'; form-action 'self' https:"
+				`default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self' data:; connect-src 'self' https:; frame-ancestors 'self'; base-uri 'self'; ${formActions}`
 			);
 		}
 	}

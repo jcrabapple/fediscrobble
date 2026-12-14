@@ -14,6 +14,8 @@ export const GET: RequestHandler = ({ url }) => {
 			endpoint: origin,
 			listenbrainz_api: origin,
 			audioscrobbler_api: `${origin}/2.0/`,
+			mobile_auth: `${origin}/auth/mobile`,
+			mobile_api: `${origin}/api/v1/mobile`,
 			stream: `${origin}/api/v1/stream/listens`,
 			taste_compare: `${origin}/api/v1/taste/compare?a={handleA}&b={handleB}`,
 			actors: {

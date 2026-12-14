@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { db } from './db';
-import { actors, localAccounts, nowPlaying, releases, scrobbles } from './db/schema';
+import { actors, apiTokens, localAccounts, nowPlaying, releases, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import { normalizeAlbumKey, normalizeTrackKey, resolveReleaseArtwork } from './metadata';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
@@ -87,7 +87,32 @@ export async function findAccountByScrobbleToken(token: string) {
 		.where(eq(localAccounts.scrobbleTokenHash, tokenHash))
 		.limit(1);
 
-	return row ?? null;
+	if (row) return row;
+
+	const [deviceRow] = await db
+		.select({
+			tokenId: apiTokens.id,
+			actor: actors,
+			account: localAccounts
+		})
+		.from(apiTokens)
+		.innerJoin(localAccounts, eq(apiTokens.actorId, localAccounts.actorId))
+		.innerJoin(actors, eq(localAccounts.actorId, actors.id))
+		.where(eq(apiTokens.tokenHash, tokenHash))
+		.limit(1);
+
+	if (!deviceRow) return null;
+
+	void db
+		.update(apiTokens)
+		.set({ lastUsedAt: new Date() })
+		.where(eq(apiTokens.id, deviceRow.tokenId))
+		.catch(() => {});
+
+	return {
+		actor: deviceRow.actor,
+		account: deviceRow.account
+	};
 }
 
 function upsertReleaseSync(

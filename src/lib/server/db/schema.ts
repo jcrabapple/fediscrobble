@@ -67,8 +67,47 @@ export const oauthStates = sqliteTable('oauth_states', {
 	state: text('state').primaryKey(),
 	instanceDomain: text('instance_domain').notNull(),
 	redirectUri: text('redirect_uri').notNull(),
+	mobileRedirectUri: text('mobile_redirect_uri'),
+	mobileCodeChallenge: text('mobile_code_challenge'),
+	mobileState: text('mobile_state'),
 	expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
 });
+
+export const apiTokens = sqliteTable(
+	'api_tokens',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		tokenHash: text('token_hash').notNull(),
+		name: text('name').notNull().default('Mobile device'),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' })
+	},
+	(table) => [
+		uniqueIndex('api_tokens_hash_idx').on(table.tokenHash),
+		index('api_tokens_actor_idx').on(table.actorId)
+	]
+);
+
+export const mobileAuthCodes = sqliteTable(
+	'mobile_auth_codes',
+	{
+		codeHash: text('code_hash').primaryKey(),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		codeChallenge: text('code_challenge').notNull(),
+		redirectUri: text('redirect_uri').notNull(),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [index('mobile_auth_codes_expires_idx').on(table.expiresAt)]
+);
 
 export const sessions = sqliteTable(
 	'sessions',

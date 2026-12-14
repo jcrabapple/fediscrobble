@@ -5,6 +5,7 @@ import {
 	extractAuthToken,
 	findAccountByScrobbleToken,
 	recordScrobble,
+	type ScrobbleVisibility,
 	updateNowPlaying
 } from '#lib/server/scrobble';
 
@@ -20,6 +21,7 @@ interface ListenBrainzAdditionalInfo {
 	release_mbid?: string;
 	recording_mbid?: string;
 	submission_client?: string;
+	fediscrobble_visibility?: ScrobbleVisibility;
 }
 
 interface ListenBrainzPayloadItem {
@@ -66,6 +68,13 @@ function cleanOptionalMbid(raw: unknown): string | null {
 	if (typeof raw !== 'string') return null;
 	const trimmed = raw.trim();
 	return trimmed ? trimmed : null;
+}
+
+function resolveVisibility(raw: unknown, fallback: ScrobbleVisibility): ScrobbleVisibility {
+	if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
+		return raw;
+	}
+	return fallback;
 }
 
 export const POST: RequestHandler = async ({ request, url }) => {
@@ -142,13 +151,14 @@ export const POST: RequestHandler = async ({ request, url }) => {
 				{ status: 400, headers: LB_CORS_HEADERS }
 			);
 		}
+		const vis = resolveVisibility(meta.additional_info?.fediscrobble_visibility, defaultVisibility);
 		await updateNowPlaying(match.actor.id, {
 			artistName: meta.artist_name,
 			trackName: meta.track_name,
 			albumName: typeof meta.release_name === 'string' ? meta.release_name : '',
 			durationMs: extractDurationMs(meta.additional_info),
 			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
-			visibility: defaultVisibility
+			visibility: vis
 		});
 		return json(
 			{
@@ -169,6 +179,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		recordingMbid: string | null;
 		listenedAt: Date;
 		source: string;
+		visibility: ScrobbleVisibility;
 	}> = [];
 
 	for (const item of payload) {
@@ -206,7 +217,11 @@ export const POST: RequestHandler = async ({ request, url }) => {
 				typeof meta.additional_info?.submission_client === 'string' &&
 				meta.additional_info.submission_client.trim()
 					? meta.additional_info.submission_client.trim().slice(0, 80)
-					: 'listenbrainz'
+					: 'listenbrainz',
+			visibility: resolveVisibility(
+				meta.additional_info?.fediscrobble_visibility,
+				defaultVisibility
+			)
 		});
 	}
 
@@ -218,7 +233,6 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	for (const item of validatedItems) {
 		const result = await recordScrobble(match.actor.id, {
 			...item,
-			visibility: defaultVisibility,
 			skipFederation: isImport,
 			skipStream: isImport
 		});

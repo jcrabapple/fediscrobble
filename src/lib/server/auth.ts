@@ -1,18 +1,44 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Cookies } from '@sveltejs/kit';
 import { and, asc, eq, gt, lt } from 'drizzle-orm';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
-import { actors, localAccounts, oauthApps, oauthStates, sessions } from './db/schema';
+import {
+	actors,
+	apiTokens,
+	localAccounts,
+	mobileAuthCodes,
+	oauthApps,
+	oauthStates,
+	sessions
+} from './db/schema';
 import { isPrivateHost, safePublicFetch } from './url';
 
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
 export const OAUTH_SCOPES = 'read:accounts read:follows write:statuses write:media';
+export const MOBILE_CALLBACK_URI = 'fediscrobble://auth/callback';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const MOBILE_CODE_TTL_MS = 2 * 60 * 1000;
 export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
 const lastSyncAttemptByActorId = new Map<string, number>();
+
+export function isAllowedMobileRedirectUri(uri: string): boolean {
+	return uri.trim() === MOBILE_CALLBACK_URI;
+}
+
+export function isValidPkceChallenge(challenge: string): boolean {
+	return /^[A-Za-z0-9_-]{43,128}$/.test(challenge);
+}
+
+export function verifyPkceVerifier(verifier: string, expectedChallenge: string): boolean {
+	if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
+	if (!isValidPkceChallenge(expectedChallenge)) return false;
+	const computed = createHash('sha256').update(verifier).digest('base64url');
+	if (Buffer.byteLength(computed) !== Buffer.byteLength(expectedChallenge)) return false;
+	return timingSafeEqual(Buffer.from(computed), Buffer.from(expectedChallenge));
+}
 
 export function sanitizeAvatarUrl(rawAvatar: string | undefined): string | null {
 	if (!rawAvatar || typeof rawAvatar !== 'string') return null;
@@ -190,7 +216,8 @@ export async function ensureOAuthApp(
 
 export async function createOAuthState(
 	instanceDomain: string,
-	redirectUri: string
+	redirectUri: string,
+	mobile?: { redirectUri: string; codeChallenge: string; state: string }
 ): Promise<string> {
 	const now = new Date();
 	await db.delete(oauthStates).where(lt(oauthStates.expiresAt, now));
@@ -200,6 +227,9 @@ export async function createOAuthState(
 		state,
 		instanceDomain,
 		redirectUri,
+		mobileRedirectUri: mobile?.redirectUri ?? null,
+		mobileCodeChallenge: mobile?.codeChallenge ?? null,
+		mobileState: mobile?.state ?? null,
 		expiresAt: new Date(now.getTime() + OAUTH_STATE_TTL_MS)
 	});
 	return state;
@@ -212,6 +242,80 @@ export async function consumeOAuthState(state: string) {
 		.returning();
 
 	return record ?? null;
+}
+
+export async function createMobileAuthCode(
+	actorId: string,
+	codeChallenge: string,
+	redirectUri: string
+): Promise<string> {
+	const now = new Date();
+	await db.delete(mobileAuthCodes).where(lt(mobileAuthCodes.expiresAt, now));
+
+	const rawCode = randomBytes(32).toString('base64url');
+	const codeHash = hashScrobbleToken(rawCode);
+	await db.insert(mobileAuthCodes).values({
+		codeHash,
+		actorId,
+		codeChallenge,
+		redirectUri,
+		expiresAt: new Date(now.getTime() + MOBILE_CODE_TTL_MS)
+	});
+	return rawCode;
+}
+
+export function consumeMobileAuthCode(
+	rawCode: string,
+	codeVerifier: string
+): Promise<{ actorId: string; redirectUri: string } | null> {
+	const trimmed = rawCode.trim();
+	if (!trimmed || !codeVerifier) return Promise.resolve(null);
+	const codeHash = hashScrobbleToken(trimmed);
+	const now = new Date();
+
+	const consumed = db.transaction(
+		(tx) => {
+			tx.delete(mobileAuthCodes).where(lt(mobileAuthCodes.expiresAt, now)).run();
+			const row = tx
+				.delete(mobileAuthCodes)
+				.where(and(eq(mobileAuthCodes.codeHash, codeHash), gt(mobileAuthCodes.expiresAt, now)))
+				.returning()
+				.get();
+			return row ?? null;
+		},
+		{ behavior: 'immediate' }
+	);
+
+	if (!consumed) return Promise.resolve(null);
+	if (!verifyPkceVerifier(codeVerifier, consumed.codeChallenge)) {
+		return Promise.resolve(null);
+	}
+	return Promise.resolve({
+		actorId: consumed.actorId,
+		redirectUri: consumed.redirectUri
+	});
+}
+
+export async function issueDeviceApiToken(actorId: string, deviceName: string): Promise<string> {
+	const cleanName = deviceName.trim().slice(0, 80) || 'Mobile device';
+	const rawToken = generateScrobbleToken();
+	await db.insert(apiTokens).values({
+		actorId,
+		tokenHash: hashScrobbleToken(rawToken),
+		name: cleanName
+	});
+	return rawToken;
+}
+
+export async function revokeDeviceApiToken(rawToken: string): Promise<boolean> {
+	const trimmed = rawToken.trim();
+	if (!trimmed) return false;
+	const tokenHash = hashScrobbleToken(trimmed);
+	const deleted = await db
+		.delete(apiTokens)
+		.where(eq(apiTokens.tokenHash, tokenHash))
+		.returning({ id: apiTokens.id });
+	return deleted.length > 0;
 }
 
 export async function createSession(actorId: string, cookies: Cookies, isSecure: boolean) {

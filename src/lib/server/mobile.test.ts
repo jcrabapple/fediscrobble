@@ -1,0 +1,418 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { and, desc, eq } from 'drizzle-orm';
+import {
+	MOBILE_CALLBACK_URI,
+	consumeMobileAuthCode,
+	createMobileAuthCode,
+	hashScrobbleToken,
+	verifyPkceVerifier
+} from './auth';
+import { encryptSecret } from './crypto';
+import { db } from './db';
+import { actors, localAccounts, nowPlaying, releases, scrobbles, trackFeedback } from './db/schema';
+import { POST as submitListens } from '../../routes/1/submit-listens/+server';
+import { GET as validateToken } from '../../routes/1/validate-token/+server';
+import { GET as getWellKnown } from '../../routes/.well-known/fediscrobble/+server';
+import { GET as getMobileHome } from '../../routes/api/v1/mobile/home/+server';
+import { POST as postMobileLogout } from '../../routes/api/v1/mobile/logout/+server';
+import { POST as postMobileShareSpin } from '../../routes/api/v1/mobile/share-spin/+server';
+import { POST as postMobileToken } from '../../routes/api/v1/mobile/token/+server';
+import { PATCH as patchMobileVisibility } from '../../routes/api/v1/mobile/visibility/+server';
+import {
+	actions as mobileAuthActions,
+	load as loadMobileAuth
+} from '../../routes/auth/mobile/+page.server';
+
+const WEB_TOKEN = 'fs_mobile_test_web_token_001';
+let mobileActorId: string;
+
+function makePkcePair() {
+	const verifier = randomBytes(48).toString('base64url');
+	const challenge = createHash('sha256').update(verifier).digest('base64url');
+	return { verifier, challenge };
+}
+
+beforeAll(async () => {
+	const [actor] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.app/users/mobileuser',
+			handle: '@mobileuser@fediscrobble.app',
+			displayName: 'Mobile Tester',
+			isLocal: true
+		})
+		.returning({ id: actors.id });
+
+	mobileActorId = actor.id;
+	await db.insert(localAccounts).values({
+		actorId: mobileActorId,
+		username: 'mobileuser',
+		instanceDomain: 'dmv.community',
+		mastodonActorUri: 'https://dmv.community/@mobileuser',
+		accessToken: encryptSecret('tok_mastodon_mobile'),
+		scrobbleTokenHash: hashScrobbleToken(WEB_TOKEN),
+		defaultVisibility: 'public'
+	});
+});
+
+describe('Mobile PKCE pairing, device tokens, and REST API', () => {
+	it('verifies PKCE S256 challenges, rejects wrong verifiers, and enforces one-time code replay', async () => {
+		const { verifier, challenge } = makePkcePair();
+		expect(verifyPkceVerifier(verifier, challenge)).toBe(true);
+		expect(verifyPkceVerifier(`${verifier}tampered`, challenge)).toBe(false);
+
+		const code = await createMobileAuthCode(mobileActorId, challenge, MOBILE_CALLBACK_URI);
+		// Wrong verifier consumes nothing valid
+		const badAttempt = await consumeMobileAuthCode(code, `${verifier}wrong`);
+		expect(badAttempt).toBeNull();
+
+		// Code was already deleted on first consumption attempt (anti-brute-force one-time use)
+		const replayAfterFail = await consumeMobileAuthCode(code, verifier);
+		expect(replayAfterFail).toBeNull();
+
+		const freshCode = await createMobileAuthCode(mobileActorId, challenge, MOBILE_CALLBACK_URI);
+		const validRes = await consumeMobileAuthCode(freshCode, verifier);
+		expect(validRes).toEqual({
+			actorId: mobileActorId,
+			redirectUri: MOBILE_CALLBACK_URI
+		});
+		expect(await consumeMobileAuthCode(freshCode, verifier)).toBeNull();
+	});
+
+	it('exchanges PKCE code for per-device token without clobbering web token and revokes cleanly on logout', async () => {
+		const { verifier, challenge } = makePkcePair();
+		const code = await createMobileAuthCode(mobileActorId, challenge, MOBILE_CALLBACK_URI);
+
+		const tokenRes = await postMobileToken({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					code,
+					code_verifier: verifier,
+					device_name: 'Pixel 9'
+				})
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+
+		expect(tokenRes.status).toBe(200);
+		expect(tokenRes.headers.get('cache-control')).toBe('private, no-store');
+		const tokenBody = (await tokenRes.json()) as {
+			token: string;
+			actor: { username: string; handle: string; default_visibility: string };
+		};
+		expect(tokenBody.token.startsWith('fs_')).toBe(true);
+		expect(tokenBody.token).not.toBe(WEB_TOKEN);
+		expect(tokenBody.actor.username).toBe('mobileuser');
+
+		// Both web token and device token validate via /1/validate-token
+		for (const tok of [WEB_TOKEN, tokenBody.token]) {
+			const valRes = await validateToken({
+				request: new Request('https://fediscrobble.app/1/validate-token', {
+					headers: { Authorization: `Token ${tok}` }
+				}),
+				url: new URL('https://fediscrobble.app/1/validate-token')
+			} as Parameters<typeof validateToken>[0]);
+			expect(valRes.status).toBe(200);
+			const valJson = (await valRes.json()) as { valid: boolean; user_name: string };
+			expect(valJson.valid).toBe(true);
+			expect(valJson.user_name).toBe('mobileuser');
+		}
+
+		// Logout revokes only the device token
+		const logoutRes = await postMobileLogout({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/logout', {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${tokenBody.token}` }
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/logout')
+		} as Parameters<typeof postMobileLogout>[0]);
+		expect(logoutRes.status).toBe(200);
+
+		const revokedVal = await validateToken({
+			request: new Request('https://fediscrobble.app/1/validate-token', {
+				headers: { Authorization: `Token ${tokenBody.token}` }
+			}),
+			url: new URL('https://fediscrobble.app/1/validate-token')
+		} as Parameters<typeof validateToken>[0]);
+		expect(revokedVal.status).toBe(401);
+
+		// Existing web token still works untouched!
+		const webStillWorks = await validateToken({
+			request: new Request('https://fediscrobble.app/1/validate-token', {
+				headers: { Authorization: `Token ${WEB_TOKEN}` }
+			}),
+			url: new URL('https://fediscrobble.app/1/validate-token')
+		} as Parameters<typeof validateToken>[0]);
+		expect(webStillWorks.status).toBe(200);
+	});
+
+	it('supports fediscrobble_visibility override, returns cover art & loved state in /home, updates visibility, and shares spins', async () => {
+		const { verifier, challenge } = makePkcePair();
+		const code = await createMobileAuthCode(mobileActorId, challenge, MOBILE_CALLBACK_URI);
+		const tokenRes = await postMobileToken({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code, code_verifier: verifier })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+		const { token } = (await tokenRes.json()) as { token: string };
+
+		// Submit a followers-only playing_now and single scrobble while account defaultVisibility is public
+		const npRes = await submitListens({
+			request: new Request('https://fediscrobble.app/1/submit-listens', {
+				method: 'POST',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					listen_type: 'playing_now',
+					payload: [
+						{
+							track_metadata: {
+								artist_name: 'Private Mobile Artist',
+								track_name: 'Private Now Spin',
+								release_name: 'Secret Tape',
+								additional_info: {
+									fediscrobble_visibility: 'followers'
+								}
+							}
+						}
+					]
+				})
+			}),
+			url: new URL('https://fediscrobble.app/1/submit-listens')
+		} as Parameters<typeof submitListens>[0]);
+		expect(npRes.status).toBe(200);
+
+		const [storedNp] = await db
+			.select()
+			.from(nowPlaying)
+			.where(eq(nowPlaying.actorId, mobileActorId))
+			.limit(1);
+		expect(storedNp.visibility).toBe('followers');
+
+		const listenedAtSec = Math.floor(Date.now() / 1000) - 60;
+		const singleRes = await submitListens({
+			request: new Request('https://fediscrobble.app/1/submit-listens', {
+				method: 'POST',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					listen_type: 'single',
+					payload: [
+						{
+							listened_at: listenedAtSec,
+							track_metadata: {
+								artist_name: 'Private Mobile Artist',
+								track_name: 'Quiet Track',
+								release_name: 'Quiet Album',
+								additional_info: {
+									submission_client: 'FediScrobble Android',
+									fediscrobble_visibility: 'followers'
+								}
+							}
+						}
+					]
+				})
+			}),
+			url: new URL('https://fediscrobble.app/1/submit-listens')
+		} as Parameters<typeof submitListens>[0]);
+		expect(singleRes.status).toBe(200);
+		const singleJson = (await singleRes.json()) as { recording_msid: string };
+
+		const [storedScrobble] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, singleJson.recording_msid))
+			.limit(1);
+		expect(storedScrobble.visibility).toBe('followers');
+		expect(storedScrobble.source).toBe('FediScrobble Android');
+
+		// Attach cover URL to release and mark track loved so /mobile/home returns both
+		if (storedScrobble.releaseId) {
+			await db
+				.update(releases)
+				.set({ coverUrl: 'https://coverartarchive.org/release/test-cover/front.jpg' })
+				.where(eq(releases.id, storedScrobble.releaseId));
+		}
+		await db.insert(trackFeedback).values({
+			actorId: mobileActorId,
+			releaseId: storedScrobble.releaseId,
+			normalizedTrackKey: storedScrobble.normalizedTrackKey,
+			trackName: storedScrobble.trackName,
+			artistName: storedScrobble.artistName,
+			albumName: storedScrobble.albumName,
+			recordingMsid: storedScrobble.id,
+			score: 1,
+			visibility: 'followers'
+		});
+
+		const homeRes = await getMobileHome({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/home', {
+				headers: { Authorization: `Bearer ${token}` }
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/home')
+		} as Parameters<typeof getMobileHome>[0]);
+		expect(homeRes.status).toBe(200);
+		expect(homeRes.headers.get('cache-control')).toBe('private, no-store');
+
+		const homeJson = (await homeRes.json()) as {
+			account: { username: string; total_scrobbles: number };
+			now_playing: { track: string; visibility: string } | null;
+			recent_spins: Array<{
+				id: string;
+				track: string;
+				visibility: string;
+				cover_url: string | null;
+				loved: boolean;
+			}>;
+		};
+		expect(homeJson.account.username).toBe('mobileuser');
+		expect(homeJson.account.total_scrobbles).toBeGreaterThanOrEqual(1);
+		expect(homeJson.now_playing).toMatchObject({
+			track: 'Private Now Spin',
+			visibility: 'followers'
+		});
+		const spin = homeJson.recent_spins.find((s) => s.id === storedScrobble.id);
+		expect(spin).toMatchObject({
+			track: 'Quiet Track',
+			visibility: 'followers',
+			cover_url: 'https://coverartarchive.org/release/test-cover/front.jpg',
+			loved: true
+		});
+
+		// PATCH /api/v1/mobile/visibility auto-enables requireFollowApproval on followers
+		const visRes = await patchMobileVisibility({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/visibility', {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Bearer ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ visibility: 'followers' })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/visibility')
+		} as Parameters<typeof patchMobileVisibility>[0]);
+		expect(visRes.status).toBe(200);
+		expect(await visRes.json()).toEqual({
+			default_visibility: 'followers',
+			require_follow_approval: true
+		});
+
+		// Share spin persists AP Note even with post_to_mastodon: false
+		const shareRes = await postMobileShareSpin({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					scrobble_id: storedScrobble.id,
+					post_to_mastodon: false
+				})
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
+		} as Parameters<typeof postMobileShareSpin>[0]);
+		expect(shareRes.status).toBe(200);
+		const shareJson = (await shareRes.json()) as { noteUri: string; mastodonUrl: string | null };
+		expect(shareJson.noteUri).toContain('/notes/');
+		expect(shareJson.mastodonUrl).toBeNull();
+
+		// /.well-known/fediscrobble exposes mobile endpoints
+		const wkRes = await getWellKnown({
+			url: new URL('https://fediscrobble.app/.well-known/fediscrobble')
+		} as Parameters<typeof getWellKnown>[0]);
+		const wkJson = (await wkRes.json()) as { mobile_auth: string; mobile_api: string };
+		expect(wkJson.mobile_auth).toBe('https://fediscrobble.app/auth/mobile');
+		expect(wkJson.mobile_api).toBe('https://fediscrobble.app/api/v1/mobile');
+
+		// Silence unused import lint if any
+		const [checkLatest] = await db
+			.select({ id: scrobbles.id })
+			.from(scrobbles)
+			.where(and(eq(scrobbles.actorId, mobileActorId), eq(scrobbles.id, storedScrobble.id)))
+			.orderBy(desc(scrobbles.listenedAt))
+			.limit(1);
+		expect(checkLatest.id).toBe(storedScrobble.id);
+	});
+
+	it('completes 1-tap /auth/mobile approval when session already exists', async () => {
+		const { verifier, challenge } = makePkcePair();
+		const state = 'mobile_state_123456';
+		const [actorRow] = await db.select().from(actors).where(eq(actors.id, mobileActorId)).limit(1);
+		const [accountRow] = await db
+			.select()
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, mobileActorId))
+			.limit(1);
+
+		const loadRes = loadMobileAuth({
+			url: new URL(
+				`https://fediscrobble.app/auth/mobile?code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${state}&redirect_uri=${encodeURIComponent(MOBILE_CALLBACK_URI)}`
+			),
+			locals: {
+				user: {
+					actor: actorRow,
+					account: accountRow
+				}
+			}
+		} as Parameters<typeof loadMobileAuth>[0]);
+
+		expect((loadRes as { signedInUser?: { username: string } | null }).signedInUser?.username).toBe(
+			'mobileuser'
+		);
+
+		const form = new FormData();
+		form.set('code_challenge', challenge);
+		form.set('code_challenge_method', 'S256');
+		form.set('state', state);
+		form.set('redirect_uri', MOBILE_CALLBACK_URI);
+
+		let redirectedLocation = '';
+		try {
+			await mobileAuthActions.approve({
+				request: new Request('https://fediscrobble.app/auth/mobile?/approve', {
+					method: 'POST',
+					body: form
+				}),
+				locals: {
+					user: {
+						actor: actorRow,
+						account: accountRow
+					}
+				}
+			} as Parameters<typeof mobileAuthActions.approve>[0]);
+		} catch (err) {
+			const redir = err as { status?: number; location?: string };
+			expect(redir.status).toBe(302);
+			redirectedLocation = redir.location ?? '';
+		}
+
+		expect(redirectedLocation.startsWith(`${MOBILE_CALLBACK_URI}?`)).toBe(true);
+		const callbackUrl = new URL(redirectedLocation);
+		expect(callbackUrl.searchParams.get('state')).toBe(state);
+		const code = callbackUrl.searchParams.get('code') ?? '';
+		expect(code.length).toBeGreaterThan(10);
+
+		const tokenRes = await postMobileToken({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code, code_verifier: verifier, device_name: 'OneTap Phone' })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+		expect(tokenRes.status).toBe(200);
+		const tokenJson = (await tokenRes.json()) as { token: string };
+		expect(tokenJson.token.startsWith('fs_')).toBe(true);
+	});
+});
