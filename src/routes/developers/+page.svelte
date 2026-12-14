@@ -391,8 +391,8 @@ if (allowed) {
 				? 'border-[var(--fs-line)] bg-[#090c11] text-[var(--fs-ink)]'
 				: 'border-slate-300 bg-slate-50 text-slate-900'}"
 		>
-			<div class="grid gap-6 md:grid-cols-2">
-				<div>
+			<div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+				<div class="min-w-0">
 					<h3 class="fs-body font-semibold">Profile header (live now playing)</h3>
 					<p class="fs-meta mt-0.5 opacity-70">@{handleInput.trim().replace(/^@/, '')}</p>
 					<div class="mt-3.5">
@@ -441,7 +441,8 @@ if (allowed) {
 				</div>
 
 				<div
-					class="border-t pt-5 md:border-t-0 md:border-l md:pt-0 md:pl-6 {previewTheme === 'dark'
+					class="min-w-0 border-t pt-5 md:border-t-0 md:border-l md:pt-0 md:pl-6 {previewTheme ===
+					'dark'
 						? 'border-[var(--fs-line)]'
 						: 'border-slate-200'}"
 				>
@@ -489,20 +490,20 @@ if (allowed) {
 		</div>
 
 		{#if wellKnownJson || nowPlayingJson || atJson}
-			<div class="mt-6 grid gap-4 border-t border-[var(--fs-line)] pt-6 lg:grid-cols-3">
-				<div>
+			<div class="mt-6 grid grid-cols-1 gap-4 border-t border-[var(--fs-line)] pt-6 lg:grid-cols-3">
+				<div class="min-w-0">
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">
 						/.well-known/fediscrobble
 					</h3>
 					<pre
 						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{wellKnownJson}</pre>
 				</div>
-				<div>
+				<div class="min-w-0">
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/now-playing</h3>
 					<pre
 						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{nowPlayingJson}</pre>
 				</div>
-				<div>
+				<div class="min-w-0">
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/at?ts=...</h3>
 					<pre
 						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{atJson}</pre>

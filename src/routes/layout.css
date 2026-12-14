@@ -44,6 +44,7 @@ html {
 
 body {
 	min-height: 100dvh;
+	overflow-x: clip;
 	background-color: var(--fs-bg);
 	background-image:
 		radial-gradient(
@@ -115,6 +116,8 @@ body {
 
 /* Inputs & buttons with >= 3:1 control boundary contrast */
 .fs-input {
+	max-width: 100%;
+	min-width: 0;
 	background-color: #0d1118;
 	border: 1px solid var(--fs-control-border);
 	border-radius: 0.625rem;
@@ -125,6 +128,10 @@ body {
 	transition:
 		border-color 160ms var(--fs-ease),
 		box-shadow 160ms var(--fs-ease);
+}
+
+select.fs-input {
+	text-overflow: ellipsis;
 }
 
 .fs-input::placeholder {

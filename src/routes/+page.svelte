@@ -193,24 +193,26 @@
 	{#if data.user}
 		<section class="fs-panel-warm mb-10 p-5 sm:p-7">
 			<div class="flex flex-wrap items-start justify-between gap-5">
-				<div class="flex items-center gap-4">
+				<div class="flex min-w-0 items-center gap-4">
 					{#if data.user.avatarUrl}
 						<img
 							src={data.user.avatarUrl}
 							alt={data.user.displayName}
-							class="h-14 w-14 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/35"
+							class="h-14 w-14 shrink-0 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/35"
 						/>
 					{:else}
 						<div
-							class="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-xl font-bold text-[var(--fs-accent)]"
+							class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-xl font-bold text-[var(--fs-accent)]"
 						>
 							{data.user.username.slice(0, 1).toUpperCase()}
 						</div>
 					{/if}
-					<div>
-						<h1 class="fs-display">Welcome back, {data.user.displayName || data.user.username}</h1>
-						<p class="fs-body mt-1 text-[var(--fs-muted)]">
-							Connected as <span class="font-medium text-[var(--fs-accent)]">
+					<div class="min-w-0">
+						<h1 class="fs-display break-words">
+							Welcome back, {data.user.displayName || data.user.username}
+						</h1>
+						<p class="fs-body mt-1 break-words text-[var(--fs-muted)]">
+							Connected as <span class="font-medium break-all text-[var(--fs-accent)]">
 								{data.user.handle}
 							</span>
 							via {data.user.instanceDomain}
@@ -218,7 +220,7 @@
 					</div>
 				</div>
 
-				<div class="flex flex-wrap items-center gap-3">
+				<div class="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
 					<label for="default-vis" class="fs-meta font-medium text-[var(--fs-muted)]">
 						Default play scope
 					</label>
@@ -227,15 +229,15 @@
 						disabled={savingVis}
 						value={data.user.defaultVisibility}
 						onchange={(e) => updateVisibility(e.currentTarget.value)}
-						class="fs-input fs-meta py-1.5"
+						class="fs-input fs-meta w-full max-w-full min-w-0 py-1.5 sm:w-auto"
 					>
 						<option value="public">Public (club charts &amp; relay)</option>
 						<option value="unlisted">
-							Unlisted (profile, friends &amp; direct API/pills — hidden from Club)
+							Unlisted (profile, friends &amp; pills — hidden from Club)
 						</option>
-						<option value="followers">Followers only (private circle · approval required)</option>
+						<option value="followers">Followers only (private · approval required)</option>
 					</select>
-					<a href={resolve('/settings')} class="fs-btn-ghost">Settings</a>
+					<a href={resolve('/settings')} class="fs-btn-ghost shrink-0">Settings</a>
 				</div>
 			</div>
 			{#if visError}
@@ -245,12 +247,12 @@
 			<div
 				class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
 			>
-				<div class="max-w-2xl">
+				<div class="max-w-2xl min-w-0">
 					<h2 class="fs-body font-semibold text-[var(--fs-ink)]">Connect your music players</h2>
 					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
 						Point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler, or Plex at
-						<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code> with your personal
-						ListenBrainz token.
+						<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
+						personal ListenBrainz token.
 					</p>
 				</div>
 
@@ -300,12 +302,12 @@
 					>
 						{generatedToken}
 					</code>
-					<div class="fs-meta mt-3 grid gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
-						<p>
+					<div class="fs-meta mt-3 grid grid-cols-1 gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
+						<p class="min-w-0 break-all">
 							ListenBrainz API URL:
 							<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
 						</p>
-						<p class="truncate">
+						<p class="min-w-0 truncate">
 							Plex webhook:
 							<code class="font-mono text-[var(--fs-ink)]">
 								{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
@@ -318,7 +320,7 @@
 	{:else}
 		<section id="join" class="fs-panel-warm relative mb-10 overflow-hidden p-6 sm:p-8">
 			<div class="flex items-center justify-between gap-8">
-				<div class="max-w-2xl">
+				<div class="max-w-2xl min-w-0">
 					<h1 class="fs-display">Share what you spin across the Fediverse</h1>
 					<p class="fs-body mt-3 max-w-[60ch] text-[var(--fs-muted)]">
 						Scrobble from Pano Scrobbler, Spotify, Navidrome, or Plex using your existing Mastodon,
@@ -377,9 +379,9 @@
 		</section>
 	{/if}
 
-	<div class="grid gap-10 lg:grid-cols-12">
+	<div class="grid grid-cols-1 gap-10 lg:grid-cols-12">
 		<!-- Left Column: Live Just Played Stream -->
-		<section class="lg:col-span-5">
+		<section class="min-w-0 lg:col-span-5">
 			<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 				<div>
 					<h2 class="fs-h2">Just played</h2>
@@ -457,7 +459,7 @@
 		</section>
 
 		<!-- Right Column: Weekly Club Charts & Members -->
-		<section class="space-y-10 lg:col-span-7">
+		<section class="min-w-0 space-y-10 lg:col-span-7">
 			<div>
 				<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
 					<h2 class="fs-h2">This week in the club</h2>
@@ -476,7 +478,7 @@
 				{#if data.discovery.topAlbums.length > 0}
 					<div class="mb-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
 						{#each data.discovery.topAlbums as album (album.releaseId)}
-							<div class="group flex flex-col">
+							<div class="group flex min-w-0 flex-col">
 								<AlbumArt
 									src={album.coverUrl}
 									alt={`${album.artistName} · ${album.albumName}`}
@@ -689,7 +691,7 @@
 					>
 						{#each data.recentUsers as listener (listener.username)}
 							<li
-								class="border-b border-[var(--fs-line)] last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0"
+								class="min-w-0 border-b border-[var(--fs-line)] last:border-b-0 sm:odd:border-r sm:[&:nth-last-child(-n+2)]:border-b-0"
 							>
 								<a
 									href={resolve('/users/[identifier]', { identifier: listener.username })}
@@ -727,7 +729,7 @@
 <dialog
 	bind:this={rotateDialog}
 	aria-labelledby="home-rotate-title"
-	class="fs-panel m-auto max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
+	class="fs-panel m-auto w-[calc(100%-2rem)] max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
 >
 	<h2 id="home-rotate-title" class="fs-h2">Rotate scrobble token?</h2>
 	<p class="fs-body mt-2 text-[var(--fs-muted)]">

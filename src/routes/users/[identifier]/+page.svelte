@@ -520,8 +520,8 @@
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		</div>
 
-		<div class="mt-6 grid gap-10 lg:grid-cols-12">
-			<div class="lg:col-span-7">
+		<div class="mt-6 grid grid-cols-1 gap-10 lg:grid-cols-12">
+			<div class="min-w-0 lg:col-span-7">
 				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top albums</h3>
 				{#if data.stats.topAlbums.length === 0}
 					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
@@ -530,7 +530,7 @@
 				{:else}
 					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{#each data.stats.topAlbums as album (album.releaseId)}
-							<div class="flex flex-col">
+							<div class="flex min-w-0 flex-col">
 								<AlbumArt
 									src={album.coverUrl}
 									alt=""
@@ -556,7 +556,7 @@
 				{/if}
 			</div>
 
-			<div class="lg:col-span-5">
+			<div class="min-w-0 lg:col-span-5">
 				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top artists</h3>
 				{#if data.stats.topArtists.length === 0}
 					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">No artist spins yet.</div>
@@ -827,8 +827,8 @@
 			{/if}
 		</div>
 
-		<div class="fs-panel grid gap-8 p-6 lg:grid-cols-12">
-			<div class="lg:col-span-6">
+		<div class="fs-panel grid grid-cols-1 gap-8 p-6 lg:grid-cols-12">
+			<div class="min-w-0 lg:col-span-6">
 				<img
 					src={collageImageUrl}
 					alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
@@ -836,7 +836,7 @@
 					loading="lazy"
 				/>
 			</div>
-			<div class="space-y-5 lg:col-span-6">
+			<div class="min-w-0 space-y-5 lg:col-span-6">
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
 					<div class="fs-meta flex items-center gap-3">

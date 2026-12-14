@@ -286,11 +286,11 @@
 			</p>
 		{:else}
 			<div
-				class="mt-6 grid gap-5 border-t border-[var(--fs-line)] pt-6 sm:grid-cols-2 lg:grid-cols-3"
+				class="mt-6 grid grid-cols-1 gap-5 border-t border-[var(--fs-line)] pt-6 sm:grid-cols-2 lg:grid-cols-3"
 			>
 				{#each data.feed.listeningRoom as item (item.actorId)}
 					{@const localUser = extractLocalUsername(item.uri, item.isLocal)}
-					<div class="flex items-center gap-4">
+					<div class="flex min-w-0 items-center gap-4">
 						<AlbumArt
 							src={item.coverUrl}
 							alt={item.albumName || item.trackName}
@@ -327,8 +327,8 @@
 		{/if}
 	</section>
 
-	<div class="mt-10 grid gap-10 lg:grid-cols-12">
-		<section class="lg:col-span-7">
+	<div class="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-12">
+		<section class="min-w-0 lg:col-span-7">
 			<h2 class="fs-h2 mb-4">Recent spins from friends</h2>
 			{#if data.feed.recentPlays.length === 0}
 				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
@@ -384,7 +384,7 @@
 			{/if}
 		</section>
 
-		<aside class="space-y-8 lg:col-span-5">
+		<aside class="min-w-0 space-y-8 lg:col-span-5">
 			{#if data.feed.pendingFollowerRequests.length > 0 || data.feed.followers.length > 0}
 				<section class="fs-panel p-5">
 					<h2 class="fs-h2">

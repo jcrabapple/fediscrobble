@@ -631,8 +631,8 @@
 			hidden={activeTab !== 'privacy'}
 			class="space-y-8 p-6"
 		>
-			<section class="grid gap-6 md:grid-cols-2">
-				<div>
+			<section class="grid grid-cols-1 gap-6 md:grid-cols-2">
+				<div class="min-w-0">
 					<h2 class="fs-h2">Privacy &amp; follow approval</h2>
 					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 						Choose who can see new scrobbles by default. Switching to
@@ -818,9 +818,9 @@
 			aria-labelledby="settings-tab-collage"
 			tabindex="0"
 			hidden={activeTab !== 'collage'}
-			class="grid gap-8 p-6 lg:grid-cols-12"
+			class="grid grid-cols-1 gap-8 p-6 lg:grid-cols-12"
 		>
-			<div class="lg:col-span-6">
+			<div class="min-w-0 lg:col-span-6">
 				<img
 					src={collageImageUrl}
 					alt={`${collageSize}x${collageSize} top albums collage for ${data.account.handle}`}
@@ -828,7 +828,7 @@
 					loading="lazy"
 				/>
 			</div>
-			<div class="space-y-6 lg:col-span-6">
+			<div class="min-w-0 space-y-6 lg:col-span-6">
 				<div>
 					<h2 class="fs-h2">Album cover collage</h2>
 					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
@@ -981,7 +981,7 @@
 				</p>
 				<div class="mt-3 flex flex-wrap items-center gap-2.5">
 					<code
-						class="fs-meta rounded-lg bg-[#090c11] px-3.5 py-2 font-mono text-[var(--fs-accent)]"
+						class="fs-meta rounded-lg bg-[#090c11] px-3.5 py-2 font-mono break-all text-[var(--fs-accent)]"
 					>
 						{shortProfileUrl}
 					</code>
@@ -1089,9 +1089,9 @@
 			aria-labelledby="settings-tab-portability"
 			tabindex="0"
 			hidden={activeTab !== 'portability'}
-			class="grid gap-8 p-6 md:grid-cols-2"
+			class="grid grid-cols-1 gap-8 p-6 md:grid-cols-2"
 		>
-			<div>
+			<div class="min-w-0">
 				<h2 class="fs-h2">Import Last.fm history</h2>
 				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 					Bring your historical plays into FediScrobble quietly without flooding followers (up to
@@ -1222,9 +1222,9 @@
 			aria-labelledby="settings-tab-bridges"
 			tabindex="0"
 			hidden={activeTab !== 'bridges'}
-			class="grid gap-8 p-6 md:grid-cols-2"
+			class="grid grid-cols-1 gap-8 p-6 md:grid-cols-2"
 		>
-			<div>
+			<div class="min-w-0">
 				<h2 class="fs-h2">ATProto &amp; teal.fm bridge</h2>
 				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 					Two-way sync between <code>fm.teal.feed.play</code> /

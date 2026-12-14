@@ -183,7 +183,7 @@
 		</nav>
 	</header>
 
-	<div id="main-content" class="flex-1">
+	<div id="main-content" class="min-w-0 flex-1">
 		{@render children()}
 	</div>
 

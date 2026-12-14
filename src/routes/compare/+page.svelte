@@ -102,8 +102,10 @@
 				</div>
 			</div>
 
-			<div class="mt-8 grid gap-10 border-t border-[var(--fs-line)] pt-8 lg:grid-cols-12">
-				<div class="lg:col-span-6">
+			<div
+				class="mt-8 grid grid-cols-1 gap-10 border-t border-[var(--fs-line)] pt-8 lg:grid-cols-12"
+			>
+				<div class="min-w-0 lg:col-span-6">
 					<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
 						<h3 class="fs-h2">Shared artists</h3>
 						<p class="fs-meta flex items-center gap-3 text-[var(--fs-muted)]">
@@ -161,7 +163,7 @@
 					{/if}
 				</div>
 
-				<div class="lg:col-span-6">
+				<div class="min-w-0 lg:col-span-6">
 					<h3 class="fs-h2 mb-4">
 						Fresh picks from {data.comparison.actorB.displayName || data.comparison.actorB.handle}
 					</h3>
