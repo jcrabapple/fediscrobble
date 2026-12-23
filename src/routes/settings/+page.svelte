@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import type { PageData } from './$types';
 
@@ -63,7 +64,6 @@
 	let migrationStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	// Confirmation dialog state
-	let confirmDialogEl = $state<HTMLDialogElement | null>(null);
 	let confirmAction = $state<{
 		title: string;
 		body: string;
@@ -106,11 +106,9 @@
 
 	function openConfirm(opts: NonNullable<typeof confirmAction>) {
 		confirmAction = opts;
-		confirmDialogEl?.showModal();
 	}
 
 	function closeConfirm() {
-		confirmDialogEl?.close();
 		confirmAction = null;
 	}
 
@@ -1445,24 +1443,12 @@
 		</div>
 	</div>
 
-	<dialog
-		bind:this={confirmDialogEl}
-		aria-labelledby="confirm-dialog-title"
-		class="fs-panel m-auto max-w-md p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
-	>
-		{#if confirmAction}
-			<h2 id="confirm-dialog-title" class="fs-h2">{confirmAction.title}</h2>
-			<p class="fs-body mt-2 text-[var(--fs-muted)]">{confirmAction.body}</p>
-			<div class="mt-6 flex justify-end gap-3">
-				<button type="button" onclick={closeConfirm} class="fs-btn-ghost">Cancel</button>
-				<button
-					type="button"
-					onclick={runConfirmedAction}
-					class="fs-btn-primary bg-[var(--fs-danger)] text-[#1a0508] hover:bg-[#ff94a1]"
-				>
-					{confirmAction.confirmLabel}
-				</button>
-			</div>
-		{/if}
-	</dialog>
+	<ConfirmDialog
+		open={confirmAction !== null}
+		title={confirmAction?.title ?? ''}
+		body={confirmAction?.body ?? ''}
+		confirmLabel={confirmAction?.confirmLabel ?? 'Confirm'}
+		oncancel={closeConfirm}
+		onconfirm={runConfirmedAction}
+	/>
 </main>

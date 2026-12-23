@@ -13,7 +13,7 @@
 	--fs-surface-raised: #181f2c;
 	--fs-surface-tint: #141b27;
 	--fs-line: #232d3f;
-	--fs-control-border: #566988;
+	--fs-control-border: #6b80a3;
 
 	--fs-ink: #f4f7fb;
 	--fs-muted: #9aa7bd;
@@ -155,7 +155,7 @@ select.fs-input {
 }
 
 .fs-input:hover:not(:disabled) {
-	border-color: #566b8d;
+	border-color: #7c92b5;
 }
 
 .fs-input:focus {
@@ -223,7 +223,7 @@ select.fs-input {
 
 .fs-btn-ghost:hover:not(:disabled) {
 	background-color: #212a3b;
-	border-color: #5b7196;
+	border-color: #7c92b5;
 }
 
 .fs-btn-ghost:active:not(:disabled) {
