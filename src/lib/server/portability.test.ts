@@ -1,7 +1,8 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
-import { parseLastFmCsv } from './portability';
+import { importLastFmEntries, parseLastFmCsv } from './portability';
+import { DEFAULT_BATCH_CHUNK_SIZE } from './scrobble';
 import { POST as importLastFm } from '../../routes/api/import/lastfm/+server';
 import { GET as exportArchive } from '../../routes/api/export/+server';
 
@@ -137,5 +138,30 @@ describe('Last.fm CSV importer and ListenBrainz / ActivityStreams export', () =>
 		expect(asBody.totalItems).toBe(2);
 		expect(asBody.orderedItems[0]?.type).toBe('Listen');
 		expect(asBody.orderedItems[0]?.object.type).toBe('Audio');
+	});
+
+	it('imports 500 Last.fm entries using chunked transactions instead of one transaction per row', async () => {
+		const txSpy = vi.spyOn(db, 'transaction');
+		try {
+			const baseMs = new Date('2026-07-01T00:00:00Z').getTime();
+			const entries = Array.from({ length: 500 }, (_, i) => ({
+				artistName: `Port Artist ${i % 25}`,
+				albumName: `Port Album ${i % 50}`,
+				trackName: `Port Track ${i}`,
+				listenedAt: new Date(baseMs + i * 240_000),
+				releaseMbid: null,
+				recordingMbid: null
+			}));
+
+			const res = await importLastFmEntries(portActor.id, entries, 'public');
+			expect(res).toEqual({
+				parsed: 500,
+				imported: 500,
+				duplicates: 0
+			});
+			expect(txSpy).toHaveBeenCalledTimes(Math.ceil(entries.length / DEFAULT_BATCH_CHUNK_SIZE));
+		} finally {
+			txSpy.mockRestore();
+		}
 	});
 });
