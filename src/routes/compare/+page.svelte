@@ -1,5 +1,6 @@
 <script lang="ts">
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -18,38 +19,35 @@
 			</p>
 		</div>
 
-		<form method="GET" action="/compare" class="mt-6 grid gap-3 sm:grid-cols-12">
-			<div class="sm:col-span-4">
-				<label for="compare-a" class="sr-only">First listener</label>
+		<form method="GET" action="/compare" class="mt-6 grid items-end gap-3 sm:grid-cols-12">
+			<FormField id="compare-a" label="First listener" class="sm:col-span-4">
 				<input
 					id="compare-a"
 					type="text"
 					name="a"
 					required
 					value={data.handleA}
-					placeholder="First listener (e.g. jcrabapple)"
+					placeholder="e.g. jcrabapple"
 					class="fs-input w-full"
 				/>
-			</div>
-			<div class="sm:col-span-4">
-				<label for="compare-b" class="sr-only">Second listener</label>
+			</FormField>
+			<FormField id="compare-b" label="Second listener" class="sm:col-span-4">
 				<input
 					id="compare-b"
 					type="text"
 					name="b"
 					required
 					value={data.handleB}
-					placeholder="Second listener (e.g. @friend@music.site)"
+					placeholder="e.g. @friend@music.site"
 					class="fs-input w-full"
 				/>
-			</div>
-			<div class="sm:col-span-2">
-				<label for="compare-period" class="sr-only">Time window</label>
+			</FormField>
+			<FormField id="compare-period" label="Time window" class="sm:col-span-2">
 				<select id="compare-period" name="period" value={data.period} class="fs-input w-full">
 					<option value="30d">Last 30 days</option>
 					<option value="all">All time</option>
 				</select>
-			</div>
+			</FormField>
 			<button type="submit" class="fs-btn-primary sm:col-span-2">Compare</button>
 		</form>
 

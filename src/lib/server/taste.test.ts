@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts, releases, scrobbles } from './db/schema';
 import * as metadata from './metadata';
-import { backfillNormalizedArtistKeys, recordScrobble } from './scrobble';
+import { backfillNormalizedArtistKeys, recordScrobble, recordScrobblesBatch } from './scrobble';
 import {
 	addRotationItem,
 	computeTasteCompatibility,
@@ -534,5 +534,68 @@ describe('Taste Compatibility, Milestones/Streaks, and Current Rotation crate', 
 			dbSelectSpy.mockRestore();
 			dbAllSpy.mockRestore();
 		}
+	});
+
+	it('persists normalized_artist_key via recordScrobblesBatch for accurate SQL milestones', async () => {
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/batch_milestone_actor',
+				handle: '@batch_milestone_actor@fediscrobble.app',
+				displayName: 'Batch Milestone Actor',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		const now = new Date('2026-06-20T12:00:00Z');
+		const dayMs = 86_400_000;
+		const inputs = [
+			{
+				artistName: 'Miles Davis (Remastered)',
+				trackName: 'So What',
+				albumName: 'Kind of Blue',
+				listenedAt: new Date(now.getTime() - 2 * dayMs),
+				skipFederation: true,
+				skipStream: true
+			},
+			{
+				artistName: 'Miles Davis',
+				trackName: 'Blue in Green',
+				albumName: 'Kind of Blue',
+				listenedAt: new Date(now.getTime() - 1 * dayMs),
+				skipFederation: true,
+				skipStream: true
+			},
+			{
+				artistName: '!!!',
+				trackName: 'Pardon My Freedom',
+				albumName: 'Louden Up Now',
+				listenedAt: now,
+				skipFederation: true,
+				skipStream: true
+			}
+		];
+
+		const batchResult = await recordScrobblesBatch(actor.id, inputs);
+		expect(batchResult.recorded).toBe(3);
+
+		const storedRows = await db
+			.select({
+				artistName: scrobbles.artistName,
+				normalizedArtistKey: scrobbles.normalizedArtistKey
+			})
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, actor.id));
+		expect(storedRows).toHaveLength(3);
+		for (const row of storedRows) {
+			expect(row.normalizedArtistKey).toBe(metadata.normalizeKeyPart(row.artistName));
+		}
+
+		const stats = await getActorMilestonesAndStreaks(actor.id, false, now);
+		expect(stats.totalScrobbles).toBe(3);
+		expect(stats.uniqueArtists).toBe(2); // Miles Davis (Remastered) collapses with Miles Davis
+		expect(stats.activeDaysTotal).toBe(3);
+		expect(stats.currentStreakDays).toBe(3);
+		expect(stats.longestStreakDays).toBe(3);
 	});
 });
