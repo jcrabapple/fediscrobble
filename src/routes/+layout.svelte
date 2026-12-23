@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
+	import { announcer } from '#lib/announcer.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
@@ -183,7 +184,7 @@
 		</nav>
 	</header>
 
-	<div id="main-content" class="min-w-0 flex-1">
+	<div id="main-content" tabindex="-1" class="min-w-0 flex-1 scroll-mt-[var(--fs-header-offset)]">
 		{@render children()}
 	</div>
 
@@ -224,4 +225,9 @@
 			</div>
 		</div>
 	</footer>
+
+	<div class="sr-only">
+		<div role="status" aria-live="polite" aria-atomic="true">{announcer.polite}</div>
+		<div role="alert" aria-live="assertive" aria-atomic="true">{announcer.assertive}</div>
+	</div>
 </div>

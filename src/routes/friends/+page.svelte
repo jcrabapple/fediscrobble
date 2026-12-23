@@ -2,6 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -478,17 +479,20 @@
 				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 					Enter a local username or federated handle such as <code>@alice@scrobble.example</code>.
 				</p>
-				<form onsubmit={submitFollow} class="mt-4 flex gap-2.5">
-					<label for="follow-handle-input" class="sr-only">
-						Listener username or federated handle
-					</label>
-					<input
+				<form onsubmit={submitFollow} class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end">
+					<FormField
 						id="follow-handle-input"
-						type="text"
-						bind:value={followInput}
-						placeholder="@friend@scrobble.example"
-						class="fs-input min-w-0 flex-1"
-					/>
+						label="Listener username or federated handle"
+						class="flex-1"
+					>
+						<input
+							id="follow-handle-input"
+							type="text"
+							bind:value={followInput}
+							placeholder="@friend@scrobble.example"
+							class="fs-input w-full"
+						/>
+					</FormField>
 					<button type="submit" disabled={followLoading} class="fs-btn-primary shrink-0">
 						Follow
 					</button>
@@ -552,15 +556,19 @@
 					Pull public <code>fm.teal.feed.play</code> records from any ATProto handle straight into your
 					listening room.
 				</p>
-				<form onsubmit={pullAtProtoFriend} class="mt-4 flex gap-2.5">
-					<label for="atproto-friend-input" class="sr-only">ATProto or Bluesky handle</label>
-					<input
-						id="atproto-friend-input"
-						type="text"
-						bind:value={atprotoFriendInput}
-						placeholder="alice.bsky.social"
-						class="fs-input min-w-0 flex-1"
-					/>
+				<form
+					onsubmit={pullAtProtoFriend}
+					class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end"
+				>
+					<FormField id="atproto-friend-input" label="ATProto or Bluesky handle" class="flex-1">
+						<input
+							id="atproto-friend-input"
+							type="text"
+							bind:value={atprotoFriendInput}
+							placeholder="alice.bsky.social"
+							class="fs-input w-full"
+						/>
+					</FormField>
 					<button type="submit" disabled={atprotoLoading} class="fs-btn-ghost shrink-0">
 						Pull plays
 					</button>
@@ -583,15 +591,16 @@
 					Syndicate public ActivityPub <code>Listen</code> activities into the club feed and weekly charts.
 				</p>
 				{#if data.user.isAdmin}
-					<form onsubmit={submitRelay} class="mt-4 flex gap-2.5">
-						<label for="relay-url-input" class="sr-only">Music relay actor URL</label>
-						<input
-							id="relay-url-input"
-							type="url"
-							bind:value={relayInput}
-							placeholder="https://relay.example/actor"
-							class="fs-input min-w-0 flex-1"
-						/>
+					<form onsubmit={submitRelay} class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end">
+						<FormField id="relay-url-input" label="Music relay actor URL" class="flex-1">
+							<input
+								id="relay-url-input"
+								type="url"
+								bind:value={relayInput}
+								placeholder="https://relay.example/actor"
+								class="fs-input w-full"
+							/>
+						</FormField>
 						<button type="submit" disabled={relayLoading} class="fs-btn-ghost shrink-0">
 							Subscribe
 						</button>

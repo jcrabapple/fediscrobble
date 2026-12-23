@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import CopyButton from '#lib/components/CopyButton.svelte';
 	import ScrollableCode from '#lib/components/ScrollableCode.svelte';
+	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -11,7 +13,6 @@
 	let previewTheme = $state<'dark' | 'light'>('dark');
 	let previewArtwork = $state(true);
 	let activeSnippet = $state<'webcomponent' | 'react' | 'vue' | 'swift' | 'kotlin'>('react');
-	let copied = $state(false);
 
 	let loading = $state(false);
 	let errorMsg = $state<string | null>(null);
@@ -95,6 +96,7 @@
 	}
 
 	async function runPlayground() {
+		if (loading) return;
 		const origin = effectiveOrigin();
 		const handle = handleInput.trim().replace(/^@/, '');
 		if (!origin || !handle) return;
@@ -125,8 +127,21 @@
 			atJson = JSON.stringify(atBody, null, 2);
 			nowPlayingTrack = npRes.ok ? (npBody as NowPlayingPayload) : null;
 			atTrack = atRes.ok ? (atBody as AtPayload) : null;
+
+			const okCount = [wkRes.ok, npRes.ok, atRes.ok].filter(Boolean).length;
+			if (okCount === 3) {
+				announcePolite('Endpoint test complete. All 3 endpoints succeeded.');
+			} else if (okCount === 0) {
+				announceAssertive('Endpoint test failed. All 3 endpoints returned errors.');
+			} else {
+				const failedCount = 3 - okCount;
+				announcePolite(
+					`Endpoint test complete. ${okCount} of 3 endpoints succeeded, ${failedCount} failed.`
+				);
+			}
 		} catch (err) {
 			errorMsg = err instanceof Error ? err.message : 'Request failed';
+			announceAssertive(`Endpoint test failed: ${errorMsg}`);
 		} finally {
 			loading = false;
 		}
@@ -263,18 +278,6 @@ if (allowed) {
     }
 }`;
 	});
-
-	async function copySnippet() {
-		try {
-			await navigator.clipboard.writeText(snippetCode);
-			copied = true;
-			setTimeout(() => {
-				copied = false;
-			}, 1800);
-		} catch {
-			copied = false;
-		}
-	}
 </script>
 
 <svelte:head>
@@ -367,7 +370,7 @@ if (allowed) {
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4 pt-1 sm:col-span-3">
-				<button type="submit" disabled={loading} class="fs-btn-primary">
+				<button type="submit" aria-disabled={loading} aria-busy={loading} class="fs-btn-primary">
 					{loading ? 'Testing endpoints...' : 'Test live endpoints'}
 				</button>
 
@@ -535,9 +538,12 @@ if (allowed) {
 					Zero-dependency MIT SDK for web apps, plus single-file Swift and Kotlin clients.
 				</p>
 			</div>
-			<button type="button" onclick={copySnippet} class="fs-btn-ghost">
-				{copied ? 'Copied snippet!' : 'Copy snippet'}
-			</button>
+			<CopyButton
+				text={snippetCode}
+				label="Copy snippet"
+				copiedLabel="Copied snippet!"
+				successAnnouncement="Copied code snippet"
+			/>
 		</div>
 
 		<div role="tablist" aria-label="Client framework snippets" class="fs-tablist mt-4 px-6 sm:px-8">
