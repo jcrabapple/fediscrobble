@@ -7,6 +7,7 @@ import { actors, localAccounts } from '#lib/server/db/schema';
 import { federation, getPublicOrigin } from '#lib/server/federation';
 import '#lib/server/atproto';
 import { getSessionUser } from '#lib/server/auth';
+import { backfillNormalizedArtistKeys } from '#lib/server/scrobble';
 import { startWeeklyDigestScheduler } from '#lib/server/scheduler';
 
 const isBuildOrTest =
@@ -56,6 +57,11 @@ type GlobalWithFedifyQueue = typeof globalThis & { [FEDIFY_QUEUE_KEY]?: boolean 
 
 if (!isBuildOrTest) {
 	reconcileLocalActorsOrigin();
+	try {
+		backfillNormalizedArtistKeys();
+	} catch {
+		// Schema may not be pushed yet during initial CLI setup
+	}
 	startWeeklyDigestScheduler();
 	const g = globalThis as GlobalWithFedifyQueue;
 	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1' && !g[FEDIFY_QUEUE_KEY]) {

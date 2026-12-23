@@ -1,8 +1,13 @@
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, apiTokens, localAccounts, nowPlaying, releases, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
-import { normalizeAlbumKey, normalizeTrackKey, resolveReleaseArtwork } from './metadata';
+import {
+	normalizeAlbumKey,
+	normalizeKeyPart,
+	normalizeTrackKey,
+	resolveReleaseArtwork
+} from './metadata';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
 
 export const DEDUP_WINDOW_MS = 120_000;
@@ -161,6 +166,7 @@ interface NormalizedScrobbleInput {
 	albumName: string;
 	listenedAt: Date;
 	visibility: ScrobbleVisibility;
+	normalizedArtistKey: string;
 	normalizedTrackKey: string;
 	cleanReleaseMbid: string | null;
 	cleanRecordingMbid: string | null;
@@ -190,6 +196,7 @@ function normalizeScrobbleInput(input: ScrobbleInput, nowMs: number): Normalized
 		listenedAt = new Date(nowMs);
 	}
 	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
+	const normalizedArtistKey = normalizeKeyPart(artistName);
 	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
 	const cleanReleaseMbid = input.releaseMbid?.trim() || null;
 	const cleanRecordingMbid = input.recordingMbid?.trim() || null;
@@ -212,6 +219,7 @@ function normalizeScrobbleInput(input: ScrobbleInput, nowMs: number): Normalized
 		albumName,
 		listenedAt,
 		visibility,
+		normalizedArtistKey,
 		normalizedTrackKey,
 		cleanReleaseMbid,
 		cleanRecordingMbid,
@@ -282,6 +290,7 @@ function createScrobblePreparedStatements() {
 				trackName: sql.placeholder('trackName'),
 				artistName: sql.placeholder('artistName'),
 				albumName: sql.placeholder('albumName'),
+				normalizedArtistKey: sql.placeholder('normalizedArtistKey'),
 				normalizedTrackKey: sql.placeholder('normalizedTrackKey'),
 				recordingMbid: sql.placeholder('recordingMbid'),
 				durationMs: sql.placeholder('durationMs'),
@@ -449,6 +458,7 @@ function insertScrobbleInTx(
 		trackName: normalized.trackName,
 		artistName: normalized.artistName,
 		albumName: normalized.albumName,
+		normalizedArtistKey: normalized.normalizedArtistKey,
 		normalizedTrackKey: normalized.normalizedTrackKey,
 		recordingMbid: normalized.cleanRecordingMbid,
 		durationMs: normalized.durationMs,
@@ -862,4 +872,41 @@ export async function getProfileStats(
 		topAlbums,
 		totalScrobbles: Number(countRow?.total ?? 0)
 	};
+}
+
+/**
+ * Idempotently populates `normalized_artist_key` for existing scrobbles where the column is empty
+ * or null. Groups by distinct `artist_name` so `normalizeKeyPart` runs once per unique raw artist.
+ */
+export function backfillNormalizedArtistKeys(): number {
+	const missingCondition = or(
+		isNull(scrobbles.normalizedArtistKey),
+		eq(scrobbles.normalizedArtistKey, '')
+	);
+	const distinctArtists = db
+		.selectDistinct({ artistName: scrobbles.artistName })
+		.from(scrobbles)
+		.where(and(missingCondition, sql`trim(${scrobbles.artistName}) != ''`))
+		.all();
+
+	if (distinctArtists.length === 0) return 0;
+
+	let updated = 0;
+	db.transaction(
+		(tx) => {
+			for (const { artistName } of distinctArtists) {
+				const normalizedArtistKey = normalizeKeyPart(artistName);
+				if (!normalizedArtistKey) continue;
+				const result = tx
+					.update(scrobbles)
+					.set({ normalizedArtistKey })
+					.where(and(eq(scrobbles.artistName, artistName), missingCondition))
+					.run();
+				updated += result.changes;
+			}
+		},
+		{ behavior: 'immediate' }
+	);
+
+	return updated;
 }
