@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import CopyButton from '#lib/components/CopyButton.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -15,7 +16,6 @@
 
 	type SettingsTab = (typeof tabs)[number]['id'];
 	let activeTab = $state<SettingsTab>('privacy');
-	let copiedKey = $state<string | null>(null);
 
 	// Privacy & Players
 	let savingPrivacy = $state(false);
@@ -125,18 +125,6 @@
 			return (await res.json()) as Partial<T> & { message?: string };
 		} catch {
 			return {};
-		}
-	}
-
-	async function copyText(key: string, value: string) {
-		try {
-			await navigator.clipboard.writeText(value);
-			copiedKey = key;
-			setTimeout(() => {
-				if (copiedKey === key) copiedKey = null;
-			}, 1800);
-		} catch {
-			copiedKey = null;
 		}
 	}
 
@@ -754,13 +742,12 @@
 						</p>
 					</div>
 					<div class="flex flex-wrap items-center gap-2.5">
-						<button
-							type="button"
-							onclick={() => copyText('origin', data.publicOrigin)}
-							class="fs-btn-ghost"
-						>
-							{copiedKey === 'origin' ? 'Copied server URL' : 'Copy server URL'}
-						</button>
+						<CopyButton
+							text={data.publicOrigin}
+							label="Copy server URL"
+							copiedLabel="Copied server URL"
+							successAnnouncement="Copied server URL"
+						/>
 						<button
 							type="button"
 							disabled={generatingToken}
@@ -846,13 +833,12 @@
 							<span class="fs-meta font-medium text-[var(--fs-muted)]">
 								Personal scrobble token
 							</span>
-							<button
-								type="button"
-								onclick={() => copyText('token', generatedToken ?? '')}
-								class="fs-btn-ghost"
-							>
-								{copiedKey === 'token' ? 'Copied token!' : 'Copy token'}
-							</button>
+							<CopyButton
+								text={generatedToken}
+								label="Copy token"
+								copiedLabel="Copied token!"
+								successAnnouncement="Copied scrobble token"
+							/>
 						</div>
 						<code class="fs-meta mt-2 block font-mono break-all text-[var(--fs-accent)]">
 							{generatedToken}
@@ -1047,13 +1033,12 @@
 					>
 						{shortProfileUrl}
 					</code>
-					<button
-						type="button"
-						onclick={() => copyText('profile', shortProfileUrl)}
-						class="fs-btn-ghost"
-					>
-						{copiedKey === 'profile' ? 'Copied link!' : 'Copy profile link'}
-					</button>
+					<CopyButton
+						text={shortProfileUrl}
+						label="Copy profile link"
+						copiedLabel="Copied link!"
+						successAnnouncement="Copied profile link"
+					/>
 				</div>
 
 				<div class="mt-5 rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-4">

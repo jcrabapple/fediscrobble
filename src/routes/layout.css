@@ -185,16 +185,17 @@ select.fs-input {
 		box-shadow 160ms var(--fs-ease);
 }
 
-.fs-btn-primary:hover:not(:disabled) {
+.fs-btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
 	background-color: var(--fs-accent-hover);
 	box-shadow: 0 6px 18px -6px rgb(46 229 181 / 0.45);
 }
 
-.fs-btn-primary:active:not(:disabled) {
+.fs-btn-primary:active:not(:disabled):not([aria-disabled='true']) {
 	transform: scale(0.98);
 }
 
-.fs-btn-primary:disabled {
+.fs-btn-primary:disabled,
+.fs-btn-primary[aria-disabled='true'] {
 	opacity: 0.55;
 	cursor: not-allowed;
 }

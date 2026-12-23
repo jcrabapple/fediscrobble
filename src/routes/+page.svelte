@@ -2,7 +2,9 @@
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import { announcePolite } from '#lib/announcer.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -10,7 +12,6 @@
 	let generating = $state(false);
 	let tokenError = $state<string | null>(null);
 	let visError = $state<string | null>(null);
-	let copiedField = $state<string | null>(null);
 	let savingVis = $state(false);
 	let activeChart = $state<'artists' | 'tracks' | 'listeners'>('artists');
 	let livePaused = $state(false);
@@ -36,7 +37,10 @@
 		if (typeof window === 'undefined' || typeof EventSource === 'undefined' || livePaused) return;
 		const es = new EventSource('/api/v1/stream/listens');
 		const onListen = (ev: MessageEvent<string>) => {
-			streamError = false;
+			if (streamError) {
+				streamError = false;
+				announcePolite('Live stream reconnected');
+			}
 			try {
 				const payload = JSON.parse(ev.data) as {
 					id: string;
@@ -69,10 +73,16 @@
 			}
 		};
 		const onOpen = () => {
-			streamError = false;
+			if (streamError) {
+				streamError = false;
+				announcePolite('Live stream reconnected');
+			}
 		};
 		const onError = () => {
-			streamError = true;
+			if (!streamError) {
+				streamError = true;
+				announcePolite('Reconnecting to live stream');
+			}
 		};
 		es.addEventListener('listen', onListen);
 		es.addEventListener('open', onOpen);
@@ -98,18 +108,6 @@
 		if (!isLocal) return null;
 		const match = uri.match(/\/users\/([^/?#]+)$/);
 		return match?.[1] ? decodeURIComponent(match[1]) : null;
-	}
-
-	async function copyValue(key: string, text: string) {
-		try {
-			await navigator.clipboard.writeText(text);
-			copiedField = key;
-			setTimeout(() => {
-				if (copiedField === key) copiedField = null;
-			}, 1800);
-		} catch {
-			copiedField = null;
-		}
 	}
 
 	function requestTokenGeneration() {
@@ -276,13 +274,12 @@
 					>
 						Android app ↗
 					</a>
-					<button
-						type="button"
-						onclick={() => copyValue('origin', data.publicOrigin)}
-						class="fs-btn-ghost"
-					>
-						{copiedField === 'origin' ? 'Copied server URL' : 'Copy server URL'}
-					</button>
+					<CopyButton
+						text={data.publicOrigin}
+						label="Copy server URL"
+						copiedLabel="Copied server URL"
+						successAnnouncement="Copied server URL"
+					/>
 					<button
 						type="button"
 						onclick={requestTokenGeneration}
@@ -308,13 +305,12 @@
 						<p class="fs-meta text-[var(--fs-muted)]">
 							Save this scrobble token now. For security it is only displayed once:
 						</p>
-						<button
-							type="button"
-							onclick={() => copyValue('token', generatedToken ?? '')}
-							class="fs-btn-ghost"
-						>
-							{copiedField === 'token' ? 'Copied token!' : 'Copy token'}
-						</button>
+						<CopyButton
+							text={generatedToken}
+							label="Copy token"
+							copiedLabel="Copied token!"
+							successAnnouncement="Copied scrobble token"
+						/>
 					</div>
 					<code
 						class="fs-meta mt-2 block rounded-lg bg-[#090c11] px-3.5 py-2.5 font-mono break-all text-[var(--fs-accent)]"
@@ -428,7 +424,12 @@
 					type="button"
 					onclick={() => {
 						livePaused = !livePaused;
-						if (livePaused) streamError = false;
+						if (livePaused) {
+							streamError = false;
+							announcePolite('Live stream paused');
+						} else {
+							announcePolite('Live stream resumed');
+						}
 					}}
 					aria-pressed={livePaused}
 					class="fs-btn-ghost px-3 py-1 text-xs"
