@@ -95,6 +95,14 @@ body {
 	line-height: 1.45;
 }
 
+.fs-label {
+	display: block;
+	font-size: 0.8125rem;
+	line-height: 1.45;
+	font-weight: 500;
+	color: var(--fs-muted);
+}
+
 .fs-tabular {
 	font-variant-numeric: tabular-nums;
 }
