@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ScrollableCode from '#lib/components/ScrollableCode.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -69,6 +70,10 @@
 		{ id: 'swift', label: 'Swift (iOS)' },
 		{ id: 'kotlin', label: 'Kotlin (Android)' }
 	] as const;
+
+	let activeSnippetLabel = $derived(
+		snippetTabs.find((tab) => tab.id === activeSnippet)?.label ?? 'Starter'
+	);
 
 	function handleSnippetTabKeydown(e: KeyboardEvent, index: number) {
 		let nextIndex: number;
@@ -406,8 +411,8 @@ if (allowed) {
 								rel="noopener noreferrer"
 								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
 								'dark'
-									? 'border-[var(--fs-accent)]/40 bg-[var(--fs-accent)]/12 text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
-									: 'border-teal-600/35 bg-teal-50 text-slate-900 hover:border-teal-600'}"
+									? 'border-[var(--fs-accent)]/60 bg-[var(--fs-accent)]/12 text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
+									: 'border-teal-600 bg-teal-50 text-slate-900 hover:border-teal-700'}"
 							>
 								{#if previewArtwork && safeNowCover}
 									<img
@@ -460,7 +465,7 @@ if (allowed) {
 								class="fs-meta inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1 transition-colors duration-150 {previewTheme ===
 								'dark'
 									? 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[var(--fs-accent)]'
-									: 'border-slate-300 bg-white text-slate-800 hover:border-teal-600'}"
+									: 'border-slate-500 bg-white text-slate-800 hover:border-teal-600'}"
 							>
 								{#if previewArtwork && safeAtCover}
 									<img
@@ -495,18 +500,27 @@ if (allowed) {
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">
 						/.well-known/fediscrobble
 					</h3>
-					<pre
-						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{wellKnownJson}</pre>
+					<ScrollableCode
+						label="/.well-known/fediscrobble JSON response"
+						code={wellKnownJson ?? ''}
+						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
+					/>
 				</div>
 				<div class="min-w-0">
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/now-playing</h3>
-					<pre
-						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{nowPlayingJson}</pre>
+					<ScrollableCode
+						label="/now-playing JSON response"
+						code={nowPlayingJson ?? ''}
+						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
+					/>
 				</div>
 				<div class="min-w-0">
 					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/at?ts=...</h3>
-					<pre
-						class="fs-meta mt-2 max-h-56 overflow-auto rounded-lg bg-[#090c11] p-3 font-mono text-[var(--fs-ink)]">{atJson}</pre>
+					<ScrollableCode
+						label="/at JSON response"
+						code={atJson ?? ''}
+						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
+					/>
 				</div>
 			</div>
 		{/if}
@@ -548,8 +562,11 @@ if (allowed) {
 
 		<div id="sdk-snippet-panel" role="tabpanel" aria-labelledby={`sdk-tab-${activeSnippet}`}>
 			<div class="p-6 sm:p-8">
-				<pre
-					class="fs-meta overflow-x-auto rounded-xl bg-[#090c11] p-4 font-mono leading-relaxed text-[var(--fs-ink)]">{snippetCode}</pre>
+				<ScrollableCode
+					label={`${activeSnippetLabel} starter code`}
+					code={snippetCode}
+					class="overflow-x-auto rounded-xl p-4 leading-relaxed"
+				/>
 			</div>
 		</div>
 	</section>

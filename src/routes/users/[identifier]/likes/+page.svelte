@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import PaginationControls from '#lib/components/PaginationControls.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -79,34 +80,15 @@
 			{/each}
 		</ul>
 
-		{#if data.totalPages > 1}
-			<nav aria-label="Likes pagination" class="mt-6 flex items-center justify-between gap-4">
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				{#if data.page > 1}
-					<a href={`${profileBasePath}/likes?page=${data.page - 1}`} class="fs-btn-ghost">
-						← Previous
-					</a>
-				{:else}
-					<span aria-disabled="true" class="fs-btn-ghost pointer-events-none opacity-40">
-						← Previous
-					</span>
-				{/if}
-
-				<p class="fs-meta fs-tabular text-[var(--fs-muted)]">
-					Page {data.page} of {data.totalPages}
-				</p>
-
-				{#if data.page < data.totalPages}
-					<a href={`${profileBasePath}/likes?page=${data.page + 1}`} class="fs-btn-ghost">
-						Next →
-					</a>
-				{:else}
-					<span aria-disabled="true" class="fs-btn-ghost pointer-events-none opacity-40">
-						Next →
-					</span>
-				{/if}
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-			</nav>
-		{/if}
+		<PaginationControls
+			currentPage={data.page}
+			totalPages={data.totalPages}
+			prevHref={data.page > 1 ? `${profileBasePath}/likes?page=${data.page - 1}` : null}
+			nextHref={data.page < data.totalPages
+				? `${profileBasePath}/likes?page=${data.page + 1}`
+				: null}
+			label="Likes pagination"
+			class="mt-6"
+		/>
 	{/if}
 </main>
