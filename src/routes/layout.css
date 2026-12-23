@@ -27,6 +27,13 @@
 
 	--fs-font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
 	--fs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+	--fs-header-offset: 7.5rem;
+}
+
+@media (min-width: 768px) {
+	:root {
+		--fs-header-offset: 5rem;
+	}
 }
 
 @supports (background: linear-gradient(in oklab, white, black)) {
@@ -39,6 +46,7 @@ html {
 	background-color: var(--fs-bg);
 	color: var(--fs-ink);
 	font-family: var(--fs-font-sans);
+	scroll-padding-top: var(--fs-header-offset);
 	text-rendering: optimizeLegibility;
 }
 
@@ -85,6 +93,14 @@ body {
 .fs-meta {
 	font-size: 0.8125rem;
 	line-height: 1.45;
+}
+
+.fs-label {
+	display: block;
+	font-size: 0.8125rem;
+	line-height: 1.45;
+	font-weight: 500;
+	color: var(--fs-muted);
 }
 
 .fs-tabular {
@@ -169,16 +185,17 @@ select.fs-input {
 		box-shadow 160ms var(--fs-ease);
 }
 
-.fs-btn-primary:hover:not(:disabled) {
+.fs-btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
 	background-color: var(--fs-accent-hover);
 	box-shadow: 0 6px 18px -6px rgb(46 229 181 / 0.45);
 }
 
-.fs-btn-primary:active:not(:disabled) {
+.fs-btn-primary:active:not(:disabled):not([aria-disabled='true']) {
 	transform: scale(0.98);
 }
 
-.fs-btn-primary:disabled {
+.fs-btn-primary:disabled,
+.fs-btn-primary[aria-disabled='true'] {
 	opacity: 0.55;
 	cursor: not-allowed;
 }
@@ -331,6 +348,11 @@ select.fs-input {
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
 	outline: 2px solid var(--fs-accent);
 	outline-offset: 3px;
+	scroll-margin-top: var(--fs-header-offset);
+}
+
+#main-content {
+	scroll-margin-top: var(--fs-header-offset);
 }
 
 @media (prefers-reduced-motion: reduce) {

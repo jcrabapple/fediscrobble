@@ -972,15 +972,14 @@
 							/>
 							Enable weekly digest
 						</label>
-						<select
-							bind:value={digestSize}
-							aria-label="Weekly digest grid size"
-							class="fs-input fs-meta py-1.5"
-						>
-							<option value={3}>3x3</option>
-							<option value={4}>4x4</option>
-							<option value={5}>5x5</option>
-						</select>
+						<label class="flex items-center gap-2 text-[var(--fs-muted)]">
+							<span>Grid size</span>
+							<select bind:value={digestSize} class="fs-input fs-meta py-1.5">
+								<option value={3}>3x3</option>
+								<option value={4}>4x4</option>
+								<option value={5}>5x5</option>
+							</select>
+						</label>
 						<label class="flex items-center gap-2 text-[var(--fs-ink)]">
 							<input
 								type="checkbox"

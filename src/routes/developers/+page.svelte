@@ -91,6 +91,7 @@
 	}
 
 	async function runPlayground() {
+		if (loading) return;
 		const origin = effectiveOrigin();
 		const handle = handleInput.trim().replace(/^@/, '');
 		if (!origin || !handle) return;
@@ -364,7 +365,7 @@ if (allowed) {
 			</div>
 
 			<div class="flex flex-wrap items-center gap-4 pt-1 sm:col-span-3">
-				<button type="submit" disabled={loading} class="fs-btn-primary">
+				<button type="submit" aria-disabled={loading} aria-busy={loading} class="fs-btn-primary">
 					{loading ? 'Testing endpoints...' : 'Test live endpoints'}
 				</button>
 

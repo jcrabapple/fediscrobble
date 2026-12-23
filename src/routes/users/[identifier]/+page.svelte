@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import type { PageData } from './$types';
 
@@ -325,35 +326,32 @@
 
 		{#if showPinFeatured && data.isOwner}
 			<div class="mt-5 border-t border-[var(--fs-line)] pt-5">
-				<div class="grid gap-3 sm:grid-cols-12">
-					<div class="sm:col-span-2">
-						<label for="feat-type" class="sr-only">Featured type</label>
+				<div class="grid items-end gap-3 sm:grid-cols-12">
+					<FormField id="feat-type" label="Featured type" class="sm:col-span-2">
 						<select id="feat-type" bind:value={featType} class="fs-input w-full">
 							<option value="album">Album</option>
 							<option value="track">Track</option>
 							<option value="artist">Artist</option>
 						</select>
-					</div>
-					<div class="sm:col-span-5">
-						<label for="feat-title" class="sr-only">Featured title</label>
+					</FormField>
+					<FormField id="feat-title" label="Featured title" class="sm:col-span-5">
 						<input
 							id="feat-title"
 							type="text"
 							bind:value={featTitle}
-							placeholder="Title (e.g. Even In Arcadia)"
+							placeholder="e.g. Even In Arcadia"
 							class="fs-input w-full"
 						/>
-					</div>
-					<div class="sm:col-span-5">
-						<label for="feat-subtitle" class="sr-only">Artist or note</label>
+					</FormField>
+					<FormField id="feat-subtitle" label="Artist or note" class="sm:col-span-5">
 						<input
 							id="feat-subtitle"
 							type="text"
 							bind:value={featSubtitle}
-							placeholder="Artist or note (e.g. Sleep Token)"
+							placeholder="e.g. Sleep Token"
 							class="fs-input w-full"
 						/>
-					</div>
+					</FormField>
 				</div>
 				{#if featError}
 					<p role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">{featError}</p>
@@ -658,43 +656,43 @@
 			{/if}
 
 			{#if data.isOwner && data.rotation.length < 10}
-				<form onsubmit={addToRotation} class="fs-panel mt-5 grid gap-3 p-4 sm:grid-cols-12">
-					<div class="sm:col-span-3">
-						<label for="rot-artist" class="sr-only">Artist</label>
+				<form
+					onsubmit={addToRotation}
+					class="fs-panel mt-5 grid items-end gap-3 p-4 sm:grid-cols-12"
+				>
+					<FormField id="rot-artist" label="Artist" class="sm:col-span-3">
 						<input
 							id="rot-artist"
 							type="text"
 							bind:value={rotArtist}
 							required
 							autocapitalize="words"
-							placeholder="Artist"
+							placeholder="e.g. Sleep Token"
 							class="fs-input w-full"
 						/>
-					</div>
-					<div class="sm:col-span-4">
-						<label for="rot-album" class="sr-only">Album</label>
+					</FormField>
+					<FormField id="rot-album" label="Album" class="sm:col-span-4">
 						<input
 							id="rot-album"
 							type="text"
 							bind:value={rotAlbum}
 							required
 							autocapitalize="words"
-							placeholder="Album"
+							placeholder="e.g. Even In Arcadia"
 							class="fs-input w-full"
 						/>
-					</div>
-					<div class="sm:col-span-3">
-						<label for="rot-note" class="sr-only">Liner note (optional)</label>
+					</FormField>
+					<FormField id="rot-note" label="Liner note (optional)" class="sm:col-span-3">
 						<input
 							id="rot-note"
 							type="text"
 							bind:value={rotNote}
 							maxlength="140"
 							autocapitalize="sentences"
-							placeholder="Liner note (optional, 140 chars)"
+							placeholder="Up to 140 characters"
 							class="fs-input w-full"
 						/>
-					</div>
+					</FormField>
 					<button type="submit" disabled={rotSaving} class="fs-btn-primary sm:col-span-2">
 						Add record
 					</button>
@@ -860,16 +858,15 @@
 			<div class="min-w-0 space-y-5 lg:col-span-6">
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Album cover collage</h3>
-					<div class="fs-meta flex items-center gap-3">
-						<select
-							bind:value={collageSize}
-							aria-label="Collage grid size"
-							class="fs-input fs-meta py-1"
-						>
-							<option value={3}>3x3</option>
-							<option value={4}>4x4</option>
-							<option value={5}>5x5</option>
-						</select>
+					<div class="fs-meta flex flex-wrap items-center gap-3">
+						<label class="flex items-center gap-2 text-[var(--fs-muted)]">
+							<span>Grid size</span>
+							<select bind:value={collageSize} class="fs-input fs-meta py-1">
+								<option value={3}>3x3</option>
+								<option value={4}>4x4</option>
+								<option value={5}>5x5</option>
+							</select>
+						</label>
 						<label class="flex items-center gap-1.5 text-[var(--fs-muted)]">
 							<input
 								type="checkbox"
