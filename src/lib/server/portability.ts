@@ -2,7 +2,7 @@ import { desc, eq } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts, releases, scrobbles } from './db/schema';
 import { getPublicOrigin } from './federation';
-import { recordScrobble, type ScrobbleVisibility } from './scrobble';
+import { recordScrobblesBatch, type ScrobbleVisibility } from './scrobble';
 
 export interface LastFmTrackEntry {
 	artistName: string;
@@ -268,11 +268,9 @@ export async function importLastFmEntries(
 	entries: LastFmTrackEntry[],
 	visibility: ScrobbleVisibility = 'public'
 ): Promise<{ parsed: number; imported: number; duplicates: number }> {
-	let imported = 0;
-	let duplicates = 0;
-
-	for (const entry of entries) {
-		const res = await recordScrobble(actorId, {
+	const batch = await recordScrobblesBatch(
+		actorId,
+		entries.map((entry) => ({
 			artistName: entry.artistName,
 			albumName: entry.albumName,
 			trackName: entry.trackName,
@@ -283,18 +281,13 @@ export async function importLastFmEntries(
 			visibility,
 			skipFederation: true,
 			skipStream: true
-		});
-		if (res.status === 'recorded') {
-			imported += 1;
-		} else {
-			duplicates += 1;
-		}
-	}
+		}))
+	);
 
 	return {
 		parsed: entries.length,
-		imported,
-		duplicates
+		imported: batch.recorded,
+		duplicates: batch.duplicates
 	};
 }
 

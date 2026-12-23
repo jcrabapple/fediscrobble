@@ -5,6 +5,7 @@ import {
 	extractAuthToken,
 	findAccountByScrobbleToken,
 	recordScrobble,
+	recordScrobblesBatch,
 	type ScrobbleVisibility,
 	updateNowPlaying
 } from '#lib/server/scrobble';
@@ -230,20 +231,34 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	let lastScrobbleId: string | null = null;
 	const isImport = listenType === 'import';
 
-	for (const item of validatedItems) {
-		const result = await recordScrobble(match.actor.id, {
-			...item,
-			skipFederation: isImport,
-			skipStream: isImport
-		});
+	if (isImport) {
+		const batch = await recordScrobblesBatch(
+			match.actor.id,
+			validatedItems.map((item) => ({
+				...item,
+				skipFederation: true,
+				skipStream: true
+			}))
+		);
+		accepted = batch.recorded;
+		skipped = batch.duplicates;
+		lastScrobbleId = batch.lastScrobbleId;
+	} else {
+		for (const item of validatedItems) {
+			const result = await recordScrobble(match.actor.id, {
+				...item,
+				skipFederation: false,
+				skipStream: false
+			});
 
-		if (result.scrobbleId) {
-			lastScrobbleId = result.scrobbleId;
-		}
-		if (result.status === 'recorded') {
-			accepted += 1;
-		} else {
-			skipped += 1;
+			if (result.scrobbleId) {
+				lastScrobbleId = result.scrobbleId;
+			}
+			if (result.status === 'recorded') {
+				accepted += 1;
+			} else {
+				skipped += 1;
+			}
 		}
 	}
 

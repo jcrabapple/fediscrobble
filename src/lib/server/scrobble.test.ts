@@ -1,9 +1,17 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { db } from './db';
-import { actors, localAccounts } from './db/schema';
+import { db, fedifySqlite } from './db';
+import { actors, localAccounts, releases, scrobbles } from './db/schema';
 import { generateScrobbleToken, hashScrobbleToken } from './auth';
-import { getProfileStats, recordScrobble, updateNowPlaying } from './scrobble';
+import {
+	BatchScrobbleError,
+	DEFAULT_BATCH_CHUNK_SIZE,
+	getProfileStats,
+	recordScrobble,
+	recordScrobblesBatch,
+	updateNowPlaying
+} from './scrobble';
+import { normalizeAlbumKey } from './metadata';
 import { GET as validateToken } from '../../routes/1/validate-token/+server';
 import { POST as submitListens } from '../../routes/1/submit-listens/+server';
 import { POST as plexWebhook } from '../../routes/api/webhooks/plex/+server';
@@ -228,5 +236,349 @@ describe('ListenBrainz v1 & Plex endpoints', () => {
 			.from(localAccounts)
 			.where(eq(localAccounts.actorId, testActorId));
 		expect(acc.username).toBe('testlistener');
+	});
+
+	it('rejects invalid ListenBrainz import payloads before mutating the database', async () => {
+		const beforeRows = await db
+			.select({ id: scrobbles.id })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, testActorId));
+
+		const badReq = new Request('https://fediscrobble.app/1/submit-listens', {
+			method: 'POST',
+			headers: {
+				Authorization: `Token ${testToken}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({
+				listen_type: 'import',
+				payload: [
+					{
+						listened_at: Math.floor(new Date('2026-12-06T10:00:00Z').getTime() / 1000),
+						track_metadata: {
+							artist_name: 'Valid Artist',
+							track_name: 'Should Not Be Inserted'
+						}
+					},
+					{
+						listened_at: Math.floor(new Date('2026-12-06T10:05:00Z').getTime() / 1000),
+						track_metadata: {
+							artist_name: '   ',
+							track_name: 'Missing Artist'
+						}
+					}
+				]
+			})
+		});
+
+		const badRes = await submitListens({
+			request: badReq,
+			url: new URL(badReq.url)
+		} as Parameters<typeof submitListens>[0]);
+		expect(badRes.status).toBe(400);
+
+		const afterRows = await db
+			.select({ id: scrobbles.id })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, testActorId));
+		expect(afterRows.length).toBe(beforeRows.length);
+	});
+
+	it('routes ListenBrainz import through chunked transactions and returns accepted, skipped, and recording_msid', async () => {
+		const txSpy = vi.spyOn(db, 'transaction');
+		try {
+			const baseSec = Math.floor(new Date('2026-11-01T00:00:00Z').getTime() / 1000);
+			const payload = Array.from({ length: 25 }, (_, i) => ({
+				listened_at: baseSec + i * 300,
+				track_metadata: {
+					artist_name: 'Batch LB Artist',
+					track_name: `Batch LB Track ${i}`,
+					release_name: 'Batch LB Album'
+				}
+			}));
+			// Add an intra-batch duplicate of item 0
+			payload.push({
+				listened_at: baseSec + 45,
+				track_metadata: {
+					artist_name: 'Batch LB Artist',
+					track_name: 'Batch LB Track 0 (Remastered)',
+					release_name: 'Batch LB Album'
+				}
+			});
+
+			const req = new Request('https://fediscrobble.app/1/submit-listens', {
+				method: 'POST',
+				headers: {
+					Authorization: `Token ${testToken}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ listen_type: 'import', payload })
+			});
+
+			const res = await submitListens({
+				request: req,
+				url: new URL(req.url)
+			} as Parameters<typeof submitListens>[0]);
+			expect(res.status).toBe(200);
+			const body = (await res.json()) as {
+				status: string;
+				accepted: number;
+				skipped: number;
+				recording_msid: string | null;
+			};
+			expect(body).toMatchObject({ status: 'ok', accepted: 25, skipped: 1 });
+			expect(body.recording_msid).toBeTruthy();
+			expect(txSpy).toHaveBeenCalledTimes(Math.ceil(payload.length / DEFAULT_BATCH_CHUNK_SIZE));
+		} finally {
+			txSpy.mockRestore();
+		}
+	});
+});
+
+describe('chunked batch scrobble ingestion', () => {
+	it('handles intra-batch dedup, cross-chunk dedup, short-track scaled dedup, and URI uniqueness', async () => {
+		const baseMs = new Date('2026-10-01T10:00:00Z').getTime();
+		const batch = await recordScrobblesBatch(
+			testActorId,
+			[
+				// Row 0: base track
+				{
+					artistName: 'Batch Dedup Artist',
+					trackName: 'Signal',
+					albumName: 'Transmission',
+					listenedAt: new Date(baseMs),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 1: intra-chunk duplicate (within +/- 120s, edition suffix stripped)
+				{
+					artistName: 'Batch Dedup Artist',
+					trackName: 'Signal (Deluxe)',
+					albumName: 'Transmission',
+					listenedAt: new Date(baseMs + 60_000),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 2: short track play 1 (30s duration -> 24s dedup window)
+				{
+					artistName: 'Batch Short Band',
+					trackName: 'Blink',
+					durationMs: 30_000,
+					listenedAt: new Date(baseMs + 300_000),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 3 (chunk 2): cross-chunk duplicate of Row 0
+				{
+					artistName: 'Batch Dedup Artist',
+					trackName: 'Signal',
+					albumName: 'Transmission',
+					listenedAt: new Date(baseMs + 90_000),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 4 (chunk 2): short track repeat 35s later -> recorded because window is 24s
+				{
+					artistName: 'Batch Short Band',
+					trackName: 'Blink',
+					durationMs: 30_000,
+					listenedAt: new Date(baseMs + 335_000),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 5 (chunk 2): short track duplicate 10s later -> skipped because within 24s
+				{
+					artistName: 'Batch Short Band',
+					trackName: 'Blink',
+					durationMs: 30_000,
+					listenedAt: new Date(baseMs + 345_000),
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 6 (chunk 3): apActivityUri & atprotoUri uniqueness
+				{
+					artistName: 'URI Artist',
+					trackName: 'URI Track 1',
+					listenedAt: new Date(baseMs + 600_000),
+					apActivityUri: 'https://remote.example/activities/batch-1',
+					atprotoUri: 'at://did:plc:batch/fm.teal.alpha.feed.play/1',
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 7 (chunk 3): duplicate by apActivityUri even with far timestamp
+				{
+					artistName: 'URI Artist',
+					trackName: 'URI Track 2',
+					listenedAt: new Date(baseMs + 900_000),
+					apActivityUri: 'https://remote.example/activities/batch-1',
+					skipFederation: true,
+					skipStream: true
+				},
+				// Row 8 (chunk 3): duplicate by atprotoUri even with far timestamp
+				{
+					artistName: 'URI Artist',
+					trackName: 'URI Track 3',
+					listenedAt: new Date(baseMs + 1_200_000),
+					atprotoUri: 'at://did:plc:batch/fm.teal.alpha.feed.play/1',
+					skipFederation: true,
+					skipStream: true
+				}
+			],
+			{ chunkSize: 3 }
+		);
+
+		expect(batch.recorded).toBe(4);
+		expect(batch.duplicates).toBe(5);
+		expect(batch.results.map((r) => r.status)).toEqual([
+			'recorded',
+			'duplicate',
+			'recorded',
+			'duplicate',
+			'recorded',
+			'duplicate',
+			'recorded',
+			'duplicate',
+			'duplicate'
+		]);
+		expect(batch.results[1]?.scrobbleId).toBe(batch.results[0]?.scrobbleId);
+		expect(batch.results[3]?.scrobbleId).toBe(batch.results[0]?.scrobbleId);
+		expect(batch.results[7]?.scrobbleId).toBe(batch.results[6]?.scrobbleId);
+		expect(batch.results[8]?.scrobbleId).toBe(batch.results[6]?.scrobbleId);
+	});
+
+	it('reuses cached release lookups within a chunk and preserves release mbid backfill', async () => {
+		const baseMs = new Date('2026-10-02T10:00:00Z').getTime();
+		const mbid = '99999999-aaaa-bbbb-cccc-dddddddddddd';
+
+		const batch = await recordScrobblesBatch(
+			testActorId,
+			[
+				{
+					artistName: 'Backfill Band',
+					trackName: 'Track One',
+					albumName: 'Backfill Album',
+					releaseMbid: null,
+					listenedAt: new Date(baseMs),
+					skipFederation: true,
+					skipStream: true
+				},
+				{
+					artistName: 'Backfill Band',
+					trackName: 'Track Two',
+					albumName: 'Backfill Album',
+					releaseMbid: mbid,
+					listenedAt: new Date(baseMs + 300_000),
+					skipFederation: true,
+					skipStream: true
+				}
+			],
+			{ chunkSize: 10 }
+		);
+
+		expect(batch.recorded).toBe(2);
+		expect(batch.results[0]?.releaseId).toBeTruthy();
+		expect(batch.results[0]?.releaseId).toBe(batch.results[1]?.releaseId);
+
+		const [rel] = await db
+			.select()
+			.from(releases)
+			.where(eq(releases.normalizedKey, normalizeAlbumKey('Backfill Band', 'Backfill Album')))
+			.limit(1);
+		expect(rel?.mbid).toBe(mbid);
+	});
+
+	it('executes at most Math.ceil(rows / chunkSize) transactions instead of one per row', async () => {
+		const txSpy = vi.spyOn(db, 'transaction');
+		try {
+			const rowCount = 450;
+			const chunkSize = 150;
+			const baseMs = new Date('2026-09-01T00:00:00Z').getTime();
+			const inputs = Array.from({ length: rowCount }, (_, i) => ({
+				artistName: `TxCount Artist ${i % 10}`,
+				albumName: `TxCount Album ${i % 20}`,
+				trackName: `TxCount Track ${i}`,
+				listenedAt: new Date(baseMs + i * 240_000),
+				skipFederation: true,
+				skipStream: true
+			}));
+
+			const batch = await recordScrobblesBatch(testActorId, inputs, { chunkSize });
+			expect(batch.recorded).toBe(rowCount);
+			expect(batch.duplicates).toBe(0);
+			expect(txSpy).toHaveBeenCalledTimes(Math.ceil(rowCount / chunkSize));
+		} finally {
+			txSpy.mockRestore();
+		}
+	});
+
+	it('reports row-level failure details and rolls back the chunk on database constraint errors', async () => {
+		const nonexistentActorId = '00000000-0000-0000-0000-000000000000';
+		let caught: unknown;
+		try {
+			await recordScrobblesBatch(nonexistentActorId, [
+				{
+					artistName: 'Ghost Artist',
+					trackName: 'Ghost Track',
+					listenedAt: new Date('2026-10-03T10:00:00Z'),
+					skipFederation: true,
+					skipStream: true
+				}
+			]);
+		} catch (err) {
+			caught = err;
+		}
+
+		expect(caught).toBeInstanceOf(BatchScrobbleError);
+		const batchErr = caught as BatchScrobbleError;
+		expect(batchErr.rowIndex).toBe(0);
+		expect(batchErr.artistName).toBe('Ghost Artist');
+		expect(batchErr.trackName).toBe('Ghost Track');
+		expect(batchErr.message).toContain('row 0');
+	});
+
+	it('yields between chunks so concurrent live scrobbles and fedifySqlite writes succeed without SQLITE_BUSY', async () => {
+		fedifySqlite.exec(
+			'CREATE TABLE IF NOT EXISTS fedify_concurrency_test (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)'
+		);
+
+		const baseMs = new Date('2026-08-01T00:00:00Z').getTime();
+		const inputs = Array.from({ length: 600 }, (_, i) => ({
+			artistName: `Concurrent Artist ${i % 15}`,
+			albumName: `Concurrent Album ${i % 30}`,
+			trackName: `Concurrent Track ${i}`,
+			listenedAt: new Date(baseMs + i * 240_000),
+			skipFederation: true,
+			skipStream: true
+		}));
+
+		let liveWriteCompletedBeforeBatchFinished = false;
+		let batchFinished = false;
+
+		const batchPromise = recordScrobblesBatch(testActorId, inputs, { chunkSize: 100 }).then(
+			(res) => {
+				batchFinished = true;
+				return res;
+			}
+		);
+
+		const concurrentPromise = (async () => {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const liveRes = await recordScrobble(testActorId, {
+				artistName: 'Live Interleaved Artist',
+				trackName: 'Live Interleaved Track',
+				listenedAt: new Date('2026-08-15T12:00:00Z'),
+				skipFederation: true,
+				skipStream: true
+			});
+			expect(liveRes.status).toBe('recorded');
+			fedifySqlite.prepare('INSERT INTO fedify_concurrency_test (payload) VALUES (?)').run('ok');
+			if (!batchFinished) {
+				liveWriteCompletedBeforeBatchFinished = true;
+			}
+		})();
+
+		const [batchResult] = await Promise.all([batchPromise, concurrentPromise]);
+		expect(batchResult.recorded).toBe(600);
+		expect(liveWriteCompletedBeforeBatchFinished).toBe(true);
 	});
 });
