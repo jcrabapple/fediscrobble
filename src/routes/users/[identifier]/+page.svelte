@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -134,7 +135,9 @@
 
 	async function addToRotation(e: SubmitEvent) {
 		e.preventDefault();
-		if (!rotArtist.trim() || !rotAlbum.trim()) return;
+		const artistName = rotArtist.trim();
+		const albumName = rotAlbum.trim();
+		if (!artistName || !albumName) return;
 		rotSaving = true;
 		rotMsg = null;
 		try {
@@ -142,22 +145,29 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					artistName: rotArtist.trim(),
-					albumName: rotAlbum.trim(),
+					artistName,
+					albumName,
 					note: rotNote.trim()
 				})
 			});
 			const body = (await res.json().catch(() => ({}))) as { message?: string };
 			if (!res.ok) {
-				rotMsg = { text: body.message || `Add failed (${res.status})`, isError: true };
+				const msg = body.message || `Add failed (${res.status})`;
+				rotMsg = { text: msg, isError: true };
+				announceAssertive(msg);
 				return;
 			}
 			rotArtist = '';
 			rotAlbum = '';
 			rotNote = '';
+			const msg = `Added ${albumName} by ${artistName} to rotation.`;
+			rotMsg = { text: msg, isError: false };
+			announcePolite(msg);
 			await invalidateAll();
 		} catch (err) {
-			rotMsg = { text: err instanceof Error ? err.message : 'Network error', isError: true };
+			const msg = err instanceof Error ? err.message : 'Network error';
+			rotMsg = { text: msg, isError: true };
+			announceAssertive(msg);
 		} finally {
 			rotSaving = false;
 		}
@@ -165,6 +175,7 @@
 
 	async function removeFromRotation(id: string) {
 		rotMsg = null;
+		const item = data.rotation.find((entry) => entry.id === id);
 		try {
 			const res = await fetch('/api/rotation', {
 				method: 'DELETE',
@@ -172,12 +183,21 @@
 				body: JSON.stringify({ id })
 			});
 			if (!res.ok) {
-				rotMsg = { text: `Remove failed (${res.status})`, isError: true };
+				const msg = `Remove failed (${res.status})`;
+				rotMsg = { text: msg, isError: true };
+				announceAssertive(msg);
 				return;
 			}
+			const msg = item
+				? `Removed ${item.albumName} by ${item.artistName} from rotation.`
+				: 'Removed album from rotation.';
+			rotMsg = { text: msg, isError: false };
+			announcePolite(msg);
 			await invalidateAll();
 		} catch (err) {
-			rotMsg = { text: err instanceof Error ? err.message : 'Network error', isError: true };
+			const msg = err instanceof Error ? err.message : 'Network error';
+			rotMsg = { text: msg, isError: true };
+			announceAssertive(msg);
 		}
 	}
 </script>
@@ -679,16 +699,16 @@
 						Add record
 					</button>
 				</form>
-				{#if rotMsg}
-					<p
-						role={rotMsg.isError ? 'alert' : 'status'}
-						class="fs-meta mt-2 {rotMsg.isError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{rotMsg.text}
-					</p>
-				{/if}
+			{/if}
+
+			{#if data.isOwner && rotMsg}
+				<p
+					class="fs-meta mt-2 {rotMsg.isError
+						? 'text-[var(--fs-danger)]'
+						: 'text-[var(--fs-accent)]'}"
+				>
+					{rotMsg.text}
+				</p>
 			{/if}
 		</section>
 	{/if}
