@@ -196,6 +196,7 @@ export const scrobbles = sqliteTable(
 		trackName: text('track_name').notNull(),
 		artistName: text('artist_name').notNull(),
 		albumName: text('album_name').notNull().default(''),
+		normalizedArtistKey: text('normalized_artist_key').notNull().default(''),
 		normalizedTrackKey: text('normalized_track_key').notNull(),
 		recordingMbid: text('recording_mbid'),
 		durationMs: integer('duration_ms'),
@@ -207,6 +208,14 @@ export const scrobbles = sqliteTable(
 	},
 	(table) => [
 		index('scrobbles_actor_time_idx').on(table.actorId, table.listenedAt),
+		index('scrobbles_actor_vis_time_idx').on(table.actorId, table.visibility, table.listenedAt),
+		index('scrobbles_actor_vis_artist_time_idx').on(
+			table.actorId,
+			table.visibility,
+			table.normalizedArtistKey,
+			table.listenedAt
+		),
+		index('scrobbles_actor_vis_release_idx').on(table.actorId, table.visibility, table.releaseId),
 		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
 		index('scrobbles_vis_time_idx').on(table.visibility, table.listenedAt),
 		index('scrobbles_release_idx').on(table.releaseId),

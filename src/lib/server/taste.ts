@@ -293,17 +293,7 @@ export async function computeTasteCompatibility(
 	};
 }
 
-function utcDayKey(date: Date): string {
-	return date.toISOString().slice(0, 10);
-}
-
-function diffUtcDays(dayA: string, dayB: string): number {
-	const a = Date.parse(`${dayA}T00:00:00Z`);
-	const b = Date.parse(`${dayB}T00:00:00Z`);
-	return Math.round((a - b) / 86_400_000);
-}
-
-export async function getActorMilestonesAndStreaks(
+export function getActorMilestonesAndStreaks(
 	actorId: string,
 	includeFollowersOnly = false,
 	now = new Date()
@@ -312,54 +302,129 @@ export async function getActorMilestonesAndStreaks(
 		? ['public', 'unlisted', 'followers']
 		: ['public', 'unlisted'];
 
-	const whereClause = and(eq(scrobbles.actorId, actorId), inArray(scrobbles.visibility, allowed));
-
-	const [playRows, topAlbumRow] = await Promise.all([
-		db
-			.select({
-				artistName: scrobbles.artistName,
-				releaseId: scrobbles.releaseId,
-				listenedAt: scrobbles.listenedAt
-			})
-			.from(scrobbles)
-			.where(whereClause)
-			.orderBy(asc(scrobbles.listenedAt)),
-		db
-			.select({
-				artistName: releases.artistName,
-				albumName: releases.albumName,
-				plays: sql<number>`count(*)`.as('plays')
-			})
-			.from(scrobbles)
-			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(whereClause)
-			.groupBy(releases.id)
-			.orderBy(desc(sql`count(*)`))
-			.limit(1)
-			.then((r) => r[0])
-	]);
-
-	const daySet = new Set<string>();
-	const artistFirstSeen = new Map<string, { displayName: string; firstAt: Date }>();
-	const albumSet = new Set<string>();
-
 	const nowMs = now.getTime();
-	for (const row of playRows) {
-		if (row.listenedAt.getTime() <= nowMs) {
-			daySet.add(utcDayKey(row.listenedAt));
-		}
-		if (row.releaseId) albumSet.add(row.releaseId);
-		const key = normalizeKeyPart(row.artistName);
-		if (key && !artistFirstSeen.has(key)) {
-			artistFirstSeen.set(key, { displayName: row.artistName, firstAt: row.listenedAt });
-		}
-	}
+	const weekAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
 
-	const sortedDays = [...daySet].sort();
+	const artistBranches = sql.join(
+		allowed.map(
+			(vis) =>
+				sql`SELECT ${scrobbles.normalizedArtistKey} AS k, count(*) AS plays, min(${scrobbles.listenedAt}) AS first_at FROM ${scrobbles} WHERE ${scrobbles.actorId} = ${actorId} AND ${scrobbles.visibility} = ${vis} GROUP BY ${scrobbles.normalizedArtistKey}`
+		),
+		sql` UNION ALL `
+	);
+
+	const albumBranches = sql.join(
+		allowed.map(
+			(vis) =>
+				sql`SELECT ${scrobbles.releaseId} AS release_id, count(*) AS plays FROM ${scrobbles} WHERE ${scrobbles.actorId} = ${actorId} AND ${scrobbles.visibility} = ${vis} AND ${scrobbles.releaseId} IS NOT NULL GROUP BY ${scrobbles.releaseId}`
+		),
+		sql` UNION ALL `
+	);
+
+	const visibilityList = sql.join(
+		allowed.map((vis) => sql`${vis}`),
+		sql`, `
+	);
+
+	const artistSummary = db.get<{
+		total_scrobbles: number;
+		unique_artists: number;
+		recent_artists_json: string;
+	}>(sql`
+		WITH artist_groups AS MATERIALIZED (
+			SELECT k, sum(plays) AS plays, min(first_at) AS first_at
+			FROM (${artistBranches})
+			GROUP BY k
+		)
+		SELECT
+			(SELECT coalesce(sum(plays), 0) FROM artist_groups) AS total_scrobbles,
+			(SELECT count(*) FROM artist_groups WHERE k != '') AS unique_artists,
+			(
+				SELECT json_group_array(artist_name ORDER BY first_at DESC)
+				FROM (
+					SELECT
+						ag.first_at,
+						(
+							SELECT s.artist_name
+							FROM ${scrobbles} s
+							WHERE s.actor_id = ${actorId}
+								AND s.visibility IN (${visibilityList})
+								AND s.normalized_artist_key = ag.k
+								AND s.listened_at = ag.first_at
+							LIMIT 1
+						) AS artist_name
+					FROM artist_groups ag
+					WHERE ag.k != '' AND ag.first_at >= ${weekAgoMs}
+					ORDER BY ag.first_at DESC
+					LIMIT 5
+				)
+			) AS recent_artists_json
+	`);
+
+	const albumSummary = db.get<{
+		unique_albums: number;
+		top_artist_name: string | null;
+		top_album_name: string | null;
+		top_plays: number | null;
+	}>(sql`
+		WITH album_groups AS MATERIALIZED (
+			SELECT release_id, sum(plays) AS plays
+			FROM (${albumBranches})
+			GROUP BY release_id
+		),
+		top_album AS (
+			SELECT r.artist_name, r.album_name, ag.plays
+			FROM album_groups ag
+			INNER JOIN ${releases} r ON r.id = ag.release_id
+			ORDER BY ag.plays DESC
+			LIMIT 1
+		)
+		SELECT
+			(SELECT count(*) FROM album_groups) AS unique_albums,
+			ta.artist_name AS top_artist_name,
+			ta.album_name AS top_album_name,
+			ta.plays AS top_plays
+		FROM (SELECT 1)
+		LEFT JOIN top_album ta ON 1 = 1
+	`);
+
+	const activeDayRows = db.all<{ day_num: number }>(sql`
+		WITH RECURSIVE days(ts) AS (
+			SELECT min(${scrobbles.listenedAt})
+			FROM ${scrobbles}
+			WHERE ${scrobbles.actorId} = ${actorId}
+				AND ${scrobbles.visibility} IN (${visibilityList})
+				AND ${scrobbles.listenedAt} <= ${nowMs}
+			UNION ALL
+			SELECT (
+				SELECT min(s.listened_at)
+				FROM ${scrobbles} s
+				WHERE s.actor_id = ${actorId}
+					AND s.visibility IN (${visibilityList})
+					AND s.listened_at >= (CAST(floor(days.ts / 86400000.0) AS INTEGER) + 1) * 86400000
+					AND s.listened_at <= ${nowMs}
+			)
+			FROM days
+			WHERE days.ts IS NOT NULL
+		)
+		SELECT CAST(floor(ts / 86400000.0) AS INTEGER) AS day_num
+		FROM days
+		WHERE ts IS NOT NULL
+	`);
+
+	const topAlbumRow =
+		albumSummary?.top_artist_name != null && albumSummary?.top_album_name != null
+			? {
+					artistName: albumSummary.top_artist_name,
+					albumName: albumSummary.top_album_name,
+					plays: Number(albumSummary.top_plays ?? 0)
+				}
+			: undefined;
+
 	let longestStreakDays = 0;
 	let run = 0;
-	for (let i = 0; i < sortedDays.length; i++) {
-		if (i === 0 || diffUtcDays(sortedDays[i], sortedDays[i - 1]) !== 1) {
+	for (let i = 0; i < activeDayRows.length; i++) {
+		if (i === 0 || activeDayRows[i].day_num - activeDayRows[i - 1].day_num !== 1) {
 			run = 1;
 		} else {
 			run += 1;
@@ -368,14 +433,14 @@ export async function getActorMilestonesAndStreaks(
 	}
 
 	let currentStreakDays = 0;
-	if (sortedDays.length > 0) {
-		const todayKey = utcDayKey(now);
-		const lastDay = sortedDays[sortedDays.length - 1];
-		const gapToToday = diffUtcDays(todayKey, lastDay);
+	if (activeDayRows.length > 0) {
+		const todayDayNum = Math.floor(nowMs / 86_400_000);
+		const lastDay = activeDayRows[activeDayRows.length - 1].day_num;
+		const gapToToday = todayDayNum - lastDay;
 		if (gapToToday === 0 || gapToToday === 1) {
 			currentStreakDays = 1;
-			for (let i = sortedDays.length - 1; i > 0; i--) {
-				if (diffUtcDays(sortedDays[i], sortedDays[i - 1]) === 1) {
+			for (let i = activeDayRows.length - 1; i > 0; i--) {
+				if (activeDayRows[i].day_num - activeDayRows[i - 1].day_num === 1) {
 					currentStreakDays += 1;
 				} else {
 					break;
@@ -384,16 +449,15 @@ export async function getActorMilestonesAndStreaks(
 		}
 	}
 
-	const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
-	const recentNewArtists = [...artistFirstSeen.values()]
-		.filter((v) => v.firstAt.getTime() >= weekAgoMs)
-		.sort((a, b) => b.firstAt.getTime() - a.firstAt.getTime())
-		.slice(0, 5)
-		.map((v) => v.displayName);
-
-	const totalScrobbles = playRows.length;
-	const uniqueArtists = artistFirstSeen.size;
-	const uniqueAlbums = albumSet.size;
+	const recentNewArtists: string[] = artistSummary?.recent_artists_json
+		? (JSON.parse(artistSummary.recent_artists_json) as Array<string | null>).filter(
+				(name): name is string => typeof name === 'string'
+			)
+		: [];
+	const totalScrobbles = Number(artistSummary?.total_scrobbles ?? 0);
+	const uniqueArtists = Number(artistSummary?.unique_artists ?? 0);
+	const uniqueAlbums = Number(albumSummary?.unique_albums ?? 0);
+	const activeDaysTotal = activeDayRows.length;
 	const badges: MilestoneBadge[] = [];
 
 	if (totalScrobbles >= 10_000) {
@@ -491,16 +555,16 @@ export async function getActorMilestonesAndStreaks(
 		});
 	}
 
-	return {
+	return Promise.resolve({
 		currentStreakDays,
 		longestStreakDays,
-		activeDaysTotal: sortedDays.length,
+		activeDaysTotal,
 		uniqueArtists,
 		uniqueAlbums,
 		totalScrobbles,
 		recentNewArtists,
 		badges
-	};
+	});
 }
 
 export async function getRotationCrate(actorId: string) {
