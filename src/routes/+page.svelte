@@ -2,6 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -358,18 +359,19 @@
 					<form
 						method="POST"
 						action="/auth/login"
-						class="mt-6 flex max-w-xl flex-col gap-3 sm:flex-row"
+						class="mt-6 flex max-w-xl flex-col gap-3 sm:flex-row sm:items-end"
 					>
-						<label for="fediverse-handle" class="sr-only">Your Fediverse handle</label>
-						<input
-							id="fediverse-handle"
-							type="text"
-							name="handle"
-							required
-							autocomplete="username"
-							placeholder="@you@mastodon.social"
-							class="fs-input flex-1"
-						/>
+						<FormField id="fediverse-handle" label="Your Fediverse handle" class="flex-1">
+							<input
+								id="fediverse-handle"
+								type="text"
+								name="handle"
+								required
+								autocomplete="username"
+								placeholder="@you@mastodon.social"
+								class="fs-input w-full"
+							/>
+						</FormField>
 						<button type="submit" class="fs-btn-primary shrink-0">Sign in with Fediverse</button>
 					</form>
 				</div>
