@@ -305,3 +305,10 @@ export async function readBoundedJson<T = unknown>(
 	const text = await readBoundedText(res, maxBytes);
 	return JSON.parse(text) as T;
 }
+
+export function getPublicOrigin(fallbackOrigin?: string): string {
+	return (process.env.PUBLIC_ORIGIN || fallbackOrigin || 'https://fediscrobble.app').replace(
+		/\/+$/,
+		''
+	);
+}

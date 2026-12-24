@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import satori from 'satori';
-import { Resvg } from '@resvg/resvg-js';
+import { renderAsync } from '@resvg/resvg-js';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, releases, scrobbles } from './db/schema';
@@ -28,28 +28,41 @@ export interface CollageResult {
 	period: StatsPeriod;
 }
 
-let cachedFonts: Array<{ name: string; data: Buffer; weight: 400 | 700; style: 'normal' }> | null =
-	null;
+type SatoriFont = { name: string; data: Buffer; weight: 400 | 700; style: 'normal' };
 
-function loadSatoriFonts() {
-	if (cachedFonts) return cachedFonts;
-	const subsets = ['latin', 'latin-ext', 'cyrillic', 'greek'] as const;
-	const fonts: Array<{ name: string; data: Buffer; weight: 400 | 700; style: 'normal' }> = [];
-	for (const subset of subsets) {
-		for (const weight of [400, 700] as const) {
-			const fontPath = require.resolve(
-				`@fontsource/inter/files/inter-${subset}-${weight}-normal.woff`
-			);
-			fonts.push({
-				name: 'Inter',
-				data: readFileSync(fontPath),
-				weight,
-				style: 'normal'
-			});
+let cachedFontsPromise: Promise<SatoriFont[]> | null = null;
+
+function loadSatoriFonts(): Promise<SatoriFont[]> {
+	if (cachedFontsPromise) return cachedFontsPromise;
+	const promise = (async () => {
+		const subsets = ['latin', 'latin-ext', 'cyrillic', 'greek'] as const;
+		const specs: Array<{ fontPath: string; weight: 400 | 700 }> = [];
+		for (const subset of subsets) {
+			for (const weight of [400, 700] as const) {
+				specs.push({
+					fontPath: require.resolve(
+						`@fontsource/inter/files/inter-${subset}-${weight}-normal.woff`
+					),
+					weight
+				});
+			}
 		}
-	}
-	cachedFonts = fonts;
-	return cachedFonts;
+		return Promise.all(
+			specs.map(async ({ fontPath, weight }) => ({
+				name: 'Inter',
+				data: await readFile(fontPath),
+				weight,
+				style: 'normal' as const
+			}))
+		);
+	})().catch((err) => {
+		if (cachedFontsPromise === promise) {
+			cachedFontsPromise = null;
+		}
+		throw err;
+	});
+	cachedFontsPromise = promise;
+	return promise;
 }
 
 const TILE_PALETTE = [
@@ -585,16 +598,17 @@ async function renderCollageImage(params: {
 		}
 	};
 
+	const fonts = await loadSatoriFonts();
 	const svg = await satori(tree as Parameters<typeof satori>[0], {
 		width,
 		height,
-		fonts: loadSatoriFonts()
+		fonts
 	});
 
-	const resvg = new Resvg(svg, {
+	const rendered = await renderAsync(svg, {
 		fitTo: { mode: 'width', value: width }
 	});
-	const png = Buffer.from(resvg.render().asPng());
+	const png = Buffer.from(rendered.asPng());
 	const altText = buildCollageAltText(handle, albums, size, period);
 
 	return {

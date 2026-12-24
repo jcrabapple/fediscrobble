@@ -1,16 +1,11 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import {
-	OAUTH_SCOPES,
-	OAUTH_STATE_COOKIE_NAME,
 	createMobileAuthCode,
-	createOAuthState,
-	ensureOAuthApp,
 	isAllowedMobileRedirectUri,
 	isValidPkceChallenge,
-	normalizeInstanceDomain
+	prepareMastodonOAuthLogin
 } from '#lib/server/auth';
-import { getPublicOrigin } from '#lib/server/federation';
 
 interface MobileAuthParams {
 	codeChallenge: string;
@@ -111,54 +106,24 @@ export const actions: Actions = {
 		}
 
 		const rawHandle = formStr(formData, 'handle');
-		let instanceDomain: string;
-		try {
-			instanceDomain = normalizeInstanceDomain(rawHandle);
-		} catch (err) {
-			return fail(400, {
-				error: err instanceof Error ? err.message : 'Invalid Fediverse handle',
+		const result = await prepareMastodonOAuthLogin({
+			rawHandle,
+			url,
+			cookies,
+			mobile: {
+				redirectUri: params.redirectUri,
+				codeChallenge: params.codeChallenge,
+				state: params.state
+			},
+			invalidHandleFallback: 'Invalid Fediverse handle'
+		});
+		if (!result.ok) {
+			return fail(result.status, {
+				error: result.error,
 				handle: rawHandle
 			});
 		}
 
-		const isDevLoopback =
-			process.env.NODE_ENV !== 'production' &&
-			(url.hostname === 'localhost' || url.hostname === '127.0.0.1');
-		const origin = isDevLoopback ? url.origin : getPublicOrigin(url.origin);
-		const callbackUri = `${origin}/auth/callback`;
-
-		let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
-		try {
-			app = await ensureOAuthApp(instanceDomain, callbackUri, origin);
-		} catch (err) {
-			return fail(502, {
-				error: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`,
-				handle: rawHandle
-			});
-		}
-
-		const oauthState = await createOAuthState(instanceDomain, callbackUri, {
-			redirectUri: params.redirectUri,
-			codeChallenge: params.codeChallenge,
-			state: params.state
-		});
-		const isSecure = origin.startsWith('https://') || url.protocol === 'https:';
-
-		cookies.set(OAUTH_STATE_COOKIE_NAME, oauthState, {
-			path: '/auth/callback',
-			httpOnly: true,
-			sameSite: 'lax',
-			secure: isSecure,
-			maxAge: 600
-		});
-
-		const authUrl = new URL(`https://${instanceDomain}/oauth/authorize`);
-		authUrl.searchParams.set('client_id', app.clientId);
-		authUrl.searchParams.set('scope', OAUTH_SCOPES);
-		authUrl.searchParams.set('redirect_uri', callbackUri);
-		authUrl.searchParams.set('response_type', 'code');
-		authUrl.searchParams.set('state', oauthState);
-
-		redirect(302, authUrl.toString(), { external: true });
+		redirect(302, result.authorizeUrl, { external: true });
 	}
 };

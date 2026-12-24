@@ -12,7 +12,8 @@ import {
 	isAllowedMobileRedirectUri,
 	isInstanceAllowed,
 	sanitizeAvatarUrl,
-	sanitizeUsername
+	sanitizeUsername,
+	setAuthErrorFlash
 } from '#lib/server/auth';
 import { encryptSecret } from '#lib/server/crypto';
 import { db } from '#lib/server/db';
@@ -50,10 +51,26 @@ function validateSameOriginActorUrl(
 }
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
+	const isDevLoopback =
+		process.env.NODE_ENV !== 'production' &&
+		(url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+	const publicOrigin = getPublicOrigin(url.origin);
+	const effectiveOrigin = isDevLoopback ? url.origin : publicOrigin;
+	const isSecure = effectiveOrigin.startsWith('https://') || url.protocol === 'https:';
+
+	function failCallback(message: string): never {
+		cookies.delete(OAUTH_STATE_COOKIE_NAME, { path: '/auth/callback' });
+		setAuthErrorFlash(cookies, message, isSecure);
+		redirect(302, '/#join');
+	}
+
 	const code = url.searchParams.get('code');
 	const state = url.searchParams.get('state');
 	if (!code || !state) {
-		error(400, 'Missing OAuth code or state');
+		if (url.searchParams.get('error') === 'access_denied') {
+			failCallback('Sign-in was cancelled on your Fediverse instance — please try again.');
+		}
+		failCallback('Missing OAuth code or state — please try signing in again.');
 	}
 
 	const cookieState = cookies.get(OAUTH_STATE_COOKIE_NAME);
@@ -63,21 +80,27 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		Buffer.byteLength(cookieState) === Buffer.byteLength(state) &&
 		timingSafeEqual(Buffer.from(cookieState), Buffer.from(state));
 	if (!stateMatches) {
-		error(400, 'OAuth state mismatch — please try signing in again');
+		failCallback('OAuth state mismatch — please try signing in again.');
 	}
 
 	const oauthState = await consumeOAuthState(state);
 	if (!oauthState) {
-		error(400, 'Invalid or expired OAuth state');
+		failCallback('Invalid or expired OAuth state — please try signing in again.');
 	}
 
 	const { instanceDomain, redirectUri } = oauthState;
 	if (!isInstanceAllowed(instanceDomain) || isPrivateHost(instanceDomain)) {
-		error(403, `Logins from ${instanceDomain} are not allowed`);
+		failCallback(`Logins from ${instanceDomain} are not allowed.`);
 	}
 
-	const publicOrigin = getPublicOrigin(url.origin);
-	const app = await ensureOAuthApp(instanceDomain, redirectUri, publicOrigin);
+	let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
+	try {
+		app = await ensureOAuthApp(instanceDomain, redirectUri, publicOrigin);
+	} catch (err) {
+		failCallback(
+			err instanceof Error ? err.message : `Could not reach ${instanceDomain} to complete sign-in.`
+		);
+	}
 
 	let tokenResp: Response;
 	try {
@@ -98,16 +121,21 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			0
 		);
 	} catch {
-		error(502, `OAuth token exchange failed on ${instanceDomain}`);
+		failCallback(`OAuth token exchange failed on ${instanceDomain}.`);
 	}
 
 	if (!tokenResp.ok) {
-		error(502, `OAuth token exchange failed on ${instanceDomain}`);
+		failCallback(`OAuth token exchange failed on ${instanceDomain}.`);
 	}
 
-	const tokenData = (await tokenResp.json()) as { access_token?: string };
+	let tokenData: { access_token?: string };
+	try {
+		tokenData = (await tokenResp.json()) as { access_token?: string };
+	} catch {
+		failCallback(`Invalid OAuth access token from ${instanceDomain}.`);
+	}
 	if (typeof tokenData.access_token !== 'string' || !tokenData.access_token.trim()) {
-		error(502, `Invalid OAuth access token from ${instanceDomain}`);
+		failCallback(`Invalid OAuth access token from ${instanceDomain}.`);
 	}
 
 	let credResp: Response;
@@ -120,16 +148,21 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			0
 		);
 	} catch {
-		error(502, `Failed to verify account credentials on ${instanceDomain}`);
+		failCallback(`Failed to verify account credentials on ${instanceDomain}.`);
 	}
 
 	if (!credResp.ok) {
-		error(502, `Failed to verify account credentials on ${instanceDomain}`);
+		failCallback(`Failed to verify account credentials on ${instanceDomain}.`);
 	}
 
-	const profile = (await credResp.json()) as MastodonAccount;
+	let profile: MastodonAccount;
+	try {
+		profile = (await credResp.json()) as MastodonAccount;
+	} catch {
+		failCallback(`Failed to verify account credentials on ${instanceDomain}.`);
+	}
 	if (typeof profile.username !== 'string' || !profile.username.trim()) {
-		error(502, `Account profile from ${instanceDomain} is missing a username`);
+		failCallback(`Account profile from ${instanceDomain} is missing a username.`);
 	}
 
 	const mastodonAccountId =
@@ -239,7 +272,6 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		});
 	}
 
-	const isSecure = publicOrigin.startsWith('https://') || url.protocol === 'https:';
 	await createSession(actorId, cookies, isSecure);
 
 	if (

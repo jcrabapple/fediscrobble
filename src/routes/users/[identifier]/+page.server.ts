@@ -7,7 +7,7 @@ import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { getActorLikes } from '#lib/server/listenbrainz';
 import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
-import { isAcceptedFollower } from '#lib/server/social';
+import { getViewerFollowStatus } from '#lib/server/social';
 import {
 	computeTasteCompatibility,
 	getActorMilestonesAndStreaks,
@@ -48,8 +48,9 @@ export async function _loadProfilePageData(args: {
 	const period: StatsPeriod = rawPeriod === '30d' || rawPeriod === 'all' ? rawPeriod : '7d';
 
 	const isOwner = locals.user?.actor.id === row.actorId;
-	const canViewFollowersOnly =
-		isOwner || (await isAcceptedFollower(locals.user?.actor.id, row.actorId));
+	const viewerFollow =
+		locals.user && !isOwner ? await getViewerFollowStatus(locals.user.actor.id, row.actorId) : null;
+	const canViewFollowersOnly = isOwner || viewerFollow?.state === 'accepted';
 
 	const [stats, milestones, rotation, recentLikes] = await Promise.all([
 		getProfileStats(row.actorId, period, {
@@ -104,6 +105,7 @@ export async function _loadProfilePageData(args: {
 		recentLikes,
 		tasteWithViewer,
 		viewerUsername: locals.user?.account.username ?? null,
+		viewerFollow,
 		period,
 		isOwner,
 		stats
