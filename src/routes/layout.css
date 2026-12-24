@@ -235,6 +235,37 @@ select.fs-input {
 	cursor: not-allowed;
 }
 
+.fs-btn-danger-ghost {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-block-size: 2rem;
+	border-radius: 0.5rem;
+	border: 1px solid var(--fs-line);
+	background-color: color-mix(in oklab, var(--fs-surface-raised) 72%, transparent);
+	color: var(--fs-muted);
+	padding: 0.25rem 0.65rem;
+	font-size: 0.75rem;
+	line-height: 1.35;
+	font-weight: 500;
+	cursor: pointer;
+	transition:
+		background-color 160ms var(--fs-ease),
+		border-color 160ms var(--fs-ease),
+		color 160ms var(--fs-ease);
+}
+
+.fs-btn-danger-ghost:hover:not(:disabled) {
+	border-color: color-mix(in oklab, var(--fs-danger) 50%, var(--fs-line));
+	background-color: color-mix(in oklab, var(--fs-danger) 12%, transparent);
+	color: var(--fs-danger);
+}
+
+.fs-btn-danger-ghost:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
 /* Accessible horizontal tablist & period selector (shape indicator via border-block-end, forced-colors safe) */
 .fs-tablist {
 	display: flex;
@@ -371,7 +402,8 @@ select.fs-input {
 	.fs-panel-warm,
 	.fs-input,
 	.fs-btn-primary,
-	.fs-btn-ghost {
+	.fs-btn-ghost,
+	.fs-btn-danger-ghost {
 		border: 1px solid ButtonText;
 	}
 

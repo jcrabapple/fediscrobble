@@ -67,6 +67,11 @@
 		return match?.[1] ? decodeURIComponent(match[1]) : null;
 	}
 
+	function avatarInitial(displayName: string | null | undefined, handle: string): string {
+		const source = (displayName || handle).replace(/^@+/, '').trim();
+		return source ? source.slice(0, 1).toUpperCase() : '?';
+	}
+
 	async function submitFollow(e: SubmitEvent) {
 		e.preventDefault();
 		if (!followInput.trim()) return;
@@ -328,12 +333,68 @@
 		{/if}
 	</section>
 
-	<div class="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-12">
+	<div class="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:gap-10">
 		<section class="min-w-0 lg:col-span-7">
-			<h2 class="fs-h2 mb-4">Recent spins from friends</h2>
+			<div class="mb-4 flex items-baseline justify-between gap-3">
+				<h2 class="fs-h2">Recent spins from friends</h2>
+				{#if data.feed.recentPlays.length > 0}
+					<span class="fs-meta fs-tabular text-[var(--fs-muted)]">
+						{data.feed.recentPlays.length}
+						{data.feed.recentPlays.length === 1 ? 'spin' : 'spins'}
+					</span>
+				{/if}
+			</div>
 			{#if data.feed.recentPlays.length === 0}
-				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
-					Follow listeners on this node or other federated music servers to fill your room feed.
+				<div class="fs-panel p-6 sm:p-7">
+					<div class="flex items-start gap-3.5">
+						<div
+							aria-hidden="true"
+							class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] text-[var(--fs-accent)]"
+						>
+							<svg
+								class="h-5 w-5"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.75"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							>
+								<circle cx="12" cy="12" r="9" />
+								<circle cx="12" cy="12" r="2.5" />
+								<path d="M12 6.5a5.5 5.5 0 0 1 5.5 5.5" />
+							</svg>
+						</div>
+						<div class="min-w-0 flex-1">
+							<p class="fs-body font-semibold text-[var(--fs-ink)]">
+								{data.feed.following.length === 0
+									? 'Your room feed is empty'
+									: 'No recent spins from friends yet'}
+							</p>
+							<p class="fs-meta mt-1 max-w-[52ch] [text-wrap:pretty] text-[var(--fs-muted)]">
+								{#if data.feed.following.length === 0}
+									Follow listeners on this node or other federated music servers to fill your room
+									feed.
+								{:else}
+									When the {data.feed.following.length === 1
+										? 'listener'
+										: `${data.feed.following.length} listeners`} you follow play tracks, their spins will
+									show up here.
+								{/if}
+							</p>
+							<div class="mt-4 flex flex-wrap items-center gap-2.5">
+								<a
+									href="#follow-listener"
+									class={data.feed.following.length === 0
+										? 'fs-btn-primary min-h-9 px-3.5 py-2 text-[0.8125rem] leading-[1.4]'
+										: 'fs-btn-ghost min-h-9'}
+								>
+									Follow a listener
+								</a>
+								<a href={resolve('/')} class="fs-btn-ghost min-h-9">Browse club</a>
+							</div>
+						</div>
+					</div>
 				</div>
 			{:else}
 				<ul class="fs-panel divide-y divide-[var(--fs-line)]">
@@ -385,19 +446,36 @@
 			{/if}
 		</section>
 
-		<aside class="min-w-0 space-y-8 lg:col-span-5">
+		<aside class="min-w-0 space-y-6 lg:col-span-5 lg:space-y-8">
 			{#if data.feed.pendingFollowerRequests.length > 0 || data.feed.followers.length > 0}
+				{@const pendingCount = data.feed.pendingFollowerRequests.length}
+				{@const followerCount = data.feed.followers.length}
 				<section class="fs-panel p-5">
-					<h2 class="fs-h2">
-						Followers &amp; requests
-						{#if data.feed.pendingFollowerRequests.length > 0}
-							<span class="fs-meta ml-1.5 font-semibold text-[var(--fs-warm)]">
-								({data.feed.pendingFollowerRequests.length} pending)
-							</span>
-						{/if}
-					</h2>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-						Approve or decline pending requests to protect your followers-only circle.
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h2 class="fs-h2">
+							{pendingCount > 0 ? 'Followers & requests' : 'Followers'}
+						</h2>
+						<div class="flex items-center gap-1.5">
+							{#if pendingCount > 0}
+								<span
+									class="fs-tabular inline-flex items-center rounded-full border border-[var(--fs-warm)]/35 bg-[var(--fs-warm)]/12 px-2.5 py-0.5 text-xs font-semibold text-[var(--fs-warm)]"
+								>
+									{pendingCount} pending
+								</span>
+							{/if}
+							{#if followerCount > 0}
+								<span
+									class="fs-tabular inline-flex items-center rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-2.5 py-0.5 text-xs font-medium text-[var(--fs-muted)]"
+								>
+									{followerCount}
+								</span>
+							{/if}
+						</div>
+					</div>
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+						{pendingCount > 0
+							? 'Approve or decline pending requests to control who sees your followers-only spins.'
+							: 'Listeners following your spins across the fediverse.'}
 					</p>
 					{#if followerMsg}
 						<p
@@ -410,22 +488,56 @@
 						</p>
 					{/if}
 
-					{#if data.feed.pendingFollowerRequests.length > 0}
-						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
+					{#if pendingCount > 0}
+						{#if followerCount > 0}
+							<p class="fs-meta mt-4 font-medium text-[var(--fs-warm)]">Pending requests</p>
+						{/if}
+						<ul
+							class="{followerCount > 0
+								? 'mt-2'
+								: 'mt-4'} divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]"
+						>
 							{#each data.feed.pendingFollowerRequests as req (req.followId)}
-								<li class="flex items-center justify-between gap-3 py-2.5">
-									<div class="min-w-0">
-										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
-											{req.displayName || req.handle}
-										</p>
-										<p class="fs-meta truncate text-[var(--fs-muted)]">{req.handle} · pending</p>
+								{@const localReq = extractLocalUsername(req.uri, req.isLocal)}
+								<li class="flex items-center justify-between gap-3 py-3 last:pb-0">
+									<div class="flex min-w-0 items-center gap-3">
+										{#if req.avatarUrl}
+											<img
+												src={req.avatarUrl}
+												alt=""
+												loading="lazy"
+												class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-[var(--fs-warm)]/35"
+											/>
+										{:else}
+											<div
+												aria-hidden="true"
+												class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--fs-warm)]/15 text-xs font-semibold text-[var(--fs-warm)] ring-1 ring-[var(--fs-warm)]/30"
+											>
+												{avatarInitial(req.displayName, req.handle)}
+											</div>
+										{/if}
+										<div class="min-w-0">
+											{#if localReq}
+												<a
+													href={resolve('/users/[identifier]', { identifier: localReq })}
+													class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+												>
+													{req.displayName || req.handle}
+												</a>
+											{:else}
+												<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+													{req.displayName || req.handle}
+												</p>
+											{/if}
+											<p class="fs-meta truncate text-[var(--fs-muted)]">{req.handle}</p>
+										</div>
 									</div>
-									<div class="flex shrink-0 items-center gap-2">
+									<div class="flex shrink-0 items-center gap-1.5">
 										<button
 											type="button"
 											disabled={busyFollowId === req.followId}
 											onclick={() => approveFollower(req.followId)}
-											class="fs-btn-primary px-3 py-1 text-xs"
+											class="fs-btn-primary min-h-8 px-2.5 py-1 text-xs"
 										>
 											Approve
 										</button>
@@ -433,7 +545,7 @@
 											type="button"
 											disabled={busyFollowId === req.followId}
 											onclick={() => rejectOrRemoveFollower(req.followId, 'Decline')}
-											class="fs-meta min-h-8 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+											class="fs-btn-danger-ghost shrink-0"
 										>
 											Decline
 										</button>
@@ -443,15 +555,49 @@
 						</ul>
 					{/if}
 
-					{#if data.feed.followers.length > 0}
-						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
+					{#if followerCount > 0}
+						{#if pendingCount > 0}
+							<p class="fs-meta mt-4 font-medium text-[var(--fs-muted)]">Accepted followers</p>
+						{/if}
+						<ul
+							class="{pendingCount > 0
+								? 'mt-2'
+								: 'mt-4'} divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]"
+						>
 							{#each data.feed.followers as follower (follower.followId)}
-								<li class="flex items-center justify-between gap-3 py-2.5">
-									<div class="min-w-0">
-										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
-											{follower.displayName || follower.handle}
-										</p>
-										<p class="fs-meta truncate text-[var(--fs-muted)]">{follower.handle}</p>
+								{@const localFollower = extractLocalUsername(follower.uri, follower.isLocal)}
+								<li class="flex items-center justify-between gap-3 py-3 last:pb-0">
+									<div class="flex min-w-0 items-center gap-3">
+										{#if follower.avatarUrl}
+											<img
+												src={follower.avatarUrl}
+												alt=""
+												loading="lazy"
+												class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-[var(--fs-line)]"
+											/>
+										{:else}
+											<div
+												aria-hidden="true"
+												class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/15 text-xs font-semibold text-[var(--fs-accent)] ring-1 ring-[var(--fs-accent)]/25"
+											>
+												{avatarInitial(follower.displayName, follower.handle)}
+											</div>
+										{/if}
+										<div class="min-w-0">
+											{#if localFollower}
+												<a
+													href={resolve('/users/[identifier]', { identifier: localFollower })}
+													class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+												>
+													{follower.displayName || follower.handle}
+												</a>
+											{:else}
+												<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+													{follower.displayName || follower.handle}
+												</p>
+											{/if}
+											<p class="fs-meta truncate text-[var(--fs-muted)]">{follower.handle}</p>
+										</div>
 									</div>
 									<button
 										type="button"
@@ -463,7 +609,7 @@
 												'Remove follower',
 												() => rejectOrRemoveFollower(follower.followId, 'Remove follower')
 											)}
-										class="fs-meta min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+										class="fs-btn-danger-ghost shrink-0"
 									>
 										Remove
 									</button>
@@ -474,9 +620,9 @@
 				</section>
 			{/if}
 
-			<section class="fs-panel p-5">
+			<section id="follow-listener" class="fs-panel scroll-mt-24 p-5">
 				<h2 class="fs-h2">Follow a listener</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 					Enter a local username or federated handle such as <code>@alice@scrobble.example</code>.
 				</p>
 				<form onsubmit={submitFollow} class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end">
@@ -512,23 +658,43 @@
 					<ul class="mt-5 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
 						{#each data.feed.following as f (f.followId)}
 							{@const localUser = extractLocalUsername(f.uri, f.isLocal)}
-							<li class="flex items-center justify-between gap-3 py-2.5">
-								<div class="min-w-0">
-									{#if localUser}
-										<a
-											href={resolve('/users/[identifier]', { identifier: localUser })}
-											class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
-										>
-											{f.displayName || f.handle}
-										</a>
+							<li class="flex items-center justify-between gap-3 py-3 last:pb-0">
+								<div class="flex min-w-0 items-center gap-3">
+									{#if f.avatarUrl}
+										<img
+											src={f.avatarUrl}
+											alt=""
+											loading="lazy"
+											class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-[var(--fs-line)]"
+										/>
 									{:else}
-										<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
-											{f.displayName || f.handle}
-										</p>
+										<div
+											aria-hidden="true"
+											class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/15 text-xs font-semibold text-[var(--fs-accent)] ring-1 ring-[var(--fs-accent)]/25"
+										>
+											{avatarInitial(f.displayName, f.handle)}
+										</div>
 									{/if}
-									<p class="fs-meta truncate text-[var(--fs-muted)]">
-										{f.handle} · {f.state}
-									</p>
+									<div class="min-w-0">
+										{#if localUser}
+											<a
+												href={resolve('/users/[identifier]', { identifier: localUser })}
+												class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+											>
+												{f.displayName || f.handle}
+											</a>
+										{:else}
+											<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+												{f.displayName || f.handle}
+											</p>
+										{/if}
+										<p class="fs-meta truncate text-[var(--fs-muted)]">
+											{f.handle}
+											{#if f.state !== 'accepted'}
+												<span> · {f.state}</span>
+											{/if}
+										</p>
+									</div>
 								</div>
 								<button
 									type="button"
@@ -540,7 +706,7 @@
 											'Unfollow',
 											() => unfollow(f.followId)
 										)}
-									class="fs-meta min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+									class="fs-btn-danger-ghost shrink-0"
 								>
 									Unfollow
 								</button>
@@ -624,7 +790,7 @@
 				{#if data.feed.relays.length > 0}
 					<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
 						{#each data.feed.relays as r (r.id)}
-							<li class="fs-meta flex items-center justify-between gap-2 py-2.5">
+							<li class="fs-meta flex items-center justify-between gap-2 py-3 last:pb-0">
 								<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
 								{#if data.user.isAdmin}
 									<button
@@ -637,7 +803,7 @@
 												'Unsubscribe',
 												() => removeRelay(r.id)
 											)}
-										class="min-h-8 shrink-0 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+										class="fs-btn-danger-ghost shrink-0"
 									>
 										Remove
 									</button>

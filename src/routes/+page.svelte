@@ -232,37 +232,48 @@
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	{#if data.user}
-		<section class="fs-panel-warm mb-10 p-5 sm:p-7">
-			<div class="flex flex-wrap items-start justify-between gap-5">
-				<div class="flex min-w-0 items-center gap-4">
+		<section class="fs-panel-warm mb-10 p-5 sm:p-6">
+			<div
+				class="flex flex-col gap-4 {showSetupPanel
+					? 'lg:flex-row lg:items-center lg:justify-between'
+					: 'sm:flex-row sm:items-center sm:justify-between'} sm:gap-5"
+			>
+				<div class="flex min-w-0 items-center gap-3.5 sm:gap-4">
 					{#if data.user.avatarUrl}
 						<img
 							src={data.user.avatarUrl}
-							alt={data.user.displayName}
-							class="h-14 w-14 shrink-0 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/35"
+							alt=""
+							class="h-12 w-12 shrink-0 rounded-full object-cover ring-2 ring-[var(--fs-accent)]/35 sm:h-14 sm:w-14"
 						/>
 					{:else}
 						<div
-							class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-xl font-bold text-[var(--fs-accent)]"
+							aria-hidden="true"
+							class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-lg font-bold text-[var(--fs-accent)] sm:h-14 sm:w-14 sm:text-xl"
 						>
 							{data.user.username.slice(0, 1).toUpperCase()}
 						</div>
 					{/if}
-					<div class="min-w-0">
-						<h1 class="fs-display break-words">
+					<div class="min-w-0 flex-1">
+						<h1
+							class="text-[clamp(1.375rem,1.05rem+1.4vw,2rem)] leading-[1.15] font-bold tracking-[-0.025em] [text-wrap:balance] break-words text-[var(--fs-ink)]"
+						>
 							Welcome back, {data.user.displayName || data.user.username}
 						</h1>
-						<p class="fs-body mt-1 break-words text-[var(--fs-muted)]">
-							Connected as <span class="font-medium break-all text-[var(--fs-accent)]">
+						<p
+							class="fs-meta mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[var(--fs-muted)]"
+						>
+							<span class="min-w-0 font-medium [overflow-wrap:anywhere] text-[var(--fs-accent)]">
 								{data.user.handle}
 							</span>
-							via {data.user.instanceDomain}
+							<span class="min-w-0 [overflow-wrap:anywhere]">via {data.user.instanceDomain}</span>
 						</p>
 					</div>
 				</div>
 
 				{#if showSetupPanel}
-					<div class="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
+					<div
+						class="flex w-full min-w-0 flex-wrap items-center gap-2.5 border-t border-[var(--fs-line)]/60 pt-4 sm:gap-3 lg:w-auto lg:border-t-0 lg:pt-0"
+					>
 						<label for="default-vis" class="fs-meta font-medium text-[var(--fs-muted)]">
 							Default play scope
 						</label>
@@ -286,15 +297,20 @@
 						<!-- eslint-enable svelte/no-navigation-without-resolve -->
 					</div>
 				{:else}
-					<div class="flex flex-wrap items-center gap-2.5">
+					<div
+						class="grid grid-cols-2 gap-2.5 border-t border-[var(--fs-line)]/60 pt-4 sm:flex sm:shrink-0 sm:items-center sm:border-t-0 sm:pt-0"
+					>
 						<a
 							href={resolve('/users/[identifier]', { identifier: data.user.username })}
-							class="fs-btn-ghost shrink-0"
+							class="fs-btn-primary min-h-10 shrink-0 px-3.5 py-2 text-[0.8125rem] leading-[1.4]"
 						>
 							View profile
 						</a>
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
-						<a href={`${resolve('/settings')}?tab=privacy`} class="fs-btn-ghost shrink-0">
+						<a
+							href={`${resolve('/settings')}?tab=privacy`}
+							class="fs-btn-ghost min-h-10 shrink-0 px-3.5 py-2"
+						>
 							Settings
 						</a>
 						<!-- eslint-enable svelte/no-navigation-without-resolve -->
