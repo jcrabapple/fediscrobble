@@ -9,6 +9,36 @@ import {
 	scrobbles
 } from './db/schema';
 
+export type ViewerFollowState = 'accepted' | 'pending' | null;
+
+export interface ViewerFollowStatus {
+	followId: string | null;
+	state: ViewerFollowState;
+}
+
+export async function getViewerFollowStatus(
+	viewerActorId: string | null | undefined,
+	targetActorId: string
+): Promise<ViewerFollowStatus> {
+	if (!viewerActorId || viewerActorId === targetActorId) {
+		return { followId: null, state: null };
+	}
+
+	const [row] = await db
+		.select({ id: apFollows.id, state: apFollows.state })
+		.from(apFollows)
+		.where(
+			and(eq(apFollows.followerActorId, viewerActorId), eq(apFollows.targetActorId, targetActorId))
+		)
+		.limit(1);
+
+	if (!row || (row.state !== 'accepted' && row.state !== 'pending')) {
+		return { followId: null, state: null };
+	}
+
+	return { followId: row.id, state: row.state };
+}
+
 export async function isAcceptedFollower(
 	viewerActorId: string | null | undefined,
 	targetActorId: string
@@ -16,19 +46,8 @@ export async function isAcceptedFollower(
 	if (!viewerActorId) return false;
 	if (viewerActorId === targetActorId) return true;
 
-	const [row] = await db
-		.select({ id: apFollows.id })
-		.from(apFollows)
-		.where(
-			and(
-				eq(apFollows.followerActorId, viewerActorId),
-				eq(apFollows.targetActorId, targetActorId),
-				eq(apFollows.state, 'accepted')
-			)
-		)
-		.limit(1);
-
-	return Boolean(row);
+	const status = await getViewerFollowStatus(viewerActorId, targetActorId);
+	return status.state === 'accepted';
 }
 
 export async function getGlobalDiscovery() {
