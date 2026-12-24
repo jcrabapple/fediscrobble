@@ -23,7 +23,8 @@ import {
 	parseIncomingListen,
 	publishCollageToFediverse,
 	rejectOrRemoveFollower,
-	setActorAlsoKnownAs
+	setActorAlsoKnownAs,
+	shareSpinToFediverse
 } from './federation';
 import { recordScrobble } from './scrobble';
 import { isAcceptedFollower } from './social';
@@ -669,5 +670,137 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		);
 		expect(followingRes.status).toBe(200);
 		expect(await followingRes.text()).not.toContain('at://did:plc:atfollowingtest');
+	});
+
+	it('shares a spin to ActivityPub followers with persisted Note and cross-posts to Mastodon', async () => {
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION = '0';
+
+		const sendActivity = vi.fn().mockResolvedValue(undefined);
+		const createCtxSpy = vi.spyOn(federation, 'createContext').mockReturnValue({
+			getActorUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}`),
+			getFollowersUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}/followers`),
+			sendActivity
+		} as unknown as ReturnType<typeof federation.createContext>);
+
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+			new Response(JSON.stringify({ url: 'https://dmv.community/@apuser/123456' }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+
+		let noteUri: string;
+		try {
+			const res = await shareSpinToFediverse({
+				actorId,
+				username: 'apuser',
+				instanceDomain: 'dmv.community',
+				accessToken: 'tok_ap',
+				trackName: 'Cherry Waves',
+				artistName: 'Deftones',
+				albumName: 'Saturday Night Wrist',
+				coverUrl: 'https://covers.example/snw.png',
+				comment: 'Late night spin',
+				postToMastodon: true
+			});
+
+			noteUri = res.noteUri;
+			expect(res.noteUri).toMatch(/^https:\/\/fediscrobble\.app\/users\/apuser\/notes\//);
+			expect(res.mastodonUrl).toBe('https://dmv.community/@apuser/123456');
+
+			expect(sendActivity).toHaveBeenCalledTimes(1);
+			expect(sendActivity.mock.calls[0]?.[0]).toEqual({ identifier: 'apuser' });
+			expect(sendActivity.mock.calls[0]?.[1]).toBe('followers');
+			expect(sendActivity.mock.calls[0]?.[3]).toEqual({ preferSharedInbox: true });
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			const [fetchUrl, fetchInit] = fetchMock.mock.calls[0];
+			expect(
+				typeof fetchUrl === 'string'
+					? fetchUrl
+					: fetchUrl instanceof URL
+						? fetchUrl.href
+						: fetchUrl.url
+			).toBe('https://dmv.community/api/v1/statuses');
+			const sentBody = JSON.parse(fetchInit?.body as string) as {
+				status: string;
+				visibility: string;
+				media_ids?: string[];
+			};
+			expect(sentBody.visibility).toBe('public');
+			expect(sentBody.media_ids).toBeUndefined();
+			expect(sentBody.status).toContain('Late night spin');
+			expect(sentBody.status).toContain(
+				'Spinning "Cherry Waves" by Deftones (Saturday Night Wrist)'
+			);
+		} finally {
+			createCtxSpy.mockRestore();
+			fetchMock.mockRestore();
+			if (prevDisable === undefined) {
+				delete process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+			} else {
+				process.env.FEDISCROBBLE_DISABLE_FEDERATION = prevDisable;
+			}
+		}
+
+		// Persisted Note must dereference cleanly with the spin content and cover attachment
+		const noteRes = await federation.fetch(
+			new Request(noteUri, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(noteRes.status).toBe(200);
+		const noteText = await noteRes.text();
+		expect(noteText).toContain('Cherry Waves');
+		expect(noteText).toContain('Late night spin');
+		expect(noteText).toContain('https://covers.example/snw.png');
+	});
+
+	it('skips federation when disabled, ignores private cover URLs, and swallows Mastodon failures in shareSpinToFediverse', async () => {
+		const sendActivity = vi.fn().mockResolvedValue(undefined);
+		const createCtxSpy = vi.spyOn(federation, 'createContext').mockReturnValue({
+			getActorUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}`),
+			getFollowersUri: (u: string) => new URL(`https://fediscrobble.app/users/${u}/followers`),
+			sendActivity
+		} as unknown as ReturnType<typeof federation.createContext>);
+
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
+
+		let noteUri: string;
+		try {
+			const res = await shareSpinToFediverse({
+				actorId,
+				username: 'apuser',
+				instanceDomain: 'dmv.community',
+				accessToken: 'tok_ap',
+				trackName: 'Be Quiet and Drive',
+				artistName: 'Deftones',
+				coverUrl: 'http://127.0.0.1/private.png',
+				postToMastodon: true
+			});
+
+			noteUri = res.noteUri;
+			expect(res.mastodonUrl).toBeNull();
+			expect(sendActivity).not.toHaveBeenCalled();
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		} finally {
+			createCtxSpy.mockRestore();
+			fetchMock.mockRestore();
+		}
+
+		const noteRes = await federation.fetch(
+			new Request(noteUri, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(noteRes.status).toBe(200);
+		const noteText = await noteRes.text();
+		expect(noteText).toContain('Be Quiet and Drive');
+		expect(noteText).not.toContain('127.0.0.1');
 	});
 });

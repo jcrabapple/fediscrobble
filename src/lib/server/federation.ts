@@ -1571,11 +1571,13 @@ export async function unfollowByFollowId(
 	}
 }
 
-export async function approveFollowerRequest(
-	ownerActorId: string,
-	ownerUsername: string,
-	followId: string
-): Promise<{ status: 'accepted' | 'not_found' }> {
+async function resolveFollowerDecision(params: {
+	ownerActorId: string;
+	ownerUsername: string;
+	followId: string;
+	decision: 'accept' | 'reject';
+}): Promise<boolean> {
+	const { ownerActorId, ownerUsername, followId, decision } = params;
 	const [row] = await db
 		.select({
 			followId: apFollows.id,
@@ -1587,15 +1589,22 @@ export async function approveFollowerRequest(
 		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)))
 		.limit(1);
 
-	if (!row) return { status: 'not_found' };
+	if (!row) return false;
 
-	await db
-		.update(apFollows)
-		.set({ state: 'accepted' })
-		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
+	if (decision === 'accept') {
+		await db
+			.update(apFollows)
+			.set({ state: 'accepted' })
+			.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
+	} else {
+		await db
+			.delete(apFollows)
+			.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
+	}
 
+	const shouldSend = decision === 'reject' || row.state !== 'accepted';
 	if (
-		row.state !== 'accepted' &&
+		shouldSend &&
 		!row.follower.isLocal &&
 		row.follower.inboxUri &&
 		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
@@ -1611,12 +1620,14 @@ export async function approveFollowerRequest(
 					? { sharedInbox: new URL(row.follower.sharedInboxUri) }
 					: null
 			};
+			const ActivityClass = decision === 'accept' ? Accept : Reject;
+			const activitySegment = decision === 'accept' ? 'accepts' : 'rejects';
 			await ctx.sendActivity(
 				{ identifier: ownerUsername },
 				recipient,
-				new Accept({
+				new ActivityClass({
 					id: new URL(
-						`/users/${encodeURIComponent(ownerUsername)}/accepts/${crypto.randomUUID()}`,
+						`/users/${encodeURIComponent(ownerUsername)}/${activitySegment}/${crypto.randomUUID()}`,
 						origin
 					),
 					actor: ctx.getActorUri(ownerUsername),
@@ -1628,11 +1639,25 @@ export async function approveFollowerRequest(
 				})
 			);
 		} catch {
-			// Best-effort Accept delivery
+			// Best-effort Accept/Reject delivery
 		}
 	}
 
-	return { status: 'accepted' };
+	return true;
+}
+
+export async function approveFollowerRequest(
+	ownerActorId: string,
+	ownerUsername: string,
+	followId: string
+): Promise<{ status: 'accepted' | 'not_found' }> {
+	const found = await resolveFollowerDecision({
+		ownerActorId,
+		ownerUsername,
+		followId,
+		decision: 'accept'
+	});
+	return { status: found ? 'accepted' : 'not_found' };
 }
 
 export async function rejectOrRemoveFollower(
@@ -1640,61 +1665,13 @@ export async function rejectOrRemoveFollower(
 	ownerUsername: string,
 	followId: string
 ): Promise<{ status: 'removed' | 'not_found' }> {
-	const [row] = await db
-		.select({
-			followId: apFollows.id,
-			state: apFollows.state,
-			follower: actors
-		})
-		.from(apFollows)
-		.innerJoin(actors, eq(apFollows.followerActorId, actors.id))
-		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)))
-		.limit(1);
-
-	if (!row) return { status: 'not_found' };
-
-	await db
-		.delete(apFollows)
-		.where(and(eq(apFollows.id, followId), eq(apFollows.targetActorId, ownerActorId)));
-
-	if (
-		!row.follower.isLocal &&
-		row.follower.inboxUri &&
-		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
-	) {
-		try {
-			const origin = getPublicOrigin();
-			const ctx = federation.createContext(new URL(origin), undefined);
-			const followerUri = new URL(row.follower.uri);
-			const recipient: Recipient = {
-				id: followerUri,
-				inboxId: new URL(row.follower.inboxUri),
-				endpoints: row.follower.sharedInboxUri
-					? { sharedInbox: new URL(row.follower.sharedInboxUri) }
-					: null
-			};
-			await ctx.sendActivity(
-				{ identifier: ownerUsername },
-				recipient,
-				new Reject({
-					id: new URL(
-						`/users/${encodeURIComponent(ownerUsername)}/rejects/${crypto.randomUUID()}`,
-						origin
-					),
-					actor: ctx.getActorUri(ownerUsername),
-					to: followerUri,
-					object: new Follow({
-						actor: followerUri,
-						object: ctx.getActorUri(ownerUsername)
-					})
-				})
-			);
-		} catch {
-			// Best-effort Reject delivery
-		}
-	}
-
-	return { status: 'removed' };
+	const found = await resolveFollowerDecision({
+		ownerActorId,
+		ownerUsername,
+		followId,
+		decision: 'reject'
+	});
+	return { status: found ? 'removed' : 'not_found' };
 }
 
 export async function subscribeMusicRelay(
@@ -1791,78 +1768,55 @@ export async function unsubscribeMusicRelay(
 	}
 }
 
-export async function shareSpinToFediverse(params: {
-	actorId: string;
+async function publishPublicNote(params: {
+	origin: string;
+	actorId?: string | null;
 	username: string;
-	instanceDomain: string;
-	accessToken: string;
-	trackName: string;
-	artistName: string;
-	albumName?: string;
-	coverUrl?: string | null;
-	comment?: string;
-	postToMastodon?: boolean;
-}): Promise<{ noteUri: string; mastodonUrl: string | null }> {
-	const origin = getPublicOrigin();
-	const profileUrl = `${origin}/users/${encodeURIComponent(params.username)}`;
-	const spinLine = params.albumName
-		? `Spinning "${params.trackName}" by ${params.artistName} (${params.albumName})`
-		: `Spinning "${params.trackName}" by ${params.artistName}`;
-	const plainStatus = params.comment?.trim()
-		? `${params.comment.trim()}\n\n${spinLine}\n${profileUrl}`
-		: `${spinLine}\n${profileUrl}`;
-
-	const ctx = federation.createContext(new URL(origin), undefined);
+	contentHtml: string;
+	attachment?: {
+		url: URL;
+		mediaType: string;
+		alt: string;
+	} | null;
+}): Promise<string> {
+	const ctx = federation.createContext(new URL(params.origin), undefined);
 	const followersUri = ctx.getFollowersUri(params.username);
 	const noteUuid = crypto.randomUUID();
-	const noteId = new URL(`/users/${encodeURIComponent(params.username)}/notes/${noteUuid}`, origin);
+	const noteId = new URL(
+		`/users/${encodeURIComponent(params.username)}/notes/${noteUuid}`,
+		params.origin
+	);
 	const createId = new URL(`${noteId.href}/activity`);
 	const publishedDate = new Date();
 	const published = Temporal.Instant.fromEpochMilliseconds(publishedDate.getTime());
 
-	const attachments: Image[] = [];
-	let storedAttachmentUrl: string | null = null;
-	let storedAttachmentMediaType: string | null = null;
-	let storedAttachmentAlt: string | null = null;
-	if (params.coverUrl) {
-		try {
-			const coverParsed = assertPublicHttpUrl(params.coverUrl, 'cover URL');
-			const mediaType = inferImageMediaType(coverParsed.href);
-			const alt = `Album artwork for ${params.albumName || params.trackName} by ${params.artistName}`;
-			attachments.push(
+	const attachments: Image[] = params.attachment
+		? [
 				new Image({
-					url: coverParsed,
-					mediaType,
-					name: alt
+					url: params.attachment.url,
+					mediaType: params.attachment.mediaType,
+					name: params.attachment.alt
 				})
-			);
-			storedAttachmentUrl = coverParsed.href;
-			storedAttachmentMediaType = mediaType;
-			storedAttachmentAlt = alt;
-		} catch {
-			// ignore invalid cover URL
-		}
+			]
+		: [];
+
+	if (params.actorId) {
+		await db.insert(apNotes).values({
+			id: noteUuid,
+			actorId: params.actorId,
+			contentHtml: params.contentHtml,
+			attachmentUrl: params.attachment?.url.href ?? null,
+			attachmentMediaType: params.attachment?.mediaType ?? null,
+			attachmentAlt: params.attachment?.alt ?? null,
+			visibility: 'public',
+			publishedAt: publishedDate
+		});
 	}
-
-	const contentHtml = `${
-		params.comment?.trim() ? `<p>${escapeHtml(params.comment.trim())}</p>` : ''
-	}<p>${escapeHtml(spinLine)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`;
-
-	await db.insert(apNotes).values({
-		id: noteUuid,
-		actorId: params.actorId,
-		contentHtml,
-		attachmentUrl: storedAttachmentUrl,
-		attachmentMediaType: storedAttachmentMediaType,
-		attachmentAlt: storedAttachmentAlt,
-		visibility: 'public',
-		publishedAt: publishedDate
-	});
 
 	const note = new Note({
 		id: noteId,
 		attribution: ctx.getActorUri(params.username),
-		content: contentHtml,
+		content: params.contentHtml,
 		attachments,
 		published,
 		to: PUBLIC_COLLECTION,
@@ -1884,36 +1838,109 @@ export async function shareSpinToFediverse(params: {
 		});
 	}
 
-	let mastodonUrl: string | null = null;
+	return noteId.href;
+}
+
+async function postMastodonStatus(params: {
+	instanceDomain: string;
+	accessToken: string;
+	status: string;
+	postToMastodon?: boolean;
+	mediaIds?: string[];
+}): Promise<string | null> {
 	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
-	if (params.postToMastodon && mastodonToken && !isPrivateHost(params.instanceDomain)) {
-		try {
-			const resp = await safePublicFetch(
-				`https://${params.instanceDomain}/api/v1/statuses`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${mastodonToken}`,
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify({
-						status: plainStatus,
-						visibility: 'public'
-					}),
-					signal: AbortSignal.timeout(10000)
+	if (!params.postToMastodon || !mastodonToken || isPrivateHost(params.instanceDomain)) {
+		return null;
+	}
+
+	const payload: { status: string; visibility: 'public'; media_ids?: string[] } = {
+		status: params.status,
+		visibility: 'public'
+	};
+	if (params.mediaIds && params.mediaIds.length > 0) {
+		payload.media_ids = params.mediaIds;
+	}
+
+	try {
+		const resp = await safePublicFetch(
+			`https://${params.instanceDomain}/api/v1/statuses`,
+			{
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${mastodonToken}`,
+					'Content-Type': 'application/json'
 				},
-				0
-			);
-			if (resp.ok) {
-				const data = (await resp.json()) as { url?: string };
-				mastodonUrl = data.url ?? null;
-			}
+				body: JSON.stringify(payload),
+				signal: AbortSignal.timeout(10000)
+			},
+			0
+		);
+		if (resp.ok) {
+			const data = (await resp.json()) as { url?: string };
+			return data.url ?? null;
+		}
+	} catch {
+		// Best-effort Mastodon cross-post
+	}
+
+	return null;
+}
+
+export async function shareSpinToFediverse(params: {
+	actorId: string;
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+	trackName: string;
+	artistName: string;
+	albumName?: string;
+	coverUrl?: string | null;
+	comment?: string;
+	postToMastodon?: boolean;
+}): Promise<{ noteUri: string; mastodonUrl: string | null }> {
+	const origin = getPublicOrigin();
+	const profileUrl = `${origin}/users/${encodeURIComponent(params.username)}`;
+	const spinLine = params.albumName
+		? `Spinning "${params.trackName}" by ${params.artistName} (${params.albumName})`
+		: `Spinning "${params.trackName}" by ${params.artistName}`;
+	const plainStatus = params.comment?.trim()
+		? `${params.comment.trim()}\n\n${spinLine}\n${profileUrl}`
+		: `${spinLine}\n${profileUrl}`;
+
+	let attachment: { url: URL; mediaType: string; alt: string } | null = null;
+	if (params.coverUrl) {
+		try {
+			const coverParsed = assertPublicHttpUrl(params.coverUrl, 'cover URL');
+			attachment = {
+				url: coverParsed,
+				mediaType: inferImageMediaType(coverParsed.href),
+				alt: `Album artwork for ${params.albumName || params.trackName} by ${params.artistName}`
+			};
 		} catch {
-			// Best-effort Mastodon cross-post
+			// ignore invalid cover URL
 		}
 	}
 
-	return { noteUri: noteId.href, mastodonUrl };
+	const contentHtml = `${
+		params.comment?.trim() ? `<p>${escapeHtml(params.comment.trim())}</p>` : ''
+	}<p>${escapeHtml(spinLine)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`;
+
+	const noteUri = await publishPublicNote({
+		origin,
+		actorId: params.actorId,
+		username: params.username,
+		contentHtml,
+		attachment
+	});
+
+	const mastodonUrl = await postMastodonStatus({
+		instanceDomain: params.instanceDomain,
+		accessToken: params.accessToken,
+		status: plainStatus,
+		postToMastodon: params.postToMastodon
+	});
+
+	return { noteUri, mastodonUrl };
 }
 
 export async function publishCollageToFediverse(params: {
@@ -1950,59 +1977,19 @@ export async function publishCollageToFediverse(params: {
 	const heading = params.caption?.trim() || defaultCaption;
 	const plainStatus = `${heading}\n${profileUrl}`;
 
-	const ctx = federation.createContext(new URL(origin), undefined);
-	const followersUri = ctx.getFollowersUri(params.username);
-	const noteUuid = crypto.randomUUID();
-	const noteId = new URL(`/users/${encodeURIComponent(params.username)}/notes/${noteUuid}`, origin);
-	const createId = new URL(`${noteId.href}/activity`);
-	const publishedDate = new Date();
-	const published = Temporal.Instant.fromEpochMilliseconds(publishedDate.getTime());
-
 	const contentHtml = `<p>${escapeHtml(heading)}</p><p><a href="${escapeHtml(profileUrl)}">${escapeHtml(profileUrl)}</a></p>`;
 
-	if (resolvedActorId) {
-		await db.insert(apNotes).values({
-			id: noteUuid,
-			actorId: resolvedActorId,
-			contentHtml,
-			attachmentUrl: snapshotUrl,
-			attachmentMediaType: 'image/png',
-			attachmentAlt: params.altText,
-			visibility: 'public',
-			publishedAt: publishedDate
-		});
-	}
-
-	const imageAttachment = new Image({
-		url: new URL(snapshotUrl),
-		mediaType: 'image/png',
-		name: params.altText
+	const noteUri = await publishPublicNote({
+		origin,
+		actorId: resolvedActorId,
+		username: params.username,
+		contentHtml,
+		attachment: {
+			url: new URL(snapshotUrl),
+			mediaType: 'image/png',
+			alt: params.altText
+		}
 	});
-
-	const note = new Note({
-		id: noteId,
-		attribution: ctx.getActorUri(params.username),
-		content: contentHtml,
-		attachments: [imageAttachment],
-		published,
-		to: PUBLIC_COLLECTION,
-		ccs: [followersUri]
-	});
-
-	const createActivity = new Create({
-		id: createId,
-		actor: ctx.getActorUri(params.username),
-		object: note,
-		published,
-		to: PUBLIC_COLLECTION,
-		ccs: [followersUri]
-	});
-
-	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
-		await ctx.sendActivity({ identifier: params.username }, 'followers', createActivity, {
-			preferSharedInbox: true
-		});
-	}
 
 	let mastodonUrl: string | null = null;
 	const mastodonToken = params.accessToken ? decryptSecret(params.accessToken) : '';
@@ -2029,13 +2016,13 @@ export async function publishCollageToFediverse(params: {
 
 			if (!mediaRes.ok) {
 				// Never silently post an imageless collage caption when media upload fails (e.g. missing write:media)
-				return { noteUri: noteId.href, snapshotUrl, mastodonUrl: null };
+				return { noteUri, snapshotUrl, mastodonUrl: null };
 			}
 
 			const mediaBody = (await mediaRes.json()) as { id?: string };
 			const mediaId = mediaBody.id;
 			if (!mediaId) {
-				return { noteUri: noteId.href, snapshotUrl, mastodonUrl: null };
+				return { noteUri, snapshotUrl, mastodonUrl: null };
 			}
 
 			// Mastodon /api/v2/media may return 202 Accepted while async media processing finishes
@@ -2055,34 +2042,19 @@ export async function publishCollageToFediverse(params: {
 				}
 			}
 
-			const statusRes = await safePublicFetch(
-				`https://${params.instanceDomain}/api/v1/statuses`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${mastodonToken}`,
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify({
-						status: plainStatus,
-						visibility: 'public',
-						media_ids: [mediaId]
-					}),
-					signal: AbortSignal.timeout(10000)
-				},
-				0
-			);
-
-			if (statusRes.ok) {
-				const statusData = (await statusRes.json()) as { url?: string };
-				mastodonUrl = statusData.url ?? null;
-			}
+			mastodonUrl = await postMastodonStatus({
+				instanceDomain: params.instanceDomain,
+				accessToken: params.accessToken,
+				status: plainStatus,
+				postToMastodon: params.postToMastodon,
+				mediaIds: [mediaId]
+			});
 		} catch {
 			// Best-effort Mastodon cross-post
 		}
 	}
 
-	return { noteUri: noteId.href, snapshotUrl, mastodonUrl };
+	return { noteUri, snapshotUrl, mastodonUrl };
 }
 
 export async function setActorAlsoKnownAs(actorId: string, rawUris: string[]): Promise<string[]> {
