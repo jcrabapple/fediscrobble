@@ -282,6 +282,32 @@ if (allowed) {
 
 <svelte:head>
 	<title>Developers · FediScrobble Client SDK &amp; Playground</title>
+	<meta
+		name="description"
+		content="Zero-fork, CORS-enabled live and post-time listening pills for Mastodon, GoToSocial, and Sharkey clients. Test endpoints live and copy starter SDK snippets."
+	/>
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="FediScrobble" />
+	<meta property="og:title" content="Developers · FediScrobble Client SDK & Playground" />
+	<meta
+		property="og:description"
+		content="Zero-fork, CORS-enabled live and post-time listening pills for Mastodon, GoToSocial, and Sharkey clients. Test endpoints live and copy starter SDK snippets."
+	/>
+	<meta property="og:url" content={`${data.publicOrigin}/developers`} />
+	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta
+		property="og:image:alt"
+		content="FediScrobble — Federated music scrobbling & live listening club"
+	/>
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Developers · FediScrobble Client SDK & Playground" />
+	<meta
+		name="twitter:description"
+		content="Zero-fork, CORS-enabled live and post-time listening pills for Mastodon, GoToSocial, and Sharkey clients."
+	/>
+	<meta name="twitter:image" content={`${data.publicOrigin}/og-card.png`} />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

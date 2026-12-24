@@ -2,13 +2,14 @@ import { building } from '$app/env';
 import { sequence } from '@sveltejs/kit/hooks';
 import { fedifyHook } from '@fedify/sveltekit';
 import { eq } from 'drizzle-orm';
-import { db } from '#lib/server/db';
+import { closeDatabases, db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { federation, getPublicOrigin } from '#lib/server/federation';
 import '#lib/server/atproto';
 import { getSessionUser } from '#lib/server/auth';
 import { backfillNormalizedArtistKeys } from '#lib/server/scrobble';
-import { startWeeklyDigestScheduler } from '#lib/server/scheduler';
+import { startWeeklyDigestScheduler, stopWeeklyDigestScheduler } from '#lib/server/scheduler';
+import { closeAllPublicStreams } from '#lib/server/stream';
 
 const isBuildOrTest =
 	building ||
@@ -53,7 +54,14 @@ function reconcileLocalActorsOrigin() {
 }
 
 const FEDIFY_QUEUE_KEY = '__fediscrobbleFederationQueueStarted' as const;
-type GlobalWithFedifyQueue = typeof globalThis & { [FEDIFY_QUEUE_KEY]?: boolean };
+const FEDIFY_QUEUE_ABORT_KEY = '__fediscrobbleFederationQueueAbort' as const;
+const SHUTDOWN_HOOKS_KEY = '__fediscrobbleShutdownHooksRegistered' as const;
+
+type GlobalWithRuntime = typeof globalThis & {
+	[FEDIFY_QUEUE_KEY]?: boolean;
+	[FEDIFY_QUEUE_ABORT_KEY]?: AbortController;
+	[SHUTDOWN_HOOKS_KEY]?: boolean;
+};
 
 if (!isBuildOrTest) {
 	reconcileLocalActorsOrigin();
@@ -63,10 +71,33 @@ if (!isBuildOrTest) {
 		// Schema may not be pushed yet during initial CLI setup
 	}
 	startWeeklyDigestScheduler();
-	const g = globalThis as GlobalWithFedifyQueue;
+	const g = globalThis as GlobalWithRuntime;
+	const queueAbort = g[FEDIFY_QUEUE_ABORT_KEY] ?? new AbortController();
+	g[FEDIFY_QUEUE_ABORT_KEY] = queueAbort;
+
 	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1' && !g[FEDIFY_QUEUE_KEY]) {
 		g[FEDIFY_QUEUE_KEY] = true;
-		void federation.startQueue(undefined);
+		void federation.startQueue(undefined, { signal: queueAbort.signal }).catch((err) => {
+			if (!queueAbort.signal.aborted) {
+				console.error('[federation] queue worker error:', err);
+			}
+		});
+	}
+
+	if (!g[SHUTDOWN_HOOKS_KEY]) {
+		g[SHUTDOWN_HOOKS_KEY] = true;
+		const beginShutdown = () => {
+			closeAllPublicStreams();
+			queueAbort.abort();
+		};
+		process.once('SIGTERM', beginShutdown);
+		process.once('SIGINT', beginShutdown);
+		process.once('sveltekit:shutdown', () => {
+			closeAllPublicStreams();
+			queueAbort.abort();
+			stopWeeklyDigestScheduler();
+			closeDatabases();
+		});
 	}
 }
 

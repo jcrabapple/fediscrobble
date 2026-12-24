@@ -32,7 +32,10 @@
 />
 
 <svelte:head>
-	<link rel="icon" href={favicon} />
+	<link rel="icon" type="image/svg+xml" href={favicon} />
+	<link rel="icon" href="/favicon.ico" sizes="32x32" />
+	<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+	<meta name="theme-color" content="#0b0e13" />
 </svelte:head>
 
 <div class="flex min-h-dvh flex-col text-[var(--fs-ink)] antialiased">

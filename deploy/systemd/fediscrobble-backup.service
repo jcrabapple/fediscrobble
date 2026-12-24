@@ -1,0 +1,10 @@
+[Unit]
+Description=FediScrobble nightly SQLite backup
+After=fediscrobble.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/fediscrobble/deploy/scripts/backup.sh nightly
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5min

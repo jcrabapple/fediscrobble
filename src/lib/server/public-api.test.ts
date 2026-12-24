@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
 import { recordScrobble, updateNowPlaying } from './scrobble';
+import { closeAllPublicStreams, getStreamSubscriberCount } from './stream';
+import { stopWeeklyDigestScheduler } from './scheduler';
 import {
 	GET as getWellKnown,
 	OPTIONS as optionsWellKnown
@@ -223,5 +225,50 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 		} as Parameters<typeof getCollagePng>[0]);
 		expect(collageRes.status).toBe(200);
 		expect(collageRes.headers.get('x-alt-text')).toContain('Sigur Ros');
+	});
+
+	it('isolates SSE per-IP limits across distinct client IPs and closes streams cleanly on shutdown', async () => {
+		const openStreamForIp = (ip: string) => {
+			const req = new Request('https://fediscrobble.app/api/v1/stream/listens');
+			return getStream({
+				request: req,
+				url: new URL(req.url),
+				getClientAddress: () => ip
+			} as Parameters<typeof getStream>[0]);
+		};
+
+		try {
+			for (let i = 0; i < 10; i++) {
+				const res = await openStreamForIp('203.0.113.1');
+				expect(res.status).toBe(200);
+			}
+
+			const limited = await openStreamForIp('203.0.113.1');
+			expect(limited.status).toBe(429);
+
+			const otherIp = await openStreamForIp('203.0.113.2');
+			expect(otherIp.status).toBe(200);
+			expect(getStreamSubscriberCount()).toBe(11);
+
+			const otherReader = otherIp.body!.getReader();
+			const helloChunk = await otherReader.read();
+			expect(helloChunk.done).toBe(false);
+
+			closeAllPublicStreams();
+			expect(getStreamSubscriberCount()).toBe(0);
+
+			const eofChunk = await otherReader.read();
+			expect(eofChunk.done).toBe(true);
+
+			// Per-IP slot should be freed immediately after shutdown close
+			const reconnected = await openStreamForIp('203.0.113.1');
+			expect(reconnected.status).toBe(200);
+			expect(getStreamSubscriberCount()).toBe(1);
+		} finally {
+			closeAllPublicStreams();
+			stopWeeklyDigestScheduler();
+		}
+
+		expect(getStreamSubscriberCount()).toBe(0);
 	});
 });

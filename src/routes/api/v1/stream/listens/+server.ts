@@ -5,6 +5,7 @@ import { actors, releases, scrobbles } from '#lib/server/db/schema';
 import { CORS_HEADERS, corsPreflight } from '#lib/server/public-api';
 import {
 	getStreamSubscriberCount,
+	registerStreamCloser,
 	subscribePublicListens,
 	type PublicListenEvent
 } from '#lib/server/stream';
@@ -83,11 +84,24 @@ export const GET: RequestHandler = async ({ request, url, getClientAddress }) =>
 	}
 
 	let unsubscribe: (() => void) | null = null;
+	let unregisterCloser: (() => void) | null = null;
 	let heartbeat: ReturnType<typeof setInterval> | null = null;
 	let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
+	let onAbort: (() => void) | null = null;
 	let trackedIpSlot = false;
+	let cleanedUp = false;
 
 	const cleanup = () => {
+		if (cleanedUp) return;
+		cleanedUp = true;
+		if (onAbort) {
+			request.signal.removeEventListener('abort', onAbort);
+			onAbort = null;
+		}
+		if (unregisterCloser) {
+			unregisterCloser();
+			unregisterCloser = null;
+		}
 		if (lifetimeTimer) {
 			clearTimeout(lifetimeTimer);
 			lifetimeTimer = null;
@@ -118,10 +132,20 @@ export const GET: RequestHandler = async ({ request, url, getClientAddress }) =>
 				}
 				return;
 			}
+			const closeStream = () => {
+				cleanup();
+				try {
+					controller.close();
+				} catch {
+					// Already closed
+				}
+			};
 			if (clientIp !== 'unknown') {
 				sseConnectionsByIp.set(clientIp, (sseConnectionsByIp.get(clientIp) ?? 0) + 1);
 				trackedIpSlot = true;
 			}
+			unregisterCloser = registerStreamCloser(closeStream);
+
 			const encoder = new TextEncoder();
 			controller.enqueue(formatSse('hello', { service: 'fediscrobble', version: '1.0' }));
 
@@ -146,24 +170,11 @@ export const GET: RequestHandler = async ({ request, url, getClientAddress }) =>
 			}, 25_000);
 			heartbeat.unref();
 
-			lifetimeTimer = setTimeout(() => {
-				cleanup();
-				try {
-					controller.close();
-				} catch {
-					// Already closed
-				}
-			}, MAX_SSE_LIFETIME_MS);
+			lifetimeTimer = setTimeout(closeStream, MAX_SSE_LIFETIME_MS);
 			lifetimeTimer.unref();
 
-			request.signal.addEventListener('abort', () => {
-				cleanup();
-				try {
-					controller.close();
-				} catch {
-					// Already closed
-				}
-			});
+			onAbort = closeStream;
+			request.signal.addEventListener('abort', onAbort, { once: true });
 		},
 		cancel() {
 			cleanup();

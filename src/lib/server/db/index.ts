@@ -23,3 +23,28 @@ export const fedifySqlite = new DatabaseSync(dbPath);
 fedifySqlite.exec(
 	'PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;'
 );
+
+let closed = false;
+
+export function closeDatabases(): void {
+	if (closed) return;
+	closed = true;
+
+	try {
+		client.pragma('wal_checkpoint(TRUNCATE)');
+	} catch {
+		// Best-effort WAL checkpoint during shutdown
+	}
+
+	try {
+		client.close();
+	} catch {
+		// Ignore close errors during shutdown
+	}
+
+	try {
+		fedifySqlite.close();
+	} catch {
+		// Ignore close errors during shutdown
+	}
+}

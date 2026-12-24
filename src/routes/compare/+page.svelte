@@ -8,6 +8,32 @@
 
 <svelte:head>
 	<title>Taste match · FediScrobble</title>
+	<meta
+		name="description"
+		content="Compare music listening history, artist overlap, shared albums, and fresh picks between any two FediScrobble listeners or federated handles."
+	/>
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="FediScrobble" />
+	<meta property="og:title" content="Taste match · FediScrobble" />
+	<meta
+		property="og:description"
+		content="Compare music listening history, artist overlap, shared albums, and fresh picks between any two FediScrobble listeners or federated handles."
+	/>
+	<meta property="og:url" content={`${data.publicOrigin}/compare`} />
+	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta
+		property="og:image:alt"
+		content="FediScrobble — Federated music scrobbling & live listening club"
+	/>
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Taste match · FediScrobble" />
+	<meta
+		name="twitter:description"
+		content="Compare music listening history, artist overlap, shared albums, and fresh picks between any two FediScrobble listeners or federated handles."
+	/>
+	<meta name="twitter:image" content={`${data.publicOrigin}/og-card.png`} />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

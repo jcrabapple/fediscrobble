@@ -202,6 +202,32 @@
 
 <svelte:head>
 	<title>FediScrobble · Federated Music Listening Club</title>
+	<meta
+		name="description"
+		content="Federated music scrobbling & live listening club. Track your plays across Mastodon, ListenBrainz, Plex, and Bluesky — zero timeline spam."
+	/>
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="FediScrobble" />
+	<meta property="og:title" content="FediScrobble · Federated Music Listening Club" />
+	<meta
+		property="og:description"
+		content="Federated music scrobbling & live listening club. Track your plays across Mastodon, ListenBrainz, Plex, and Bluesky — zero timeline spam."
+	/>
+	<meta property="og:url" content={`${data.publicOrigin}/`} />
+	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta
+		property="og:image:alt"
+		content="FediScrobble — Federated music scrobbling & live listening club"
+	/>
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="FediScrobble · Federated Music Listening Club" />
+	<meta
+		name="twitter:description"
+		content="Federated music scrobbling & live listening club. Track your plays across Mastodon, ListenBrainz, Plex, and Bluesky — zero timeline spam."
+	/>
+	<meta name="twitter:image" content={`${data.publicOrigin}/og-card.png`} />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

@@ -283,3 +283,12 @@ export function startWeeklyDigestScheduler() {
 	timer.unref();
 	g[SCHEDULER_GLOBAL_KEY] = timer;
 }
+
+export function stopWeeklyDigestScheduler(): void {
+	const g = globalThis as GlobalWithScheduler;
+	const timer = g[SCHEDULER_GLOBAL_KEY];
+	if (timer) {
+		clearInterval(timer);
+		delete g[SCHEDULER_GLOBAL_KEY];
+	}
+}
