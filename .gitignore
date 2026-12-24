@@ -27,3 +27,6 @@ vite.config.ts.timestamp-*
 *.db-wal
 *.db-shm
 data/
+
+# Local agent instructions
+AGENTS.md
