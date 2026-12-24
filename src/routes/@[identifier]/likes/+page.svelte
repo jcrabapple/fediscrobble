@@ -1,8 +1,8 @@
 <script lang="ts">
 	import LikesPage from '../../users/[identifier]/likes/+page.svelte';
-	import type { PageData } from './$types';
+	import type { ActionData, PageData } from './$types';
 
-	let { data }: { data: PageData } = $props();
+	let { data, form }: { data: PageData; form?: ActionData } = $props();
 </script>
 
-<LikesPage {data} />
+<LikesPage {data} {form} />
