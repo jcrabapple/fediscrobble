@@ -5,9 +5,8 @@ import { consumeMobileAuthCode, issueDeviceApiToken } from '#lib/server/auth';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
+import { PRIVATE_NO_STORE } from '#lib/server/mobile';
 import { resolvePublicProfileWebUrl } from '#lib/server/public-api';
-
-const PRIVATE_NO_STORE = { 'Cache-Control': 'private, no-store' };
 
 export const POST: RequestHandler = async ({ request, url }) => {
 	const body = (await request.json().catch(() => null)) as {

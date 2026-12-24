@@ -1,25 +1,15 @@
-import { error, json } from '@sveltejs/kit';
+import { json } from '@sveltejs/kit';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles, trackFeedback } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
 import { normalizeTrackKey } from '#lib/server/metadata';
+import { PRIVATE_NO_STORE, requireMobileAuth } from '#lib/server/mobile';
 import { resolvePublicProfileWebUrl } from '#lib/server/public-api';
-import { extractAuthToken, findAccountByScrobbleToken } from '#lib/server/scrobble';
-
-const PRIVATE_NO_STORE = { 'Cache-Control': 'private, no-store' };
 
 export const GET: RequestHandler = async ({ request, url }) => {
-	const token = extractAuthToken(request, url);
-	if (!token) {
-		error(401, 'Missing authorization token');
-	}
-
-	const match = await findAccountByScrobbleToken(token);
-	if (!match) {
-		error(401, 'Invalid authorization token');
-	}
+	const match = await requireMobileAuth(request, url);
 
 	const rawLimit = Number.parseInt(url.searchParams.get('limit') ?? '30', 10);
 	const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 30;
