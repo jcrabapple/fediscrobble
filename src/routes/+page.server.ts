@@ -1,11 +1,14 @@
-import type { PageServerLoad } from './$types';
+import { fail, redirect } from '@sveltejs/kit';
+import type { Actions, PageServerLoad } from './$types';
 import { desc, eq } from 'drizzle-orm';
+import { consumeAuthErrorFlash, prepareMastodonOAuthLogin } from '#lib/server/auth';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
 import { getGlobalDiscovery } from '#lib/server/social';
 
-export const load: PageServerLoad = async ({ locals, url }) => {
+export const load: PageServerLoad = async ({ locals, url, cookies }) => {
+	const authError = consumeAuthErrorFlash(cookies);
 	const [recentUsers, discovery] = await Promise.all([
 		db
 			.select({
@@ -36,6 +39,31 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			: null,
 		publicOrigin: getPublicOrigin(url.origin),
 		recentUsers,
-		discovery
+		discovery,
+		authError
 	};
+};
+
+export const actions: Actions = {
+	login: async ({ request, url, cookies }) => {
+		const formData = await request.formData();
+		const raw = formData.get('handle');
+		const rawHandle = typeof raw === 'string' ? raw.trim() : '';
+
+		const result = await prepareMastodonOAuthLogin({
+			rawHandle,
+			url,
+			cookies,
+			invalidHandleFallback: 'Invalid Fediverse handle'
+		});
+
+		if (!result.ok) {
+			return fail(result.status, {
+				error: result.error,
+				handle: rawHandle
+			});
+		}
+
+		redirect(302, result.authorizeUrl, { external: true });
+	}
 };
