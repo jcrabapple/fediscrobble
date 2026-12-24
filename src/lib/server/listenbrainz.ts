@@ -1094,6 +1094,8 @@ export interface LovedTrackItem {
 	trackName: string;
 	artistName: string;
 	albumName: string;
+	recordingMsid: string;
+	recordingMbid: string | null;
 	coverUrl: string | null;
 	createdAt: Date;
 }
@@ -1119,6 +1121,8 @@ export async function getActorLikes(
 				trackName: trackFeedback.trackName,
 				artistName: trackFeedback.artistName,
 				albumName: trackFeedback.albumName,
+				recordingMsid: trackFeedback.recordingMsid,
+				recordingMbid: trackFeedback.recordingMbid,
 				coverUrl: releases.coverUrl,
 				createdAt: trackFeedback.createdAt
 			})
@@ -1160,6 +1164,8 @@ export async function getActorLikes(
 			trackName: r.trackName,
 			artistName: r.artistName,
 			albumName: r.albumName,
+			recordingMsid: r.recordingMsid,
+			recordingMbid: r.recordingMbid ?? null,
 			coverUrl:
 				r.coverUrl ??
 				(r.albumName.trim()

@@ -1,23 +1,28 @@
 <script lang="ts">
-	import { invalidateAll } from '$app/navigation';
+	import { invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
+	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
-	const tabs = [
-		{ id: 'privacy', label: 'Privacy & players' },
-		{ id: 'collage', label: 'Collage & digest' },
-		{ id: 'embeds', label: 'Mastodon pill & embeds' },
-		{ id: 'portability', label: 'Import & export' },
-		{ id: 'bridges', label: 'Bridges & migration' }
-	] as const;
+	const tabs = SETTINGS_TABS;
 
-	type SettingsTab = (typeof tabs)[number]['id'];
-	let activeTab = $state<SettingsTab>('privacy');
+	let activeTab = $derived<SettingsTab>(parseSettingsTab(page.url.searchParams.get('tab')));
+
+	function selectTab(tabId: SettingsTab) {
+		activeTab = tabId;
+		if (page.url.searchParams.get('tab') !== tabId) {
+			const nextUrl = new URL(page.url.href);
+			nextUrl.searchParams.set('tab', tabId);
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void replaceState(nextUrl, page.state);
+		}
+	}
 
 	// Privacy & Players
 	let savingPrivacy = $state(false);
@@ -127,7 +132,7 @@
 		else return;
 		e.preventDefault();
 		const next = tabs[nextIndex];
-		activeTab = next.id;
+		selectTab(next.id);
 		document.getElementById(`settings-tab-${next.id}`)?.focus();
 	}
 
@@ -536,7 +541,7 @@
 					aria-controls={`settings-panel-${tab.id}`}
 					tabindex={activeTab === tab.id ? 0 : -1}
 					onclick={() => {
-						activeTab = tab.id;
+						selectTab(tab.id);
 					}}
 					onkeydown={(e) => handleTabKeydown(e, idx)}
 					class="fs-tab"

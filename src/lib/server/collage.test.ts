@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { Resvg } from '@resvg/resvg-js';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
 import { buildCollageAltText, generateAlbumCollage } from './collage';
@@ -140,5 +141,127 @@ describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
 		// Running again in the same ISO week does not double-publish
 		const secondRun = await runWeeklyDigestPass({ now: new Date('2026-12-13T20:00:00Z') });
 		expect(secondRun.published).toBe(0);
+	});
+
+	it('shares one async font load across concurrent cold-start renders and recovers from transient read errors', async () => {
+		const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+
+		// 1. Concurrent cold-start renders share a single 8-file font load
+		const readFileMock = vi.fn(async (...args: Parameters<typeof actualFs.readFile>) => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return actualFs.readFile(...args);
+		});
+
+		try {
+			vi.resetModules();
+			vi.doMock('node:fs/promises', () => ({
+				...actualFs,
+				readFile: readFileMock
+			}));
+
+			const freshCollage = await import('./collage');
+			const [res3, res4] = await Promise.all([
+				freshCollage.generateAlbumCollage({
+					actorId: collageActorId,
+					size: 3,
+					period: '7d',
+					showLabels: true
+				}),
+				freshCollage.generateAlbumCollage({
+					actorId: collageActorId,
+					size: 4,
+					period: '7d',
+					showLabels: true
+				})
+			]);
+
+			expect(res3.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(res4.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(readFileMock).toHaveBeenCalledTimes(8);
+		} finally {
+			vi.doUnmock('node:fs/promises');
+			vi.resetModules();
+		}
+
+		// 2. Transient read error does not poison the cached font promise
+		let shouldFail = true;
+		const flakyReadFile = vi.fn(async (...args: Parameters<typeof actualFs.readFile>) => {
+			if (shouldFail) {
+				throw new Error('transient EIO');
+			}
+			return actualFs.readFile(...args);
+		});
+
+		try {
+			vi.resetModules();
+			vi.doMock('node:fs/promises', () => ({
+				...actualFs,
+				readFile: flakyReadFile
+			}));
+
+			const freshCollage = await import('./collage');
+			await expect(
+				freshCollage.generateAlbumCollage({
+					actorId: collageActorId,
+					size: 3,
+					period: '7d',
+					showLabels: true
+				})
+			).rejects.toThrow('transient EIO');
+
+			shouldFail = false;
+			flakyReadFile.mockClear();
+
+			const recovered = await freshCollage.generateAlbumCollage({
+				actorId: collageActorId,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			expect(recovered.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(flakyReadFile).toHaveBeenCalledTimes(8);
+		} finally {
+			vi.doUnmock('node:fs/promises');
+			vi.resetModules();
+		}
+	});
+
+	it('produces PNG bytes identical to synchronous Resvg rendering', async () => {
+		const actualResvg = await vi.importActual<typeof import('@resvg/resvg-js')>('@resvg/resvg-js');
+		let capturedSvg: string | Buffer | null = null;
+		let capturedOptions: Parameters<typeof actualResvg.renderAsync>[1];
+
+		try {
+			vi.resetModules();
+			vi.doMock('@resvg/resvg-js', () => ({
+				...actualResvg,
+				renderAsync: vi.fn(
+					(
+						svg: Parameters<typeof actualResvg.renderAsync>[0],
+						options?: Parameters<typeof actualResvg.renderAsync>[1],
+						signal?: Parameters<typeof actualResvg.renderAsync>[2]
+					) => {
+						capturedSvg = svg;
+						capturedOptions = options;
+						return actualResvg.renderAsync(svg, options, signal);
+					}
+				)
+			}));
+
+			const freshCollage = await import('./collage');
+			const asyncResult = await freshCollage.generateAlbumCollage({
+				actorId: collageActorId,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+
+			expect(capturedSvg).not.toBeNull();
+			const syncPng = Buffer.from(new Resvg(capturedSvg!, capturedOptions).render().asPng());
+			expect(asyncResult.png.equals(syncPng)).toBe(true);
+		} finally {
+			vi.doUnmock('@resvg/resvg-js');
+			vi.resetModules();
+		}
 	});
 });

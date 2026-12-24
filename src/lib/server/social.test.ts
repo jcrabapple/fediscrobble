@@ -1,9 +1,16 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
-import { followActorByHandleOrUri } from './federation';
+import { followActorByHandleOrUri, unfollowByFollowId } from './federation';
 import { getProfileStats, recordScrobble, updateNowPlaying } from './scrobble';
-import { getFriendsFeed, getGlobalDiscovery, isAcceptedFollower } from './social';
+import {
+	getFriendsFeed,
+	getGlobalDiscovery,
+	getViewerFollowStatus,
+	isAcceptedFollower
+} from './social';
+import { _loadProfilePageData } from '../../routes/users/[identifier]/+page.server';
 
 let aliceId: string;
 let bobId: string;
@@ -95,5 +102,84 @@ describe('visibility scopes, global discovery, and friends listening room', () =
 		const feed = await getFriendsFeed(bobId);
 		expect(feed.listeningRoom.map((r) => r.trackName)).toContain('Radio');
 		expect(feed.recentPlays.map((p) => p.trackName)).toContain('Slow Burn');
+	});
+
+	it('returns viewerFollow status and followId across accepted, pending, unfollowed, owner, and anonymous views', async () => {
+		const [aliceActor] = await db.select().from(actors).where(eq(actors.id, aliceId)).limit(1);
+		const [aliceAccount] = await db
+			.select()
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, aliceId))
+			.limit(1);
+		const [bobActor] = await db.select().from(actors).where(eq(actors.id, bobId)).limit(1);
+		const [bobAccount] = await db
+			.select()
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, bobId))
+			.limit(1);
+
+		const profileUrl = new URL('https://fediscrobble.app/users/alice?period=all');
+
+		// Anonymous viewer gets viewerFollow: null and cannot see followers-only plays
+		expect(await getViewerFollowStatus(null, aliceId)).toEqual({ followId: null, state: null });
+		expect(await getViewerFollowStatus(aliceId, aliceId)).toEqual({ followId: null, state: null });
+		const anonData = await _loadProfilePageData({
+			identifier: 'alice',
+			url: profileUrl,
+			locals: { user: null }
+		});
+		expect(anonData.viewerFollow).toBeNull();
+		expect(anonData.stats.recentScrobbles.map((s) => s.trackName)).toEqual(['Radio']);
+
+		// Owner gets viewerFollow: null and sees followers-only plays
+		const ownerData = await _loadProfilePageData({
+			identifier: 'alice',
+			url: profileUrl,
+			locals: { user: { actor: aliceActor, account: aliceAccount } }
+		});
+		expect(ownerData.isOwner).toBe(true);
+		expect(ownerData.viewerFollow).toBeNull();
+		expect(ownerData.stats.recentScrobbles.map((s) => s.trackName)).toContain('Slow Burn');
+
+		// Bob is currently an accepted follower of Alice from the previous test
+		const acceptedStatus = await getViewerFollowStatus(bobId, aliceId);
+		expect(acceptedStatus.state).toBe('accepted');
+		expect(acceptedStatus.followId).toBeTruthy();
+
+		const bobAcceptedData = await _loadProfilePageData({
+			identifier: 'alice',
+			url: profileUrl,
+			locals: { user: { actor: bobActor, account: bobAccount } }
+		});
+		expect(bobAcceptedData.viewerFollow).toEqual(acceptedStatus);
+		expect(bobAcceptedData.stats.recentScrobbles.map((s) => s.trackName)).toContain('Slow Burn');
+
+		// Unfollowing clears viewerFollow and hides followers-only plays
+		await unfollowByFollowId(bobId, 'bob', acceptedStatus.followId!);
+		const unfollowedData = await _loadProfilePageData({
+			identifier: 'alice',
+			url: profileUrl,
+			locals: { user: { actor: bobActor, account: bobAccount } }
+		});
+		expect(unfollowedData.viewerFollow).toEqual({ followId: null, state: null });
+		expect(unfollowedData.stats.recentScrobbles.map((s) => s.trackName)).toEqual(['Radio']);
+
+		// Requiring follow approval makes new follow requests pending (no followers-only access yet)
+		await db
+			.update(localAccounts)
+			.set({ requireFollowApproval: true })
+			.where(eq(localAccounts.actorId, aliceId));
+
+		const pendingRes = await followActorByHandleOrUri(bobId, 'bob', '@alice@fediscrobble.app');
+		expect(pendingRes.state).toBe('pending');
+
+		const pendingData = await _loadProfilePageData({
+			identifier: 'alice',
+			url: profileUrl,
+			locals: { user: { actor: bobActor, account: bobAccount } }
+		});
+		expect(pendingData.viewerFollow?.state).toBe('pending');
+		expect(pendingData.viewerFollow?.followId).toBeTruthy();
+		expect(pendingData.stats.recentScrobbles.map((s) => s.trackName)).toEqual(['Radio']);
 	});
 });
