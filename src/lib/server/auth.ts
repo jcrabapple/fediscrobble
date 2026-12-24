@@ -12,17 +12,57 @@ import {
 	oauthStates,
 	sessions
 } from './db/schema';
-import { isPrivateHost, safePublicFetch } from './url';
+import { getPublicOrigin, isPrivateHost, safePublicFetch } from './url';
 
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
+export const AUTH_ERROR_COOKIE_NAME = 'fs_auth_error';
 export const OAUTH_SCOPES = 'read:accounts read:follows write:statuses write:media';
 export const MOBILE_CALLBACK_URI = 'fediscrobble://auth/callback';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MOBILE_CODE_TTL_MS = 2 * 60 * 1000;
+const AUTH_ERROR_COOKIE_MAX_AGE_SEC = 60;
 export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
+const MAX_SYNC_TRACKING_ENTRIES = 10_000;
 const lastSyncAttemptByActorId = new Map<string, number>();
+const inFlightProfileSyncs = new Set<string>();
+
+function recordSyncAttempt(actorId: string, now = Date.now()): void {
+	for (const [id, ts] of lastSyncAttemptByActorId) {
+		if (now - ts > PROFILE_SYNC_TTL_MS) {
+			lastSyncAttemptByActorId.delete(id);
+		} else {
+			break;
+		}
+	}
+	lastSyncAttemptByActorId.delete(actorId);
+	lastSyncAttemptByActorId.set(actorId, now);
+	while (lastSyncAttemptByActorId.size > MAX_SYNC_TRACKING_ENTRIES) {
+		const oldestKey = lastSyncAttemptByActorId.keys().next().value;
+		if (oldestKey === undefined) break;
+		lastSyncAttemptByActorId.delete(oldestKey);
+	}
+}
+
+function scheduleBackgroundProfileSync(params: {
+	actorId: string;
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+}): void {
+	const { actorId } = params;
+	if (inFlightProfileSyncs.has(actorId)) return;
+	inFlightProfileSyncs.add(actorId);
+	recordSyncAttempt(actorId, Date.now());
+	void syncLocalActorFromMastodon(params)
+		.catch(() => {
+			// Suppress background sync failures to prevent unhandled promise rejections
+		})
+		.finally(() => {
+			inFlightProfileSyncs.delete(actorId);
+		});
+}
 
 export function isAllowedMobileRedirectUri(uri: string): boolean {
 	return uri.trim() === MOBILE_CALLBACK_URI;
@@ -244,6 +284,103 @@ export async function consumeOAuthState(state: string) {
 	return record ?? null;
 }
 
+export interface PrepareMastodonOAuthLoginParams {
+	rawHandle: string;
+	url: URL;
+	cookies?: Cookies;
+	mobile?: { redirectUri: string; codeChallenge: string; state: string };
+	invalidHandleFallback?: string;
+}
+
+export type PrepareMastodonOAuthLoginResult =
+	| {
+			ok: true;
+			authorizeUrl: string;
+			instanceDomain: string;
+			redirectUri: string;
+			state: string;
+	  }
+	| {
+			ok: false;
+			status: 400 | 502;
+			error: string;
+	  };
+
+export async function prepareMastodonOAuthLogin(
+	params: PrepareMastodonOAuthLoginParams
+): Promise<PrepareMastodonOAuthLoginResult> {
+	let instanceDomain: string;
+	try {
+		instanceDomain = normalizeInstanceDomain(params.rawHandle);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 400,
+			error: err instanceof Error ? err.message : (params.invalidHandleFallback ?? 'Invalid handle')
+		};
+	}
+
+	const isDevLoopback =
+		process.env.NODE_ENV !== 'production' &&
+		(params.url.hostname === 'localhost' || params.url.hostname === '127.0.0.1');
+	const origin = isDevLoopback ? params.url.origin : getPublicOrigin(params.url.origin);
+	const redirectUri = `${origin}/auth/callback`;
+
+	let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
+	try {
+		app = await ensureOAuthApp(instanceDomain, redirectUri, origin);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 502,
+			error: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
+		};
+	}
+
+	const state = await createOAuthState(instanceDomain, redirectUri, params.mobile);
+	const isSecure = origin.startsWith('https://') || params.url.protocol === 'https:';
+
+	params.cookies?.set(OAUTH_STATE_COOKIE_NAME, state, {
+		path: '/auth/callback',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: isSecure,
+		maxAge: 600
+	});
+
+	const authUrl = new URL(`https://${instanceDomain}/oauth/authorize`);
+	authUrl.searchParams.set('client_id', app.clientId);
+	authUrl.searchParams.set('scope', OAUTH_SCOPES);
+	authUrl.searchParams.set('redirect_uri', redirectUri);
+	authUrl.searchParams.set('response_type', 'code');
+	authUrl.searchParams.set('state', state);
+
+	return {
+		ok: true,
+		authorizeUrl: authUrl.toString(),
+		instanceDomain,
+		redirectUri,
+		state
+	};
+}
+
+export function setAuthErrorFlash(cookies: Cookies, message: string, isSecure: boolean): void {
+	cookies.set(AUTH_ERROR_COOKIE_NAME, message, {
+		path: '/',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: isSecure,
+		maxAge: AUTH_ERROR_COOKIE_MAX_AGE_SEC
+	});
+}
+
+export function consumeAuthErrorFlash(cookies?: Cookies): string | null {
+	const message = cookies?.get(AUTH_ERROR_COOKIE_NAME);
+	if (!message) return null;
+	cookies?.delete(AUTH_ERROR_COOKIE_NAME, { path: '/' });
+	return message;
+}
+
 export async function createMobileAuthCode(
 	actorId: string,
 	codeChallenge: string,
@@ -354,7 +491,7 @@ export async function syncLocalActorFromMastodon(params: {
 	const { actorId, username, instanceDomain, accessToken } = params;
 	if (!accessToken || !instanceDomain || isPrivateHost(instanceDomain)) return null;
 
-	lastSyncAttemptByActorId.set(actorId, Date.now());
+	recordSyncAttempt(actorId, Date.now());
 	try {
 		const resp = await safePublicFetch(
 			`https://${instanceDomain}/api/v1/accounts/verify_credentials`,
@@ -415,20 +552,16 @@ export async function getSessionUser(cookies: Cookies) {
 	const lastAttempt = lastSyncAttemptByActorId.get(row.actor.id) ?? 0;
 	if (
 		accessToken &&
+		!inFlightProfileSyncs.has(row.actor.id) &&
 		now - row.actor.updatedAt.getTime() > PROFILE_SYNC_TTL_MS &&
 		now - lastAttempt > PROFILE_SYNC_TTL_MS
 	) {
-		const synced = await syncLocalActorFromMastodon({
+		scheduleBackgroundProfileSync({
 			actorId: row.actor.id,
 			username: row.account.username,
 			instanceDomain: row.account.instanceDomain,
 			accessToken
 		});
-		if (synced) {
-			row.actor.displayName = synced.displayName;
-			row.actor.avatarUrl = synced.avatarUrl;
-			row.actor.updatedAt = synced.updatedAt;
-		}
 	}
 
 	return {
