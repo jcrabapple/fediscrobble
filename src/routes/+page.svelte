@@ -195,6 +195,9 @@
 	let maxArtistPlays = $derived(Math.max(1, data.discovery.topArtists[0]?.playCount ?? 1));
 	let maxTrackPlays = $derived(Math.max(1, data.discovery.topTracks[0]?.playCount ?? 1));
 	let maxListenerPlays = $derived(Math.max(1, data.discovery.topListeners[0]?.playCount ?? 1));
+	let showSetupPanel = $derived(
+		Boolean(data.user && (!data.user.hasScrobbleToken || generatedToken))
+	);
 </script>
 
 <svelte:head>
@@ -232,117 +235,139 @@
 					</div>
 				</div>
 
-				<div class="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
-					<label for="default-vis" class="fs-meta font-medium text-[var(--fs-muted)]">
-						Default play scope
-					</label>
-					<select
-						id="default-vis"
-						disabled={savingVis}
-						value={data.user.defaultVisibility}
-						onchange={(e) => updateVisibility(e.currentTarget.value)}
-						class="fs-input fs-meta w-full max-w-full min-w-0 py-1.5 sm:w-auto"
-					>
-						<option value="public">Public (club charts &amp; relay)</option>
-						<option value="unlisted">
-							Unlisted (profile, friends &amp; pills — hidden from Club)
-						</option>
-						<option value="followers">Followers only (private · approval required)</option>
-					</select>
-					<a href={resolve('/settings')} class="fs-btn-ghost shrink-0">Settings</a>
-				</div>
+				{#if showSetupPanel}
+					<div class="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto sm:gap-3">
+						<label for="default-vis" class="fs-meta font-medium text-[var(--fs-muted)]">
+							Default play scope
+						</label>
+						<select
+							id="default-vis"
+							disabled={savingVis}
+							value={data.user.defaultVisibility}
+							onchange={(e) => updateVisibility(e.currentTarget.value)}
+							class="fs-input fs-meta w-full max-w-full min-w-0 py-1.5 sm:w-auto"
+						>
+							<option value="public">Public (club charts &amp; relay)</option>
+							<option value="unlisted">
+								Unlisted (profile, friends &amp; pills — hidden from Club)
+							</option>
+							<option value="followers">Followers only (private · approval required)</option>
+						</select>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a href={`${resolve('/settings')}?tab=privacy`} class="fs-btn-ghost shrink-0">
+							Settings
+						</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					</div>
+				{:else}
+					<div class="flex flex-wrap items-center gap-2.5">
+						<a
+							href={resolve('/users/[identifier]', { identifier: data.user.username })}
+							class="fs-btn-ghost shrink-0"
+						>
+							View profile
+						</a>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a href={`${resolve('/settings')}?tab=privacy`} class="fs-btn-ghost shrink-0">
+							Settings
+						</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					</div>
+				{/if}
 			</div>
-			{#if visError}
-				<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{visError}</p>
-			{/if}
+			{#if showSetupPanel}
+				{#if visError}
+					<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{visError}</p>
+				{/if}
 
-			<div
-				class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
-			>
-				<div class="max-w-2xl min-w-0">
-					<h2 class="fs-body font-semibold text-[var(--fs-ink)]">Connect your music players</h2>
-					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
-						Use the
+				<div
+					class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
+				>
+					<div class="max-w-2xl min-w-0">
+						<h2 class="fs-body font-semibold text-[var(--fs-ink)]">Connect your music players</h2>
+						<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
+							Use the
+							<a
+								href="https://github.com/jcrabapple/fediscrobble-android"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="font-medium text-[var(--fs-accent)] hover:underline"
+							>
+								FediScrobble Android app
+							</a>
+							with 1-tap sign-in, or point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler,
+							or Plex at
+							<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
+							personal ListenBrainz token.
+						</p>
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2.5">
 						<a
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-btn-ghost"
 						>
-							FediScrobble Android app
+							Android app ↗
 						</a>
-						with 1-tap sign-in, or point Pano Scrobbler, Web Scrobbler, Navidrome, multi-scrobbler, or
-						Plex at
-						<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
-						personal ListenBrainz token.
-					</p>
-				</div>
-
-				<div class="flex flex-wrap items-center gap-2.5">
-					<a
-						href="https://github.com/jcrabapple/fediscrobble-android"
-						target="_blank"
-						rel="noopener noreferrer"
-						class="fs-btn-ghost"
-					>
-						Android app ↗
-					</a>
-					<CopyButton
-						text={data.publicOrigin}
-						label="Copy server URL"
-						copiedLabel="Copied server URL"
-						successAnnouncement="Copied server URL"
-					/>
-					<button
-						type="button"
-						onclick={requestTokenGeneration}
-						disabled={generating}
-						class="fs-btn-primary"
-					>
-						{generating
-							? 'Generating...'
-							: data.user.hasScrobbleToken
-								? 'Rotate scrobble token'
-								: 'Generate scrobble token'}
-					</button>
-				</div>
-			</div>
-
-			{#if tokenError}
-				<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
-			{/if}
-
-			{#if generatedToken}
-				<div role="status" class="mt-5 border-t border-[var(--fs-line)] pt-4">
-					<div class="flex flex-wrap items-center justify-between gap-3">
-						<p class="fs-meta text-[var(--fs-muted)]">
-							Save this scrobble token now. For security it is only displayed once:
-						</p>
 						<CopyButton
-							text={generatedToken}
-							label="Copy token"
-							copiedLabel="Copied token!"
-							successAnnouncement="Copied scrobble token"
+							text={data.publicOrigin}
+							label="Copy server URL"
+							copiedLabel="Copied server URL"
+							successAnnouncement="Copied server URL"
 						/>
-					</div>
-					<code
-						class="fs-meta mt-2 block rounded-lg bg-[#090c11] px-3.5 py-2.5 font-mono break-all text-[var(--fs-accent)]"
-					>
-						{generatedToken}
-					</code>
-					<div class="fs-meta mt-3 grid grid-cols-1 gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
-						<p class="min-w-0 break-all">
-							ListenBrainz API URL:
-							<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
-						</p>
-						<p class="min-w-0 truncate">
-							Plex webhook:
-							<code class="font-mono text-[var(--fs-ink)]">
-								{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
-							</code>
-						</p>
+						<button
+							type="button"
+							onclick={requestTokenGeneration}
+							disabled={generating}
+							class="fs-btn-primary"
+						>
+							{generating
+								? 'Generating...'
+								: data.user.hasScrobbleToken
+									? 'Rotate scrobble token'
+									: 'Generate scrobble token'}
+						</button>
 					</div>
 				</div>
+
+				{#if tokenError}
+					<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
+				{/if}
+
+				{#if generatedToken}
+					<div role="status" class="mt-5 border-t border-[var(--fs-line)] pt-4">
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<p class="fs-meta text-[var(--fs-muted)]">
+								Save this scrobble token now. For security it is only displayed once:
+							</p>
+							<CopyButton
+								text={generatedToken}
+								label="Copy token"
+								copiedLabel="Copied token!"
+								successAnnouncement="Copied scrobble token"
+							/>
+						</div>
+						<code
+							class="fs-meta mt-2 block rounded-lg bg-[#090c11] px-3.5 py-2.5 font-mono break-all text-[var(--fs-accent)]"
+						>
+							{generatedToken}
+						</code>
+						<div class="fs-meta mt-3 grid grid-cols-1 gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
+							<p class="min-w-0 break-all">
+								ListenBrainz API URL:
+								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
+							</p>
+							<p class="min-w-0 truncate">
+								Plex webhook:
+								<code class="font-mono text-[var(--fs-ink)]">
+									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
+								</code>
+							</p>
+						</div>
+					</div>
+				{/if}
 			{/if}
 		</section>
 	{:else}
@@ -799,18 +824,22 @@
 	</div>
 </main>
 
-<dialog
-	bind:this={rotateDialog}
-	aria-labelledby="home-rotate-title"
-	class="fs-panel m-auto w-[calc(100%-2rem)] max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
->
-	<h2 id="home-rotate-title" class="fs-h2">Rotate scrobble token?</h2>
-	<p class="fs-body mt-2 text-[var(--fs-muted)]">
-		Generating a new token immediately invalidates your current ListenBrainz, Audioscrobbler, and
-		Plex webhook token. Update your music players afterward.
-	</p>
-	<div class="mt-5 flex justify-end gap-2.5">
-		<button type="button" onclick={() => rotateDialog?.close()} class="fs-btn-ghost">Cancel</button>
-		<button type="button" onclick={rotateToken} class="fs-btn-primary">Rotate token</button>
-	</div>
-</dialog>
+{#if showSetupPanel}
+	<dialog
+		bind:this={rotateDialog}
+		aria-labelledby="home-rotate-title"
+		class="fs-panel m-auto w-[calc(100%-2rem)] max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
+	>
+		<h2 id="home-rotate-title" class="fs-h2">Rotate scrobble token?</h2>
+		<p class="fs-body mt-2 text-[var(--fs-muted)]">
+			Generating a new token immediately invalidates your current ListenBrainz, Audioscrobbler, and
+			Plex webhook token. Update your music players afterward.
+		</p>
+		<div class="mt-5 flex justify-end gap-2.5">
+			<button type="button" onclick={() => rotateDialog?.close()} class="fs-btn-ghost">
+				Cancel
+			</button>
+			<button type="button" onclick={rotateToken} class="fs-btn-primary">Rotate token</button>
+		</div>
+	</dialog>
+{/if}

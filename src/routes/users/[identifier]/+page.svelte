@@ -29,6 +29,9 @@
 	let rotSaving = $state(false);
 	let rotMsg = $state<{ text: string; isError: boolean } | null>(null);
 
+	let followBusy = $state(false);
+	let followError = $state<string | null>(null);
+
 	let lastProfileId = $state<string | null>(null);
 	$effect(() => {
 		if (lastProfileId !== data.profile.actorId) {
@@ -37,6 +40,7 @@
 			shareStatus = null;
 			featError = null;
 			rotMsg = null;
+			followError = null;
 		}
 	});
 
@@ -174,6 +178,66 @@
 		}
 	}
 
+	async function toggleFollow() {
+		const currentFollow = data.viewerFollow;
+		if (!currentFollow || followBusy) return;
+
+		followBusy = true;
+		followError = null;
+		const displayName = data.profile.displayName || data.profile.username;
+
+		try {
+			if (currentFollow.state === null) {
+				const res = await fetch('/api/follows', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ target: data.profile.handle })
+				});
+				const body = (await res.json().catch(() => ({}))) as {
+					state?: string;
+					message?: string;
+				};
+				if (!res.ok) {
+					const msg = body.message || `Follow failed (${res.status})`;
+					followError = msg;
+					announceAssertive(msg);
+					return;
+				}
+				announcePolite(
+					body.state === 'pending'
+						? `Requested to follow ${displayName}.`
+						: `Following ${displayName}.`
+				);
+				await invalidateAll();
+			} else if (currentFollow.followId) {
+				const res = await fetch('/api/follows', {
+					method: 'DELETE',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ followId: currentFollow.followId })
+				});
+				const body = (await res.json().catch(() => ({}))) as { message?: string };
+				if (!res.ok) {
+					const msg = body.message || `Unfollow failed (${res.status})`;
+					followError = msg;
+					announceAssertive(msg);
+					return;
+				}
+				announcePolite(
+					currentFollow.state === 'pending'
+						? `Canceled follow request for ${displayName}.`
+						: `Unfollowed ${displayName}.`
+				);
+				await invalidateAll();
+			}
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Network error';
+			followError = msg;
+			announceAssertive(msg);
+		} finally {
+			followBusy = false;
+		}
+	}
+
 	async function removeFromRotation(id: string) {
 		rotMsg = null;
 		const item = data.rotation.find((entry) => entry.id === id);
@@ -307,6 +371,43 @@
 						<a href={resolve('/settings')} class="fs-btn-ghost !px-2.5 !py-1 !text-xs">
 							Account settings
 						</a>
+					</div>
+				{:else if data.viewerFollow}
+					{@const followState = data.viewerFollow.state}
+					{@const profileLabel = data.profile.displayName || data.profile.username}
+					<div class="mt-3 flex flex-col items-start gap-1.5 sm:items-end">
+						<button
+							type="button"
+							disabled={followBusy}
+							aria-pressed={followState !== null}
+							aria-label={followState === 'accepted'
+								? `Unfollow ${profileLabel}`
+								: followState === 'pending'
+									? `Cancel follow request for ${profileLabel}`
+									: `Follow ${profileLabel}`}
+							title={followState === 'accepted'
+								? 'Click to unfollow'
+								: followState === 'pending'
+									? 'Click to cancel follow request'
+									: undefined}
+							onclick={toggleFollow}
+							class={followState === null
+								? 'fs-btn-primary !px-3.5 !py-1.5 !text-xs'
+								: 'fs-btn-ghost !px-3.5 !py-1.5 !text-xs'}
+						>
+							{#if followBusy}
+								{followState === null ? 'Following…' : 'Updating…'}
+							{:else if followState === 'accepted'}
+								Following
+							{:else if followState === 'pending'}
+								Requested
+							{:else}
+								Follow
+							{/if}
+						</button>
+						{#if followError}
+							<p role="alert" class="fs-meta text-[var(--fs-danger)]">{followError}</p>
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -837,12 +938,14 @@
 		<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
 			<h2 class="fs-h2">Collage &amp; live embeds</h2>
 			{#if data.isOwner}
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
-					href={resolve('/settings')}
+					href={`${resolve('/settings')}?tab=collage`}
 					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
 				>
 					Publish collage, configure digest &amp; embeds in Settings →
 				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			{/if}
 		</div>
 
