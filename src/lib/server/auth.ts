@@ -22,7 +22,45 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MOBILE_CODE_TTL_MS = 2 * 60 * 1000;
 export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
+const MAX_SYNC_TRACKING_ENTRIES = 10_000;
 const lastSyncAttemptByActorId = new Map<string, number>();
+const inFlightProfileSyncs = new Set<string>();
+
+function recordSyncAttempt(actorId: string, now = Date.now()): void {
+	for (const [id, ts] of lastSyncAttemptByActorId) {
+		if (now - ts > PROFILE_SYNC_TTL_MS) {
+			lastSyncAttemptByActorId.delete(id);
+		} else {
+			break;
+		}
+	}
+	lastSyncAttemptByActorId.delete(actorId);
+	lastSyncAttemptByActorId.set(actorId, now);
+	while (lastSyncAttemptByActorId.size > MAX_SYNC_TRACKING_ENTRIES) {
+		const oldestKey = lastSyncAttemptByActorId.keys().next().value;
+		if (oldestKey === undefined) break;
+		lastSyncAttemptByActorId.delete(oldestKey);
+	}
+}
+
+function scheduleBackgroundProfileSync(params: {
+	actorId: string;
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+}): void {
+	const { actorId } = params;
+	if (inFlightProfileSyncs.has(actorId)) return;
+	inFlightProfileSyncs.add(actorId);
+	recordSyncAttempt(actorId, Date.now());
+	void syncLocalActorFromMastodon(params)
+		.catch(() => {
+			// Suppress background sync failures to prevent unhandled promise rejections
+		})
+		.finally(() => {
+			inFlightProfileSyncs.delete(actorId);
+		});
+}
 
 export function isAllowedMobileRedirectUri(uri: string): boolean {
 	return uri.trim() === MOBILE_CALLBACK_URI;
@@ -354,7 +392,7 @@ export async function syncLocalActorFromMastodon(params: {
 	const { actorId, username, instanceDomain, accessToken } = params;
 	if (!accessToken || !instanceDomain || isPrivateHost(instanceDomain)) return null;
 
-	lastSyncAttemptByActorId.set(actorId, Date.now());
+	recordSyncAttempt(actorId, Date.now());
 	try {
 		const resp = await safePublicFetch(
 			`https://${instanceDomain}/api/v1/accounts/verify_credentials`,
@@ -415,20 +453,16 @@ export async function getSessionUser(cookies: Cookies) {
 	const lastAttempt = lastSyncAttemptByActorId.get(row.actor.id) ?? 0;
 	if (
 		accessToken &&
+		!inFlightProfileSyncs.has(row.actor.id) &&
 		now - row.actor.updatedAt.getTime() > PROFILE_SYNC_TTL_MS &&
 		now - lastAttempt > PROFILE_SYNC_TTL_MS
 	) {
-		const synced = await syncLocalActorFromMastodon({
+		scheduleBackgroundProfileSync({
 			actorId: row.actor.id,
 			username: row.account.username,
 			instanceDomain: row.account.instanceDomain,
 			accessToken
 		});
-		if (synced) {
-			row.actor.displayName = synced.displayName;
-			row.actor.avatarUrl = synced.avatarUrl;
-			row.actor.updatedAt = synced.updatedAt;
-		}
 	}
 
 	return {
