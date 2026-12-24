@@ -267,12 +267,80 @@ select.fs-input {
 }
 
 /* Accessible horizontal tablist & period selector (shape indicator via border-block-end, forced-colors safe) */
+@property --fs-fade-start {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+@property --fs-fade-end {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+
+@keyframes fs-reveal-fade-start {
+	to {
+		--fs-fade-start: var(--fs-fade-size);
+	}
+}
+
+@keyframes fs-hide-fade-end {
+	from {
+		--fs-fade-end: var(--fs-fade-size);
+	}
+}
+
+.fs-scroll-fade {
+	--fs-fade-size: 2.5rem;
+	--fs-fade-dir: right;
+	--fs-fade-start-pos: 0;
+	--fs-fade-end-pos: 100%;
+	scrollbar-width: none;
+	scroll-padding-inline: var(--fs-fade-size);
+	mask:
+		linear-gradient(black, black) no-clip subtract,
+		linear-gradient(to var(--fs-fade-dir), black, transparent) var(--fs-fade-start-pos) 0 /
+			var(--fs-fade-start) 100% no-repeat no-clip,
+		linear-gradient(to var(--fs-fade-dir), transparent, black) var(--fs-fade-end-pos) 0 /
+			var(--fs-fade-end) 100% no-repeat no-clip;
+	animation:
+		fs-reveal-fade-start linear both,
+		fs-hide-fade-end linear both;
+	animation-timeline: scroll(self inline);
+	animation-range:
+		0 var(--fs-fade-size),
+		calc(100% - var(--fs-fade-size)) 100%;
+	transition:
+		--fs-fade-start 180ms ease,
+		--fs-fade-end 180ms ease;
+}
+
+.fs-scroll-fade::-webkit-scrollbar {
+	display: none;
+}
+
+.fs-scroll-fade:dir(rtl) {
+	--fs-fade-dir: left;
+	--fs-fade-start-pos: 100%;
+	--fs-fade-end-pos: 0;
+}
+
+.fs-scroll-fade.fs-more-start {
+	--fs-fade-start: var(--fs-fade-size);
+}
+
+.fs-scroll-fade.fs-more-end {
+	--fs-fade-end: var(--fs-fade-size);
+}
+
 .fs-tablist {
 	display: flex;
 	align-items: center;
 	gap: 0.25rem;
 	overflow-x: auto;
 	scrollbar-width: none;
+	scroll-snap-type: inline proximity;
 	border-block-end: 1px solid var(--fs-line);
 }
 
@@ -283,7 +351,8 @@ select.fs-input {
 .fs-tab {
 	position: relative;
 	flex: none;
-	padding: 0.55rem 0.85rem;
+	scroll-snap-align: start;
+	padding: 0.65rem 0.85rem;
 	font-size: 0.8125rem;
 	line-height: 1.4;
 	font-weight: 500;

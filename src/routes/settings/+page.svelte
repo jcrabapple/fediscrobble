@@ -5,6 +5,7 @@
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
+	import { scrollFade } from '#lib/scroll-fade';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
 	import type { PageData } from './$types';
 
@@ -21,6 +22,11 @@
 			nextUrl.searchParams.set('tab', tabId);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			void replaceState(nextUrl, page.state);
+		}
+		if (typeof document !== 'undefined') {
+			document
+				.getElementById(`settings-tab-${tabId}`)
+				?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}
 	}
 
@@ -514,41 +520,50 @@
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
-	<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
-		<div>
+	<div class="mb-6">
+		<div class="flex flex-wrap items-center justify-between gap-3">
 			<h1 class="fs-display">Settings</h1>
-			<p class="fs-body mt-1.5 text-[var(--fs-muted)]">
-				Manage privacy, connected players, collages, embeds, exports, and federation bridges for
-				<span class="font-medium text-[var(--fs-accent)]">{data.account.handle}</span>.
-			</p>
+			<a
+				href={resolve('/users/[identifier]', { identifier: data.account.username })}
+				class="fs-btn-ghost shrink-0"
+			>
+				View public profile
+			</a>
 		</div>
-		<a
-			href={resolve('/users/[identifier]', { identifier: data.account.username })}
-			class="fs-btn-ghost"
-		>
-			View public profile
-		</a>
+		<p class="fs-meta mt-2 max-w-[64ch] [text-wrap:pretty] text-[var(--fs-muted)]">
+			Manage privacy, connected players, collages, embeds, and federation bridges for
+			<span class="font-medium [overflow-wrap:anywhere] text-[var(--fs-accent)]">
+				{data.account.handle}
+			</span>.
+		</p>
 	</div>
 
 	<div class="fs-panel overflow-hidden">
-		<div role="tablist" aria-label="Account settings" class="fs-tablist px-4 pt-1">
-			{#each tabs as tab, idx (tab.id)}
-				<button
-					type="button"
-					role="tab"
-					id={`settings-tab-${tab.id}`}
-					aria-selected={activeTab === tab.id}
-					aria-controls={`settings-panel-${tab.id}`}
-					tabindex={activeTab === tab.id ? 0 : -1}
-					onclick={() => {
-						selectTab(tab.id);
-					}}
-					onkeydown={(e) => handleTabKeydown(e, idx)}
-					class="fs-tab"
-				>
-					{tab.label}
-				</button>
-			{/each}
+		<div class="border-b border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/30">
+			<div
+				role="tablist"
+				aria-label="Account settings"
+				use:scrollFade
+				class="fs-tablist fs-scroll-fade border-b-0 px-3 pt-1 sm:px-4"
+			>
+				{#each tabs as tab, idx (tab.id)}
+					<button
+						type="button"
+						role="tab"
+						id={`settings-tab-${tab.id}`}
+						aria-selected={activeTab === tab.id}
+						aria-controls={`settings-panel-${tab.id}`}
+						tabindex={activeTab === tab.id ? 0 : -1}
+						onclick={() => {
+							selectTab(tab.id);
+						}}
+						onkeydown={(e) => handleTabKeydown(e, idx)}
+						class="fs-tab"
+					>
+						{tab.label}
+					</button>
+				{/each}
+			</div>
 		</div>
 
 		<!-- Panel 1: Privacy & Players -->
@@ -558,18 +573,18 @@
 			aria-labelledby="settings-tab-privacy"
 			tabindex="0"
 			hidden={activeTab !== 'privacy'}
-			class="space-y-8 p-6"
+			class="space-y-6 p-5 sm:space-y-7 sm:p-6"
 		>
-			<section class="grid grid-cols-1 gap-6 md:grid-cols-2">
+			<section class="grid grid-cols-1 gap-6 md:grid-cols-2 md:gap-8">
 				<div class="min-w-0">
 					<h2 class="fs-h2">Privacy &amp; follow approval</h2>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Choose who can see new scrobbles by default. Switching to
-						<strong>Followers only</strong> automatically turns on manual follow approval so strangers
-						cannot join your private circle without consent.
+						<strong class="text-[var(--fs-ink)]">Followers only</strong> automatically turns on manual
+						follow approval for your private circle.
 					</p>
 
-					<div class="mt-4 space-y-4">
+					<div class="mt-4 space-y-3.5">
 						<div>
 							<label
 								for="settings-default-vis"
@@ -594,25 +609,32 @@
 							</select>
 						</div>
 
-						<label class="fs-meta flex items-start gap-2.5 text-[var(--fs-ink)]">
+						<label
+							class="fs-meta flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 p-3.5 text-[var(--fs-ink)] transition-colors hover:border-[var(--fs-control-border)]/70"
+						>
 							<input
 								type="checkbox"
 								disabled={savingPrivacy || data.account.defaultVisibility === 'followers'}
 								checked={data.account.requireFollowApproval}
 								onchange={(e) =>
 									savePrivacy(data.account.defaultVisibility, e.currentTarget.checked)}
-								class="mt-0.5 accent-[var(--fs-accent)]"
+								class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
-							<span>
-								Require manual approval for new followers
-								<span class="block text-[var(--fs-muted)]">
+							<span class="min-w-0">
+								<span class="block font-medium text-[var(--fs-ink)]">
+									Require manual approval for new followers
+								</span>
+								<span class="mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
 									{#if data.account.defaultVisibility === 'followers'}
 										Locked on while your default scope is Followers only. Review requests in your
 										<a href={resolve('/friends')} class="text-[var(--fs-accent)] underline">
 											Listening room
 										</a>.
 									{:else}
-										Pending follower requests can be approved or declined in your Listening room.
+										Approve or decline pending requests in your
+										<a href={resolve('/friends')} class="text-[var(--fs-accent)] hover:underline">
+											Listening room
+										</a>.
 									{/if}
 								</span>
 							</span>
@@ -632,19 +654,22 @@
 				</div>
 
 				<div
-					class="border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-6"
+					class="border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-8"
 				>
 					<h2 class="fs-h2">Fediverse identity sync</h2>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-						Signed in via <strong>{data.account.instanceDomain}</strong>. Refresh your display name
-						and avatar from Mastodon and broadcast an ActivityPub <code>Update</code> to followers.
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+						Signed in via <strong class="text-[var(--fs-ink)]">
+							{data.account.instanceDomain}
+						</strong>. Refresh your display name and avatar from Mastodon and broadcast an
+						ActivityPub
+						<code>Update</code> to followers.
 					</p>
-					<div class="mt-4 flex flex-wrap items-center gap-3">
+					<div class="mt-4">
 						<button
 							type="button"
 							disabled={syncingProfile}
 							onclick={syncMastodonProfile}
-							class="fs-btn-ghost"
+							class="fs-btn-ghost min-h-10 w-full sm:w-auto"
 						>
 							{syncingProfile ? 'Syncing…' : `Sync from ${data.account.instanceDomain}`}
 						</button>
@@ -663,98 +688,60 @@
 			</section>
 
 			<section class="border-t border-[var(--fs-line)] pt-6">
-				<div class="flex flex-wrap items-center justify-between gap-4">
-					<div class="max-w-2xl min-w-0">
-						<h2 class="fs-h2">Music players &amp; scrobblers</h2>
-						<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-							Use the
-							<a
-								href="https://github.com/jcrabapple/fediscrobble-android"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="font-medium text-[var(--fs-accent)] hover:underline"
-							>
-								FediScrobble Android app
-							</a>
-							with 1-tap sign-in, or point Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, multi-scrobbler,
-							or Plex at
-							<code class="font-mono break-all text-[var(--fs-ink)]">{data.publicOrigin}</code> with your
-							personal ListenBrainz token.
-						</p>
-					</div>
-					<div class="flex flex-wrap items-center gap-2.5">
-						<CopyButton
-							text={data.publicOrigin}
-							label="Copy server URL"
-							copiedLabel="Copied server URL"
-							successAnnouncement="Copied server URL"
-						/>
-						<button
-							type="button"
-							disabled={generatingToken}
-							onclick={handleTokenButtonClick}
-							class="fs-btn-primary"
+				<div class="max-w-2xl min-w-0">
+					<h2 class="fs-h2">Music players &amp; scrobblers</h2>
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+						Use the
+						<a
+							href="https://github.com/jcrabapple/fediscrobble-android"
+							target="_blank"
+							rel="noopener noreferrer"
+							class="font-medium text-[var(--fs-accent)] hover:underline"
 						>
-							{generatingToken
-								? 'Generating…'
-								: data.account.hasScrobbleToken
-									? 'Rotate scrobble token'
-									: 'Generate scrobble token'}
-						</button>
-					</div>
+							FediScrobble Android app
+						</a>
+						with 1-tap sign-in, or connect Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, multi-scrobbler,
+						or Plex using your server URL and ListenBrainz token.
+					</p>
 				</div>
 
-				<div class="mt-4 rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-4">
-					<h3 class="fs-meta font-semibold text-[var(--fs-ink)]">Recommended scrobbling apps</h3>
-					<ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
-						<li>
-							<a
-								href="https://github.com/jcrabapple/fediscrobble-android"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+				<div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+					<div
+						class="flex min-w-0 flex-1 items-center justify-between gap-2.5 rounded-xl border border-[var(--fs-line)] bg-[#090c11] px-3.5 py-2"
+					>
+						<div class="min-w-0">
+							<span
+								class="block text-[0.6875rem] font-medium tracking-wide text-[var(--fs-muted)] uppercase"
 							>
-								<span class="min-w-0">
-									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
-										FediScrobble for Android
-									</span>
-									<span class="fs-meta block text-[var(--fs-muted)]">
-										1-tap sign-in · Dedicated Android app ·
-										github.com/jcrabapple/fediscrobble-android
-									</span>
-								</span>
-								<span
-									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
-									aria-hidden="true"
-								>
-									↗
-								</span>
-							</a>
-						</li>
-						<li>
-							<a
-								href="https://github.com/jcrabapple/fediscrobble#step-3-connect-the-music-apps-you-already-use"
-								target="_blank"
-								rel="noopener noreferrer"
-								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+								Server URL
+							</span>
+							<code
+								class="fs-meta block font-mono [overflow-wrap:anywhere] text-[var(--fs-accent)]"
 							>
-								<span class="min-w-0">
-									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
-										Third-party scrobblers
-									</span>
-									<span class="fs-meta block text-[var(--fs-muted)]">
-										Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin, Plex · Setup guide
-									</span>
-								</span>
-								<span
-									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
-									aria-hidden="true"
-								>
-									↗
-								</span>
-							</a>
-						</li>
-					</ul>
+								{data.publicOrigin}
+							</code>
+						</div>
+						<CopyButton
+							text={data.publicOrigin}
+							label="Copy"
+							copiedLabel="Copied"
+							successAnnouncement="Copied server URL"
+							class="fs-btn-ghost min-h-8 shrink-0 px-3 py-1 text-xs"
+						/>
+					</div>
+
+					<button
+						type="button"
+						disabled={generatingToken}
+						onclick={handleTokenButtonClick}
+						class="fs-btn-primary min-h-11 w-full shrink-0 text-[0.875rem] sm:w-auto"
+					>
+						{generatingToken
+							? 'Generating…'
+							: data.account.hasScrobbleToken
+								? 'Rotate scrobble token'
+								: 'Generate scrobble token'}
+					</button>
 				</div>
 
 				{#if tokenStatus}
@@ -769,7 +756,7 @@
 				{/if}
 
 				{#if generatedToken}
-					<div class="mt-4 rounded-xl border border-[var(--fs-line)] bg-[#090c11] p-4">
+					<div class="mt-4 rounded-xl border border-[var(--fs-accent)]/35 bg-[#090c11] p-4">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<span class="fs-meta font-medium text-[var(--fs-muted)]">
 								Personal scrobble token
@@ -779,17 +766,20 @@
 								label="Copy token"
 								copiedLabel="Copied token!"
 								successAnnouncement="Copied scrobble token"
+								class="fs-btn-ghost min-h-8 px-3 py-1 text-xs"
 							/>
 						</div>
 						<code class="fs-meta mt-2 block font-mono break-all text-[var(--fs-accent)]">
 							{generatedToken}
 						</code>
 						<div class="fs-meta mt-3 grid gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
-							<p>
+							<p class="min-w-0">
 								ListenBrainz API URL:
-								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
+								<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
+									{data.publicOrigin}
+								</code>
 							</p>
-							<p class="truncate">
+							<p class="min-w-0 truncate">
 								Plex webhook:
 								<code class="font-mono text-[var(--fs-ink)]">
 									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
@@ -798,6 +788,58 @@
 						</div>
 					</div>
 				{/if}
+
+				<div class="mt-6">
+					<h3 class="fs-meta font-semibold text-[var(--fs-muted)]">Recommended apps</h3>
+					<ul class="mt-2.5 grid gap-3 sm:grid-cols-2">
+						<li>
+							<a
+								href="https://github.com/jcrabapple/fediscrobble-android"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										FediScrobble for Android
+									</span>
+									<span class="fs-meta mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
+										Dedicated Android app with 1-tap sign-in
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+						<li>
+							<a
+								href="https://github.com/jcrabapple/fediscrobble#step-3-connect-the-music-apps-you-already-use"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										Third-party scrobblers
+									</span>
+									<span class="fs-meta mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
+										Pano Scrobbler, Web Scrobbler, Navidrome, Jellyfin &amp; Plex
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+					</ul>
+				</div>
 			</section>
 		</div>
 
@@ -808,7 +850,7 @@
 			aria-labelledby="settings-tab-collage"
 			tabindex="0"
 			hidden={activeTab !== 'collage'}
-			class="grid grid-cols-1 gap-8 p-6 lg:grid-cols-12"
+			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 lg:grid-cols-12"
 		>
 			<div class="min-w-0 lg:col-span-6">
 				<img
@@ -821,10 +863,10 @@
 			<div class="min-w-0 space-y-6 lg:col-span-6">
 				<div>
 					<h2 class="fs-h2">Album cover collage</h2>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Generate and publish an immutable PNG album grid with automatic screen-reader alt text.
-						Public collage posts include only <strong>public</strong> plays so unlisted and followers-only
-						spins stay private.
+						Public collage posts include only <strong class="text-[var(--fs-ink)]">public</strong> plays
+						so unlisted and followers-only spins stay private.
 					</p>
 					{#if data.account.defaultVisibility === 'followers'}
 						<p class="fs-meta mt-2 text-[var(--fs-gold)]">
@@ -832,48 +874,51 @@
 							published collages and previews.
 						</p>
 					{/if}
-					<div class="mt-4 flex flex-wrap items-center gap-4">
-						<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-							<span>Grid size</span>
-							<select bind:value={collageSize} class="fs-input fs-meta py-1.5">
+					<div class="mt-4 grid grid-cols-2 gap-3 sm:max-w-sm">
+						<label class="fs-meta flex flex-col gap-1.5 text-[var(--fs-muted)]">
+							<span class="font-medium text-[var(--fs-ink)]">Grid size</span>
+							<select bind:value={collageSize} class="fs-input fs-meta w-full py-1.5">
 								<option value={3}>3x3</option>
 								<option value={4}>4x4</option>
 								<option value={5}>5x5</option>
 							</select>
 						</label>
-						<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-							<span>Period</span>
-							<select bind:value={collagePeriod} class="fs-input fs-meta py-1.5">
+						<label class="fs-meta flex flex-col gap-1.5 text-[var(--fs-muted)]">
+							<span class="font-medium text-[var(--fs-ink)]">Period</span>
+							<select bind:value={collagePeriod} class="fs-input fs-meta w-full py-1.5">
 								<option value="7d">7 days</option>
 								<option value="30d">30 days</option>
 								<option value="all">All time</option>
 							</select>
 						</label>
-						<label class="fs-meta flex items-center gap-2 text-[var(--fs-ink)]">
+					</div>
+
+					<div class="mt-4 space-y-2.5">
+						<label class="fs-meta flex cursor-pointer items-center gap-2.5 text-[var(--fs-ink)]">
 							<input
 								type="checkbox"
 								bind:checked={collageLabels}
-								class="accent-[var(--fs-accent)]"
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Include album titles
 						</label>
+
+						<label class="fs-meta flex cursor-pointer items-center gap-2.5 text-[var(--fs-ink)]">
+							<input
+								type="checkbox"
+								bind:checked={collagePostMastodon}
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
+							/>
+							Also cross-post this collage to {data.account.instanceDomain}
+						</label>
 					</div>
 
-					<label class="fs-meta mt-4 flex items-center gap-2 text-[var(--fs-ink)]">
-						<input
-							type="checkbox"
-							bind:checked={collagePostMastodon}
-							class="accent-[var(--fs-accent)]"
-						/>
-						Also cross-post this collage to {data.account.instanceDomain}
-					</label>
-
-					<div class="mt-5 flex flex-wrap items-center gap-3">
+					<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
 						<button
 							type="button"
 							disabled={postingCollage}
 							onclick={postCollage}
-							class="fs-btn-primary"
+							class="fs-btn-primary min-h-10 w-full text-[0.875rem] sm:w-auto"
 						>
 							{postingCollage ? 'Publishing…' : 'Post collage to Fediverse'}
 						</button>
@@ -881,7 +926,7 @@
 						<a
 							href={collageImageUrl}
 							download={`fediscrobble-${data.account.username}-${collageSize}x${collageSize}-${collagePeriod}.png`}
-							class="fs-btn-ghost"
+							class="fs-btn-ghost min-h-10 w-full sm:w-auto"
 						>
 							Download PNG
 						</a>
@@ -901,42 +946,44 @@
 
 				<div class="border-t border-[var(--fs-line)] pt-5">
 					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Sunday weekly digest</h3>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Automatically publish your 7-day public album collage every Sunday at 18:00 UTC.
 					</p>
-					<div class="fs-meta mt-4 flex flex-wrap items-center gap-4">
-						<label class="flex items-center gap-2 text-[var(--fs-ink)]">
+					<div class="fs-meta mt-4 space-y-3">
+						<label class="flex cursor-pointer items-center gap-2.5 text-[var(--fs-ink)]">
 							<input
 								type="checkbox"
 								bind:checked={digestEnabled}
-								class="accent-[var(--fs-accent)]"
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Enable weekly digest
 						</label>
-						<label class="flex items-center gap-2 text-[var(--fs-muted)]">
-							<span>Grid size</span>
-							<select bind:value={digestSize} class="fs-input fs-meta py-1.5">
-								<option value={3}>3x3</option>
-								<option value={4}>4x4</option>
-								<option value={5}>5x5</option>
-							</select>
-						</label>
-						<label class="flex items-center gap-2 text-[var(--fs-ink)]">
+						<label class="flex cursor-pointer items-center gap-2.5 text-[var(--fs-ink)]">
 							<input
 								type="checkbox"
 								bind:checked={digestMastodon}
-								class="accent-[var(--fs-accent)]"
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Cross-post to {data.account.instanceDomain}
 						</label>
-						<button
-							type="button"
-							disabled={digestSaving}
-							onclick={saveWeeklyDigest}
-							class="fs-btn-ghost"
-						>
-							Save schedule
-						</button>
+						<div class="flex flex-wrap items-end gap-3 pt-1">
+							<label class="flex flex-col gap-1.5 text-[var(--fs-muted)]">
+								<span class="font-medium text-[var(--fs-ink)]">Grid size</span>
+								<select bind:value={digestSize} class="fs-input fs-meta py-1.5">
+									<option value={3}>3x3</option>
+									<option value={4}>4x4</option>
+									<option value={5}>5x5</option>
+								</select>
+							</label>
+							<button
+								type="button"
+								disabled={digestSaving}
+								onclick={saveWeeklyDigest}
+								class="fs-btn-ghost min-h-10"
+							>
+								Save schedule
+							</button>
+						</div>
 					</div>
 					{#if digestStatus}
 						<p
@@ -952,52 +999,55 @@
 			</div>
 		</div>
 
-		<!-- Panel 3: Mastodon Pill & Embeds -->
+		<!-- Panel 3: Pills & Embeds -->
 		<div
 			id="settings-panel-embeds"
 			role="tabpanel"
 			aria-labelledby="settings-tab-embeds"
 			tabindex="0"
 			hidden={activeTab !== 'embeds'}
-			class="space-y-6 p-6"
+			class="space-y-6 p-5 sm:p-6"
 		>
 			<div>
 				<h2 class="fs-h2">Enable listening pills on supported clients</h2>
-				<p class="fs-meta mt-1 max-w-[65ch] text-[var(--fs-muted)]">
+				<p class="fs-meta mt-1 max-w-[65ch] [text-wrap:pretty] text-[var(--fs-muted)]">
 					Add this link to one of your Mastodon profile metadata fields. Your FediScrobble page
 					includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and supported
 					clients automatically display your live &amp; post-time listening pills.
 				</p>
-				<div class="mt-3 flex flex-wrap items-center gap-2.5">
-					<code
-						class="fs-meta rounded-lg bg-[#090c11] px-3.5 py-2 font-mono break-all text-[var(--fs-accent)]"
-					>
+				<div
+					class="mt-4 flex max-w-xl items-center justify-between gap-2.5 rounded-xl border border-[var(--fs-line)] bg-[#090c11] px-3.5 py-2.5"
+				>
+					<code class="fs-meta min-w-0 font-mono [overflow-wrap:anywhere] text-[var(--fs-accent)]">
 						{shortProfileUrl}
 					</code>
 					<CopyButton
 						text={shortProfileUrl}
-						label="Copy profile link"
-						copiedLabel="Copied link!"
+						label="Copy link"
+						copiedLabel="Copied!"
 						successAnnouncement="Copied profile link"
+						class="fs-btn-ghost min-h-8 shrink-0 px-3 py-1 text-xs"
 					/>
 				</div>
 
-				<div class="mt-5 rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-4">
-					<h3 class="fs-meta font-semibold text-[var(--fs-ink)]">Supported clients</h3>
-					<ul class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+				<div class="mt-6">
+					<h3 class="fs-meta font-semibold text-[var(--fs-muted)]">Supported clients</h3>
+					<ul class="mt-2.5 grid gap-3 sm:grid-cols-2">
 						<li>
 							<a
 								href="https://solarium.social"
 								target="_blank"
 								rel="noopener noreferrer"
-								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
 							>
 								<span class="min-w-0">
 									<span class="fs-body block font-semibold text-[var(--fs-ink)]">Solarium</span>
-									<span class="fs-meta block text-[var(--fs-muted)]">Web · solarium.social</span>
+									<span class="fs-meta mt-0.5 block text-[var(--fs-muted)]">
+										Web client · solarium.social
+									</span>
 								</span>
 								<span
-									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
 									aria-hidden="true"
 								>
 									↗
@@ -1009,16 +1059,16 @@
 								href="https://github.com/jcrabapple/mammut"
 								target="_blank"
 								rel="noopener noreferrer"
-								class="flex items-center justify-between gap-3 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3.5 py-2.5 transition-colors hover:border-[var(--fs-accent)]"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
 							>
 								<span class="min-w-0">
 									<span class="fs-body block font-semibold text-[var(--fs-ink)]">Mammut</span>
-									<span class="fs-meta block text-[var(--fs-muted)]">
-										Android · github.com/jcrabapple/mammut
+									<span class="fs-meta mt-0.5 block text-[var(--fs-muted)]">
+										Android client · GitHub
 									</span>
 								</span>
 								<span
-									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)]"
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
 									aria-hidden="true"
 								>
 									↗
@@ -1038,7 +1088,7 @@
 				</div>
 			</div>
 
-			<div class="border-t border-[var(--fs-line)] pt-5">
+			<div class="border-t border-[var(--fs-line)] pt-6">
 				<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
 					Live SVG badge &amp; public CORS endpoints
 				</h3>
@@ -1050,21 +1100,29 @@
 					/>
 				</div>
 				<dl class="fs-meta mt-4 grid gap-3 sm:grid-cols-2">
-					<div>
-						<dt class="text-[var(--fs-muted)]">Badge SVG</dt>
-						<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{badgeImageUrl}</dd>
+					<div class="rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-3.5">
+						<dt class="text-xs font-medium text-[var(--fs-muted)]">Badge SVG</dt>
+						<dd class="mt-1 font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)] select-all">
+							{badgeImageUrl}
+						</dd>
 					</div>
-					<div>
-						<dt class="text-[var(--fs-muted)]">Now playing JSON</dt>
-						<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{nowPlayingApiUrl}</dd>
+					<div class="rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-3.5">
+						<dt class="text-xs font-medium text-[var(--fs-muted)]">Now playing JSON</dt>
+						<dd class="mt-1 font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)] select-all">
+							{nowPlayingApiUrl}
+						</dd>
 					</div>
-					<div>
-						<dt class="text-[var(--fs-muted)]">Post-time lookup JSON</dt>
-						<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{postTimeApiUrl}</dd>
+					<div class="rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-3.5">
+						<dt class="text-xs font-medium text-[var(--fs-muted)]">Post-time lookup JSON</dt>
+						<dd class="mt-1 font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)] select-all">
+							{postTimeApiUrl}
+						</dd>
 					</div>
-					<div>
-						<dt class="text-[var(--fs-muted)]">Web component snippet</dt>
-						<dd class="mt-0.5 font-mono break-all text-[var(--fs-ink)]">{pillSnippet}</dd>
+					<div class="rounded-xl border border-[var(--fs-line)] bg-[#090c11]/70 p-3.5">
+						<dt class="text-xs font-medium text-[var(--fs-muted)]">Web component snippet</dt>
+						<dd class="mt-1 font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)] select-all">
+							{pillSnippet}
+						</dd>
 					</div>
 				</dl>
 			</div>
@@ -1077,7 +1135,7 @@
 			aria-labelledby="settings-tab-portability"
 			tabindex="0"
 			hidden={activeTab !== 'portability'}
-			class="grid grid-cols-1 gap-8 p-6 md:grid-cols-2"
+			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 md:grid-cols-2"
 		>
 			<HistoryImporter
 				defaultVisibility={data.account.defaultVisibility as 'public' | 'unlisted' | 'followers'}
@@ -1086,23 +1144,26 @@
 				}}
 			/>
 
-			<div>
+			<div class="border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-8">
 				<h2 class="fs-h2">Download your archive</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 					Your listening history belongs to you. Export every scrobble anytime in standard open
 					formats.
 				</p>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<div class="mt-5 flex flex-wrap gap-3">
-					<a href="/api/export?format=listenbrainz" class="fs-btn-ghost">
+				<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
+					<a href="/api/export?format=listenbrainz" class="fs-btn-ghost min-h-10 w-full sm:w-auto">
 						Export ListenBrainz JSON
 					</a>
-					<a href="/api/export?format=activitystreams" class="fs-btn-ghost">
+					<a
+						href="/api/export?format=activitystreams"
+						class="fs-btn-ghost min-h-10 w-full sm:w-auto"
+					>
 						Export ActivityStreams JSON-LD
 					</a>
 				</div>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				<p class="fs-meta mt-3 text-[var(--fs-muted)]">
+				<p class="fs-meta mt-3 [text-wrap:pretty] text-[var(--fs-muted)]">
 					ListenBrainz JSON works with other scrobblers; ActivityStreams JSON-LD is the open
 					Fediverse/ActivityPub format for archiving or moving your listening history.
 				</p>
@@ -1116,17 +1177,17 @@
 			aria-labelledby="settings-tab-bridges"
 			tabindex="0"
 			hidden={activeTab !== 'bridges'}
-			class="grid grid-cols-1 gap-8 p-6 md:grid-cols-2"
+			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 md:grid-cols-2"
 		>
 			<div class="min-w-0">
 				<h2 class="fs-h2">ATProto &amp; teal.fm bridge</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 					Two-way sync between <code>fm.teal.feed.play</code> /
 					<code>fm.teal.alpha.feed.play</code> records on your Bluesky PDS and FediScrobble. Only
-					<strong>public</strong> plays are ever mirrored outbound.
+					<strong class="text-[var(--fs-ink)]">public</strong> plays are ever mirrored outbound.
 				</p>
 
-				<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3">
+				<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3.5">
 					<div>
 						<label for="atproto-handle" class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]">
 							ATProto handle or DID
@@ -1157,32 +1218,38 @@
 							class="fs-input w-full"
 						/>
 					</div>
-					<div class="fs-meta flex flex-wrap gap-4 text-[var(--fs-ink)]">
-						<label class="flex items-center gap-2">
+					<div class="fs-meta flex flex-wrap gap-x-5 gap-y-2 text-[var(--fs-ink)]">
+						<label class="flex cursor-pointer items-center gap-2">
 							<input
 								type="checkbox"
 								bind:checked={atSyncInbound}
-								class="accent-[var(--fs-accent)]"
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Pull inbound plays
 						</label>
-						<label class="flex items-center gap-2">
+						<label class="flex cursor-pointer items-center gap-2">
 							<input
 								type="checkbox"
 								bind:checked={atSyncOutbound}
-								class="accent-[var(--fs-accent)]"
+								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Mirror public plays outbound
 						</label>
 					</div>
-					<div class="flex flex-wrap gap-2.5">
-						<button type="submit" disabled={atSaving} class="fs-btn-primary"> Save bridge </button>
+					<div class="flex flex-wrap items-center gap-2.5 pt-1">
+						<button
+							type="submit"
+							disabled={atSaving}
+							class="fs-btn-primary min-h-10 text-[0.875rem]"
+						>
+							Save bridge
+						</button>
 						{#if data.atprotoMirror}
 							<button
 								type="button"
 								disabled={atSaving}
 								onclick={syncAtProtoNow}
-								class="fs-btn-ghost"
+								class="fs-btn-ghost min-h-10"
 							>
 								Sync now
 							</button>
@@ -1190,7 +1257,7 @@
 								type="button"
 								disabled={atSaving}
 								onclick={confirmDisconnectAtProto}
-								class="fs-btn-ghost text-[var(--fs-danger)]"
+								class="fs-btn-danger-ghost min-h-10 px-3 text-[0.8125rem]"
 							>
 								Disconnect
 							</button>
@@ -1215,10 +1282,12 @@
 				{/if}
 			</div>
 
-			<div class="space-y-5">
+			<div
+				class="space-y-5 border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-8"
+			>
 				<div>
 					<h2 class="fs-h2">ActivityPub migration &amp; legacy scrobblers</h2>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Configure <code>alsoKnownAs</code> actor aliases or broadcast an ActivityPub
 						<code>Move</code> to transfer followers to another instance.
 					</p>
@@ -1235,13 +1304,13 @@
 						type="button"
 						disabled={migrationSaving}
 						onclick={saveAlsoKnownAs}
-						class="fs-btn-ghost mt-2"
+						class="fs-btn-ghost mt-2.5 min-h-9"
 					>
 						Save aliases
 					</button>
 				</div>
 
-				<div class="border-t border-[var(--fs-line)] pt-4">
+				<div class="border-t border-[var(--fs-line)] pt-5">
 					<label for="move-target" class="fs-meta block font-medium text-[var(--fs-ink)]">
 						Move followers to new actor URI
 					</label>
@@ -1257,7 +1326,7 @@
 							type="button"
 							disabled={migrationSaving || !moveTargetInput.trim()}
 							onclick={confirmAccountMove}
-							class="fs-btn-ghost text-[var(--fs-gold)]"
+							class="fs-btn-ghost shrink-0 text-[var(--fs-gold)]"
 						>
 							Move
 						</button>
@@ -1267,7 +1336,7 @@
 							type="button"
 							disabled={migrationSaving}
 							onclick={cancelMove}
-							class="fs-meta mt-2 min-h-8 px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-ink)]"
+							class="fs-btn-danger-ghost mt-2.5"
 						>
 							Cancel move redirect
 						</button>
@@ -1286,7 +1355,9 @@
 
 				<p class="fs-meta border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
 					Legacy Audioscrobbler 2.0 endpoint:
-					<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}/2.0/</code>
+					<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
+						{data.publicOrigin}/2.0/
+					</code>
 				</p>
 			</div>
 		</div>

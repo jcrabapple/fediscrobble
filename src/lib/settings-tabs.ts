@@ -1,7 +1,7 @@
 export const SETTINGS_TABS = [
 	{ id: 'privacy', label: 'Privacy & players' },
 	{ id: 'collage', label: 'Collage & digest' },
-	{ id: 'embeds', label: 'Mastodon pill & embeds' },
+	{ id: 'embeds', label: 'Pills & embeds' },
 	{ id: 'portability', label: 'Import & export' },
 	{ id: 'bridges', label: 'Bridges & migration' }
 ] as const;

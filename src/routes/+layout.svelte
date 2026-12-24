@@ -4,6 +4,7 @@
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import { announcer } from '#lib/announcer.svelte';
+	import { scrollFade } from '#lib/scroll-fade';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
@@ -133,58 +134,61 @@
 			</div>
 		</div>
 
-		<nav
-			aria-label="Primary mobile"
-			class="flex items-center gap-6 overflow-x-auto border-t border-[var(--fs-line)]/70 px-4 py-1.5 md:hidden"
-		>
-			<a
-				href={resolve('/')}
-				aria-current={pathname === '/' ? 'page' : undefined}
-				class="fs-nav-link shrink-0"
+		<div class="border-t border-[var(--fs-line)]/70 md:hidden">
+			<nav
+				aria-label="Primary mobile"
+				use:scrollFade
+				class="fs-scroll-fade flex items-center gap-6 overflow-x-auto px-4 py-1.5"
 			>
-				Club
-			</a>
-			{#if data.viewer}
 				<a
-					href={resolve('/friends')}
-					aria-current={pathname.startsWith('/friends') ? 'page' : undefined}
+					href={resolve('/')}
+					aria-current={pathname === '/' ? 'page' : undefined}
 					class="fs-nav-link shrink-0"
 				>
-					Listening room
+					Club
 				</a>
-				<a
-					href={resolve('/settings')}
-					aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
-					class="fs-nav-link shrink-0"
-				>
-					Settings
-				</a>
-			{/if}
-			<a
-				href={resolve('/compare')}
-				aria-current={pathname.startsWith('/compare') ? 'page' : undefined}
-				class="fs-nav-link shrink-0"
-			>
-				Taste match
-			</a>
-			<a
-				href={resolve('/developers')}
-				aria-current={pathname.startsWith('/developers') ? 'page' : undefined}
-				class="fs-nav-link shrink-0"
-			>
-				Developers
-			</a>
-			{#if data.viewer}
-				<form method="POST" action="/auth/logout" class="ml-auto shrink-0 sm:hidden">
-					<button
-						type="submit"
-						class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+				{#if data.viewer}
+					<a
+						href={resolve('/friends')}
+						aria-current={pathname.startsWith('/friends') ? 'page' : undefined}
+						class="fs-nav-link shrink-0"
 					>
-						Sign out
-					</button>
-				</form>
-			{/if}
-		</nav>
+						Listening room
+					</a>
+					<a
+						href={resolve('/settings')}
+						aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
+						class="fs-nav-link shrink-0"
+					>
+						Settings
+					</a>
+				{/if}
+				<a
+					href={resolve('/compare')}
+					aria-current={pathname.startsWith('/compare') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Taste match
+				</a>
+				<a
+					href={resolve('/developers')}
+					aria-current={pathname.startsWith('/developers') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Developers
+				</a>
+				{#if data.viewer}
+					<form method="POST" action="/auth/logout" class="ml-auto shrink-0 sm:hidden">
+						<button
+							type="submit"
+							class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+						>
+							Sign out
+						</button>
+					</form>
+				{/if}
+			</nav>
+		</div>
 	</header>
 
 	<div id="main-content" tabindex="-1" class="min-w-0 flex-1 scroll-mt-[var(--fs-header-offset)]">
