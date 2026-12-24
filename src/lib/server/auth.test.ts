@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	AUTH_ERROR_COOKIE_NAME,
 	OAUTH_SCOPES,
 	OAUTH_STATE_COOKIE_NAME,
 	PROFILE_SYNC_TTL_MS,
@@ -19,6 +20,7 @@ import { db } from './db';
 import { actors, localAccounts, sessions } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { isPrivateHost } from './url';
+import { actions as landingActions, load as landingLoad } from '../../routes/+page.server';
 import { POST as loginPost } from '../../routes/auth/login/+server';
 import { GET as callbackGet } from '../../routes/auth/callback/+server';
 
@@ -459,6 +461,302 @@ describe('sanitizeUsername & scrobble tokens', () => {
 			if (prevSingle !== undefined) process.env.SINGLE_USER_MODE = prevSingle;
 			if (prevHandles !== undefined) process.env.ADMIN_HANDLES = prevHandles;
 			if (prevUsernames !== undefined) process.env.ADMIN_USERNAMES = prevUsernames;
+		}
+	});
+});
+
+describe('landing ?/login form action and OAuth callback recovery', () => {
+	function makeMockCookies(initial?: Record<string, string>) {
+		const jar = new Map<string, string>(Object.entries(initial ?? {}));
+		const setCalls: Array<{ name: string; value: string; opts?: Record<string, unknown> }> = [];
+		const deleteCalls: Array<{ name: string; opts?: Record<string, unknown> }> = [];
+		const cookies = {
+			get: (name: string) => jar.get(name),
+			set: (name: string, value: string, opts?: Record<string, unknown>) => {
+				jar.set(name, value);
+				setCalls.push({ name, value, opts });
+			},
+			delete: (name: string, opts?: Record<string, unknown>) => {
+				jar.delete(name);
+				deleteCalls.push({ name, opts });
+			}
+		};
+		return { jar, setCalls, deleteCalls, cookies };
+	}
+
+	it('returns fail(400) with preserved handle for empty, malformed, and disallowed handles', async () => {
+		const { cookies } = makeMockCookies();
+
+		// Empty handle
+		const emptyForm = new FormData();
+		emptyForm.set('handle', '   ');
+		const emptyRes = (await landingActions.login({
+			request: new Request('https://fediscrobble.app/?/login', {
+				method: 'POST',
+				body: emptyForm
+			}),
+			url: new URL('https://fediscrobble.app/?/login'),
+			cookies
+		} as unknown as Parameters<typeof landingActions.login>[0])) as {
+			status: number;
+			data: { error: string; handle: string };
+		};
+		expect(emptyRes.status).toBe(400);
+		expect(emptyRes.data.error).toMatch(/enter your Fediverse handle/i);
+		expect(emptyRes.data.handle).toBe('');
+
+		// Malformed handle
+		const badForm = new FormData();
+		badForm.set('handle', 'not-a-valid-handle');
+		const badRes = (await landingActions.login({
+			request: new Request('https://fediscrobble.app/?/login', {
+				method: 'POST',
+				body: badForm
+			}),
+			url: new URL('https://fediscrobble.app/?/login'),
+			cookies
+		} as unknown as Parameters<typeof landingActions.login>[0])) as {
+			status: number;
+			data: { error: string; handle: string };
+		};
+		expect(badRes.status).toBe(400);
+		expect(badRes.data.error).toMatch(/Invalid Fediverse instance domain/i);
+		expect(badRes.data.handle).toBe('not-a-valid-handle');
+
+		// Disallowed instance
+		const prevAllowed = process.env.ALLOWED_INSTANCES;
+		process.env.ALLOWED_INSTANCES = 'dmv.community';
+		try {
+			const disallowedForm = new FormData();
+			disallowedForm.set('handle', '@listener@other.example');
+			const disallowedRes = (await landingActions.login({
+				request: new Request('https://fediscrobble.app/?/login', {
+					method: 'POST',
+					body: disallowedForm
+				}),
+				url: new URL('https://fediscrobble.app/?/login'),
+				cookies
+			} as unknown as Parameters<typeof landingActions.login>[0])) as {
+				status: number;
+				data: { error: string; handle: string };
+			};
+			expect(disallowedRes.status).toBe(400);
+			expect(disallowedRes.data.error).toMatch(/not enabled/i);
+			expect(disallowedRes.data.handle).toBe('@listener@other.example');
+		} finally {
+			if (prevAllowed === undefined) delete process.env.ALLOWED_INSTANCES;
+			else process.env.ALLOWED_INSTANCES = prevAllowed;
+		}
+	});
+
+	it('returns fail(502) with preserved handle when remote instance is unreachable', async () => {
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockRejectedValue(new Error('connect ETIMEDOUT'));
+		const { cookies } = makeMockCookies();
+
+		try {
+			const form = new FormData();
+			form.set('handle', '@listener@unreachable.example');
+			const res = (await landingActions.login({
+				request: new Request('https://fediscrobble.app/?/login', {
+					method: 'POST',
+					body: form
+				}),
+				url: new URL('https://fediscrobble.app/?/login'),
+				cookies
+			} as unknown as Parameters<typeof landingActions.login>[0])) as {
+				status: number;
+				data: { error: string; handle: string };
+			};
+
+			expect(res.status).toBe(502);
+			expect(res.data.error).toContain('ETIMEDOUT');
+			expect(res.data.handle).toBe('@listener@unreachable.example');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('sets OAuth state cookie and redirects to remote authorize URL for a valid handle', async () => {
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+			new Response(JSON.stringify({ client_id: 'landing_cid', client_secret: 'landing_sec' }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+		const { jar, setCalls, cookies } = makeMockCookies();
+
+		try {
+			const form = new FormData();
+			form.set('handle', '@listener@valid-landing.example');
+			let redirectedLocation = '';
+			try {
+				await landingActions.login({
+					request: new Request('https://fediscrobble.app/?/login', {
+						method: 'POST',
+						body: form
+					}),
+					url: new URL('https://fediscrobble.app/?/login'),
+					cookies
+				} as unknown as Parameters<typeof landingActions.login>[0]);
+			} catch (err) {
+				const redir = err as { status?: number; location?: string };
+				expect(redir.status).toBe(302);
+				redirectedLocation = redir.location ?? '';
+			}
+
+			expect(redirectedLocation).toContain('https://valid-landing.example/oauth/authorize?');
+			const authParams = new URL(redirectedLocation).searchParams;
+			expect(authParams.get('client_id')).toBe('landing_cid');
+			expect(authParams.get('scope')).toBe(OAUTH_SCOPES);
+			const state = authParams.get('state') ?? '';
+			expect(state.length).toBeGreaterThan(10);
+			expect(jar.get(OAUTH_STATE_COOKIE_NAME)).toBe(state);
+			expect(setCalls.find((c) => c.name === OAUTH_STATE_COOKIE_NAME)?.opts).toMatchObject({
+				path: '/auth/callback',
+				httpOnly: true,
+				sameSite: 'lax',
+				secure: true
+			});
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('redirects recoverable OAuth callback errors to /#join with an httpOnly flash cookie and clears it once on load', async () => {
+		// 1. Missing code/state
+		{
+			const { jar, setCalls, cookies } = makeMockCookies();
+			await expect(
+				callbackGet({
+					url: new URL('https://fediscrobble.app/auth/callback'),
+					cookies
+				} as unknown as Parameters<typeof callbackGet>[0])
+			).rejects.toMatchObject({ status: 302, location: '/#join' });
+
+			expect(jar.get(AUTH_ERROR_COOKIE_NAME)).toMatch(/Missing OAuth code or state/i);
+			expect(setCalls.find((c) => c.name === AUTH_ERROR_COOKIE_NAME)?.opts).toMatchObject({
+				path: '/',
+				httpOnly: true,
+				sameSite: 'lax',
+				secure: true,
+				maxAge: 60
+			});
+
+			// First landing load reads and deletes the flash cookie
+			const firstLoad = (await landingLoad({
+				locals: { user: null },
+				url: new URL('https://fediscrobble.app/'),
+				cookies
+			} as unknown as Parameters<typeof landingLoad>[0])) as { authError: string | null };
+			expect(firstLoad.authError).toMatch(/Missing OAuth code or state/i);
+			expect(jar.has(AUTH_ERROR_COOKIE_NAME)).toBe(false);
+
+			// Reloading / clears the inline alert
+			const secondLoad = (await landingLoad({
+				locals: { user: null },
+				url: new URL('https://fediscrobble.app/'),
+				cookies
+			} as unknown as Parameters<typeof landingLoad>[0])) as { authError: string | null };
+			expect(secondLoad.authError).toBeNull();
+		}
+
+		// 2. Mismatched state cookie
+		{
+			const { jar, cookies } = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: 'cookie_state_1' });
+			await expect(
+				callbackGet({
+					url: new URL('https://fediscrobble.app/auth/callback?code=abc&state=different_state'),
+					cookies
+				} as unknown as Parameters<typeof callbackGet>[0])
+			).rejects.toMatchObject({ status: 302, location: '/#join' });
+			expect(jar.get(AUTH_ERROR_COOKIE_NAME)).toMatch(/state mismatch/i);
+		}
+
+		// 3. Unknown or expired state
+		{
+			const { jar, cookies } = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: 'expired_state' });
+			await expect(
+				callbackGet({
+					url: new URL('https://fediscrobble.app/auth/callback?code=abc&state=expired_state'),
+					cookies
+				} as unknown as Parameters<typeof callbackGet>[0])
+			).rejects.toMatchObject({ status: 302, location: '/#join' });
+			expect(jar.get(AUTH_ERROR_COOKIE_NAME)).toMatch(/Invalid or expired OAuth state/i);
+		}
+
+		// 4. Token exchange failure
+		{
+			const state = await createOAuthState(
+				'tokenfail.example',
+				'https://fediscrobble.app/auth/callback'
+			);
+			const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/api/v1/apps')) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ client_id: 'tf_cid', client_secret: 'tf_sec' }), {
+							status: 200
+						})
+					);
+				}
+				return Promise.resolve(new Response('bad gateway', { status: 502 }));
+			});
+			const { jar, cookies } = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: state });
+			try {
+				await expect(
+					callbackGet({
+						url: new URL(
+							`https://fediscrobble.app/auth/callback?code=abc&state=${encodeURIComponent(state)}`
+						),
+						cookies
+					} as unknown as Parameters<typeof callbackGet>[0])
+				).rejects.toMatchObject({ status: 302, location: '/#join' });
+				expect(jar.get(AUTH_ERROR_COOKIE_NAME)).toMatch(/token exchange failed/i);
+			} finally {
+				fetchMock.mockRestore();
+			}
+		}
+
+		// 5. Credential verification failure
+		{
+			const state = await createOAuthState(
+				'credfail.example',
+				'https://fediscrobble.app/auth/callback'
+			);
+			const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/api/v1/apps')) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ client_id: 'cf_cid', client_secret: 'cf_sec' }), {
+							status: 200
+						})
+					);
+				}
+				if (url.endsWith('/oauth/token')) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ access_token: 'cf_tok' }), { status: 200 })
+					);
+				}
+				return Promise.resolve(new Response('unauthorized', { status: 401 }));
+			});
+			const { jar, cookies } = makeMockCookies({ [OAUTH_STATE_COOKIE_NAME]: state });
+			try {
+				await expect(
+					callbackGet({
+						url: new URL(
+							`https://fediscrobble.app/auth/callback?code=abc&state=${encodeURIComponent(state)}`
+						),
+						cookies
+					} as unknown as Parameters<typeof callbackGet>[0])
+				).rejects.toMatchObject({ status: 302, location: '/#join' });
+				expect(jar.get(AUTH_ERROR_COOKIE_NAME)).toMatch(/Failed to verify account credentials/i);
+			} finally {
+				fetchMock.mockRestore();
+			}
 		}
 	});
 });
