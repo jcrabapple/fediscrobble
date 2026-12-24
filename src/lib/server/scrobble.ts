@@ -1,6 +1,14 @@
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from './db';
-import { actors, apiTokens, localAccounts, nowPlaying, releases, scrobbles } from './db/schema';
+import {
+	actors,
+	apiTokens,
+	localAccounts,
+	nowPlaying,
+	releases,
+	scrobbles,
+	trackFeedback
+} from './db/schema';
 import { hashScrobbleToken } from './auth';
 import {
 	normalizeAlbumKey,
@@ -778,10 +786,23 @@ export async function recordScrobblesBatch(
 
 export type StatsPeriod = '7d' | '30d' | 'all';
 
+export interface RecentPagination {
+	hasOlder: boolean;
+	hasNewer: boolean;
+	olderCursor: number | null;
+	newerCursor: number | null;
+	isCursorActive: boolean;
+}
+
 export async function getProfileStats(
 	actorId: string,
 	period: StatsPeriod = '7d',
-	options?: { includeFollowersOnly?: boolean }
+	options?: {
+		includeFollowersOnly?: boolean;
+		maxTs?: number | null;
+		minTs?: number | null;
+		recentLimit?: number;
+	}
 ) {
 	const now = new Date();
 	const allowedVisibilities: ScrobbleVisibility[] = options?.includeFollowersOnly
@@ -804,6 +825,28 @@ export async function getProfileStats(
 		? and(visibilityClause, gte(scrobbles.listenedAt, since))
 		: visibilityClause;
 
+	const recentLimit = Math.min(100, Math.max(1, options?.recentLimit ?? 25));
+	const maxTs =
+		typeof options?.maxTs === 'number' && Number.isFinite(options.maxTs) && options.maxTs > 0
+			? Math.floor(options.maxTs)
+			: null;
+	const minTs =
+		typeof options?.minTs === 'number' && Number.isFinite(options.minTs) && options.minTs > 0
+			? Math.floor(options.minTs)
+			: null;
+
+	const recentConditions = [visibilityClause];
+	if (maxTs !== null) {
+		// Exclusive upper bound (< max_ts seconds), aligned with getLbUserListens
+		recentConditions.push(lte(scrobbles.listenedAt, new Date(maxTs * 1000 - 1)));
+	}
+	if (minTs !== null) {
+		// Exclusive lower bound (> min_ts seconds), aligned with getLbUserListens
+		recentConditions.push(gte(scrobbles.listenedAt, new Date((minTs + 1) * 1000)));
+	}
+
+	const isForwardFromMinTs = minTs !== null && maxTs === null;
+
 	const [current] = await db
 		.select()
 		.from(nowPlaying)
@@ -816,23 +859,84 @@ export async function getProfileStats(
 		)
 		.limit(1);
 
-	const recent = await db
-		.select({
-			id: scrobbles.id,
-			trackName: scrobbles.trackName,
-			artistName: scrobbles.artistName,
-			albumName: scrobbles.albumName,
-			visibility: scrobbles.visibility,
-			source: scrobbles.source,
-			listenedAt: scrobbles.listenedAt,
-			releaseId: scrobbles.releaseId,
-			coverUrl: releases.coverUrl
-		})
-		.from(scrobbles)
-		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
-		.where(visibilityClause)
-		.orderBy(desc(scrobbles.listenedAt))
-		.limit(25);
+	const [rawRecent, bounds] = await Promise.all([
+		db
+			.select({
+				id: scrobbles.id,
+				trackName: scrobbles.trackName,
+				artistName: scrobbles.artistName,
+				albumName: scrobbles.albumName,
+				normalizedTrackKey: scrobbles.normalizedTrackKey,
+				recordingMbid: scrobbles.recordingMbid,
+				visibility: scrobbles.visibility,
+				source: scrobbles.source,
+				listenedAt: scrobbles.listenedAt,
+				releaseId: scrobbles.releaseId,
+				coverUrl: releases.coverUrl
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(and(...recentConditions))
+			.orderBy(
+				isForwardFromMinTs ? asc(scrobbles.listenedAt) : desc(scrobbles.listenedAt),
+				isForwardFromMinTs ? asc(scrobbles.id) : desc(scrobbles.id)
+			)
+			.limit(recentLimit),
+		db
+			.select({
+				latest: sql<number | null>`max(${scrobbles.listenedAt})`,
+				oldest: sql<number | null>`min(${scrobbles.listenedAt})`
+			})
+			.from(scrobbles)
+			.where(visibilityClause)
+			.then((r) => r[0] ?? { latest: null, oldest: null })
+	]);
+
+	const orderedRecent = isForwardFromMinTs ? [...rawRecent].reverse() : rawRecent;
+
+	const trackKeys = [...new Set(orderedRecent.map((item) => item.normalizedTrackKey))];
+	const lovedKeySet = new Set<string>();
+	if (trackKeys.length > 0) {
+		const lovedRows = await db
+			.select({ normalizedTrackKey: trackFeedback.normalizedTrackKey })
+			.from(trackFeedback)
+			.where(
+				and(
+					eq(trackFeedback.actorId, actorId),
+					eq(trackFeedback.score, 1),
+					inArray(trackFeedback.visibility, allowedVisibilities),
+					inArray(trackFeedback.normalizedTrackKey, trackKeys)
+				)
+			);
+		for (const loved of lovedRows) {
+			lovedKeySet.add(loved.normalizedTrackKey);
+		}
+	}
+
+	const recent = orderedRecent.map((item) => ({
+		...item,
+		isLoved: lovedKeySet.has(item.normalizedTrackKey)
+	}));
+
+	const latestMs = bounds.latest !== null ? Number(bounds.latest) : null;
+	const oldestMs = bounds.oldest !== null ? Number(bounds.oldest) : null;
+	const newestOnPageSec =
+		recent.length > 0 ? Math.floor(recent[0].listenedAt.getTime() / 1000) : null;
+	const oldestOnPageSec =
+		recent.length > 0 ? Math.floor(recent[recent.length - 1].listenedAt.getTime() / 1000) : null;
+
+	const hasOlder =
+		oldestOnPageSec !== null && oldestMs !== null && oldestMs < oldestOnPageSec * 1000;
+	const hasNewer =
+		newestOnPageSec !== null && latestMs !== null && latestMs >= (newestOnPageSec + 1) * 1000;
+
+	const recentPagination: RecentPagination = {
+		hasOlder,
+		hasNewer,
+		olderCursor: hasOlder ? oldestOnPageSec : null,
+		newerCursor: hasNewer ? newestOnPageSec : null,
+		isCursorActive: maxTs !== null || minTs !== null
+	};
 
 	const topArtists = await db
 		.select({
@@ -868,6 +972,7 @@ export async function getProfileStats(
 	return {
 		nowPlaying: current ?? null,
 		recentScrobbles: recent,
+		recentPagination,
 		topArtists,
 		topAlbums,
 		totalScrobbles: Number(countRow?.total ?? 0)

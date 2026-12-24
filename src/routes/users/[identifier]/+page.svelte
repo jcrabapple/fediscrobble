@@ -1,13 +1,14 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
-	import type { PageData } from './$types';
+	import type { ActionData, PageData } from './$types';
 
-	let { data }: { data: PageData } = $props();
+	let { data, form }: { data: PageData; form?: ActionData } = $props();
 
 	let showPinFeatured = $state(false);
 	let featType = $state<'album' | 'track' | 'artist'>('album');
@@ -19,6 +20,11 @@
 	let sharingKey = $state<string | null>(null);
 	let shareStatus = $state<{ text: string; isError: boolean } | null>(null);
 	let alsoPostMastodon = $state(false);
+
+	let lovingKey = $state<string | null>(null);
+	let deletingKey = $state<string | null>(null);
+	let confirmDeleteId = $state<string | null>(null);
+	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	let collageSize = $state<3 | 4 | 5>(3);
 	let collageLabels = $state(true);
@@ -38,6 +44,8 @@
 			lastProfileId = data.profile.actorId;
 			showPinFeatured = false;
 			shareStatus = null;
+			spinActionStatus = null;
+			confirmDeleteId = null;
 			featError = null;
 			rotMsg = null;
 			followError = null;
@@ -58,6 +66,28 @@
 	);
 
 	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
+
+	function buildCursorHref(params: { maxTs?: number | null; minTs?: number | null }): string {
+		const parts: string[] = [];
+		if (data.period !== '7d' || page.url.searchParams.has('period')) {
+			parts.push(`period=${encodeURIComponent(data.period)}`);
+		}
+		if (params.maxTs) parts.push(`max_ts=${params.maxTs}`);
+		if (params.minTs) parts.push(`min_ts=${params.minTs}`);
+		return parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
+	}
+
+	function buildActionHref(actionName: 'toggleLove' | 'deleteScrobble'): string {
+		const parts: string[] = [];
+		if (data.period !== '7d' || page.url.searchParams.has('period')) {
+			parts.push(`period=${encodeURIComponent(data.period)}`);
+		}
+		const maxTs = page.url.searchParams.get('max_ts');
+		const minTs = page.url.searchParams.get('min_ts');
+		if (maxTs) parts.push(`max_ts=${encodeURIComponent(maxTs)}`);
+		if (minTs) parts.push(`min_ts=${encodeURIComponent(minTs)}`);
+		return parts.length > 0 ? `?/${actionName}&${parts.join('&')}` : `?/${actionName}`;
+	}
 
 	function formatTimeAgo(dateVal: Date | string): string {
 		const date = typeof dateVal === 'string' ? new Date(dateVal) : dateVal;
@@ -828,8 +858,40 @@
 			{/if}
 		</div>
 
+		{#if spinActionStatus}
+			<div
+				role={spinActionStatus.isError ? 'alert' : 'status'}
+				class="fs-meta mb-4 rounded-xl border bg-[var(--fs-surface)] px-4 py-2.5 {spinActionStatus.isError
+					? 'border-[var(--fs-danger)]/50 text-[var(--fs-danger)]'
+					: 'border-[var(--fs-accent)]/40 text-[var(--fs-accent)]'}"
+			>
+				{spinActionStatus.text}
+			</div>
+		{:else if form && 'error' in form && form.error}
+			<div
+				role="alert"
+				class="fs-meta mb-4 rounded-xl border border-[var(--fs-danger)]/50 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-danger)]"
+			>
+				{form.error}
+			</div>
+		{/if}
+
 		{#if data.stats.recentScrobbles.length === 0}
-			<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">No spins recorded yet.</div>
+			<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+				{#if data.stats.recentPagination.isCursorActive}
+					<p>No spins found in this range.</p>
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<a
+						href={buildCursorHref({})}
+						class="fs-meta mt-2 inline-block font-medium text-[var(--fs-accent)] hover:underline"
+					>
+						← Back to latest spins
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				{:else}
+					No spins recorded yet.
+				{/if}
+			</div>
 		{:else}
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.stats.recentScrobbles as item (item.id)}
@@ -855,7 +917,7 @@
 						</div>
 
 						<div
-							class="flex items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
+							class="flex flex-wrap items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
 						>
 							<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
 								<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
@@ -864,19 +926,172 @@
 								</p>
 							</div>
 							{#if data.isOwner}
-								<button
-									type="button"
-									disabled={sharingKey === item.id}
-									onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
-									class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs sm:order-1"
-								>
-									{sharingKey === item.id ? 'Sharing…' : 'Share spin'}
-								</button>
+								<div class="flex flex-wrap items-center gap-1.5 sm:order-1">
+									<form
+										method="POST"
+										action={buildActionHref('toggleLove')}
+										use:enhance={() => {
+											lovingKey = item.id;
+											spinActionStatus = null;
+											return async ({ result, update }) => {
+												try {
+													await update({ reset: false });
+													if (result.type === 'success') {
+														const loved = Boolean(
+															(result.data as { loved?: boolean } | undefined)?.loved
+														);
+														const msg = loved
+															? `Loved ${item.trackName} by ${item.artistName}.`
+															: `Removed ${item.trackName} by ${item.artistName} from loved tracks.`;
+														announcePolite(msg);
+													} else if (result.type === 'failure') {
+														const msg =
+															(result.data as { error?: string } | undefined)?.error ??
+															'Could not update loved track.';
+														spinActionStatus = { text: msg, isError: true };
+														announceAssertive(msg);
+													}
+												} finally {
+													lovingKey = null;
+												}
+											};
+										}}
+									>
+										<input type="hidden" name="scrobbleId" value={item.id} />
+										<input type="hidden" name="score" value={item.isLoved ? '0' : '1'} />
+										<button
+											type="submit"
+											disabled={lovingKey === item.id || deletingKey === item.id}
+											aria-pressed={item.isLoved}
+											aria-label={item.isLoved
+												? `Unlike ${item.trackName} by ${item.artistName}`
+												: `Love ${item.trackName} by ${item.artistName}`}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs {item.isLoved
+												? '!border-[var(--fs-accent)]/60 !text-[var(--fs-accent)]'
+												: ''}"
+										>
+											<span aria-hidden="true">{item.isLoved ? '♥' : '♡'}</span>
+											<span>{item.isLoved ? 'Loved' : 'Love'}</span>
+										</button>
+									</form>
+
+									<button
+										type="button"
+										disabled={sharingKey === item.id || deletingKey === item.id}
+										onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
+										class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
+									>
+										{sharingKey === item.id ? 'Sharing…' : 'Share spin'}
+									</button>
+
+									{#if confirmDeleteId === item.id}
+										<form
+											method="POST"
+											action={buildActionHref('deleteScrobble')}
+											class="inline-flex items-center gap-1.5"
+											use:enhance={() => {
+												deletingKey = item.id;
+												spinActionStatus = null;
+												return async ({ result, update }) => {
+													try {
+														await update({ reset: false });
+														if (result.type === 'success') {
+															confirmDeleteId = null;
+															const msg = `Deleted ${item.trackName} by ${item.artistName} from listening history.`;
+															spinActionStatus = { text: msg, isError: false };
+															announcePolite(msg);
+														} else if (result.type === 'failure') {
+															const msg =
+																(result.data as { error?: string } | undefined)?.error ??
+																'Could not delete scrobble.';
+															spinActionStatus = { text: msg, isError: true };
+															announceAssertive(msg);
+														}
+													} finally {
+														deletingKey = null;
+													}
+												};
+											}}
+										>
+											<input type="hidden" name="scrobbleId" value={item.id} />
+											<button
+												type="submit"
+												disabled={deletingKey === item.id}
+												class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-2.5 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+											>
+												{deletingKey === item.id ? 'Deleting…' : 'Confirm delete'}
+											</button>
+											<button
+												type="button"
+												disabled={deletingKey === item.id}
+												onclick={() => {
+													confirmDeleteId = null;
+												}}
+												class="fs-btn-ghost shrink-0 !px-2 !py-1 !text-xs"
+											>
+												Cancel
+											</button>
+										</form>
+									{:else}
+										<button
+											type="button"
+											disabled={deletingKey === item.id}
+											onclick={() => {
+												confirmDeleteId = item.id;
+												spinActionStatus = null;
+											}}
+											aria-label={`Delete ${item.trackName} by ${item.artistName}`}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs hover:!border-[var(--fs-danger)]/60 hover:!text-[var(--fs-danger)]"
+										>
+											Delete
+										</button>
+									{/if}
+								</div>
 							{/if}
 						</div>
 					</li>
 				{/each}
 			</ul>
+		{/if}
+
+		{#if data.stats.recentPagination.hasOlder || data.stats.recentPagination.hasNewer || data.stats.recentPagination.isCursorActive}
+			<nav
+				aria-label="Recent spins pagination"
+				class="mt-4 flex flex-wrap items-center justify-between gap-3"
+			>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				{#if data.stats.recentPagination.hasNewer && data.stats.recentPagination.newerCursor !== null}
+					<a
+						href={buildCursorHref({ minTs: data.stats.recentPagination.newerCursor })}
+						class="fs-btn-ghost"
+					>
+						← Newer
+					</a>
+				{:else}
+					<button type="button" disabled class="fs-btn-ghost">← Newer</button>
+				{/if}
+
+				{#if data.stats.recentPagination.isCursorActive}
+					<a
+						href={buildCursorHref({})}
+						class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
+					>
+						Latest spins
+					</a>
+				{/if}
+
+				{#if data.stats.recentPagination.hasOlder && data.stats.recentPagination.olderCursor !== null}
+					<a
+						href={buildCursorHref({ maxTs: data.stats.recentPagination.olderCursor })}
+						class="fs-btn-ghost"
+					>
+						Older →
+					</a>
+				{:else}
+					<button type="button" disabled class="fs-btn-ghost">Older →</button>
+				{/if}
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</nav>
 		{/if}
 	</section>
 
@@ -887,8 +1102,8 @@
 				<div>
 					<h2 class="fs-h2">Recent likes</h2>
 					<p class="fs-meta mt-0.5 text-[var(--fs-muted)]">
-						Tracks loved from FediScrobble Android, Pano Scrobbler, Web Scrobbler, or ListenBrainz
-						clients.
+						Tracks loved on FediScrobble web, Android, Pano Scrobbler, Web Scrobbler, or
+						ListenBrainz clients.
 					</p>
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->

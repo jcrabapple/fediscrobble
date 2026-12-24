@@ -1,9 +1,9 @@
-import { error } from '@sveltejs/kit';
-import { eq, sql } from 'drizzle-orm';
-import type { PageServerLoad } from './$types';
+import { error, fail } from '@sveltejs/kit';
+import { and, eq, or, sql } from 'drizzle-orm';
+import type { Actions, PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
-import { actors, localAccounts } from '#lib/server/db/schema';
-import { getActorLikes } from '#lib/server/listenbrainz';
+import { actors, localAccounts, trackFeedback } from '#lib/server/db/schema';
+import { getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
 import { isAcceptedFollower } from '#lib/server/social';
 
 const PAGE_SIZE = 25;
@@ -35,9 +35,9 @@ export async function _loadLikesPageData({
 		error(404, 'Listener not found');
 	}
 
+	const isOwner = locals.user?.actor.id === row.actorId;
 	const canViewFollowersOnly =
-		locals.user?.actor.id === row.actorId ||
-		(await isAcceptedFollower(locals.user?.actor.id, row.actorId));
+		isOwner || (await isAcceptedFollower(locals.user?.actor.id, row.actorId));
 
 	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
 	const requestedPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
@@ -61,6 +61,7 @@ export async function _loadLikesPageData({
 
 	return {
 		profile: row,
+		isOwner,
 		items: likes.items,
 		totalCount: likes.totalCount,
 		page,
@@ -69,5 +70,105 @@ export async function _loadLikesPageData({
 	};
 }
 
+export async function _unlikeTrackAction({
+	identifier,
+	request,
+	locals
+}: {
+	identifier: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	if (!locals.user) {
+		return fail(401, {
+			action: 'unlike' as const,
+			error: 'You must be signed in to manage liked tracks.'
+		});
+	}
+
+	const lowerId = identifier.trim().toLowerCase();
+	const [row] = await db
+		.select({ actorId: localAccounts.actorId })
+		.from(localAccounts)
+		.where(sql`lower(${localAccounts.username}) = ${lowerId}`)
+		.limit(1);
+
+	if (!row) {
+		return fail(404, { action: 'unlike' as const, error: 'Listener not found.' });
+	}
+
+	if (locals.user.actor.id !== row.actorId) {
+		return fail(403, {
+			action: 'unlike' as const,
+			error: 'You can only manage your own liked tracks.'
+		});
+	}
+
+	const formData = await request.formData();
+	const rawTrackKey = formData.get('normalizedTrackKey');
+	const rawMsid = formData.get('recordingMsid');
+	const normalizedTrackKey = typeof rawTrackKey === 'string' ? rawTrackKey.trim() : '';
+	const recordingMsid = typeof rawMsid === 'string' ? rawMsid.trim() : '';
+
+	if (!normalizedTrackKey && !recordingMsid) {
+		return fail(400, { action: 'unlike' as const, error: 'Missing track identifier.' });
+	}
+
+	const matchers = [];
+	if (normalizedTrackKey) {
+		matchers.push(eq(trackFeedback.normalizedTrackKey, normalizedTrackKey));
+	}
+	if (recordingMsid) {
+		matchers.push(eq(trackFeedback.recordingMsid, recordingMsid));
+	}
+
+	const [existing] = await db
+		.select({
+			normalizedTrackKey: trackFeedback.normalizedTrackKey,
+			recordingMsid: trackFeedback.recordingMsid,
+			recordingMbid: trackFeedback.recordingMbid,
+			trackName: trackFeedback.trackName
+		})
+		.from(trackFeedback)
+		.where(and(eq(trackFeedback.actorId, row.actorId), or(...matchers)))
+		.limit(1);
+
+	if (!existing) {
+		if (recordingMsid) {
+			const [otherOwnerRow] = await db
+				.select({ actorId: trackFeedback.actorId })
+				.from(trackFeedback)
+				.where(eq(trackFeedback.recordingMsid, recordingMsid))
+				.limit(1);
+			if (otherOwnerRow && otherOwnerRow.actorId !== row.actorId) {
+				return fail(403, {
+					action: 'unlike' as const,
+					error: 'You can only unlike your own tracks.'
+				});
+			}
+		}
+		return fail(404, { action: 'unlike' as const, error: 'Liked track not found.' });
+	}
+
+	await recordLbFeedback({
+		actorId: row.actorId,
+		recordingMbid: existing.recordingMbid ?? null,
+		recordingMsid: existing.recordingMsid,
+		score: 0
+	});
+
+	return {
+		action: 'unlike' as const,
+		ok: true as const,
+		normalizedTrackKey: existing.normalizedTrackKey,
+		trackName: existing.trackName
+	};
+}
+
 export const load: PageServerLoad = async ({ params, url, locals }) =>
 	_loadLikesPageData({ identifier: params.identifier, url, locals });
+
+export const actions: Actions = {
+	unlike: ({ params, request, locals }) =>
+		_unlikeTrackAction({ identifier: params.identifier, request, locals })
+};
