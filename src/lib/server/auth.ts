@@ -12,7 +12,7 @@ import {
 	oauthStates,
 	sessions
 } from './db/schema';
-import { isPrivateHost, safePublicFetch } from './url';
+import { getPublicOrigin, isPrivateHost, safePublicFetch } from './url';
 
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
@@ -280,6 +280,86 @@ export async function consumeOAuthState(state: string) {
 		.returning();
 
 	return record ?? null;
+}
+
+export interface PrepareMastodonOAuthLoginParams {
+	rawHandle: string;
+	url: URL;
+	cookies?: Cookies;
+	mobile?: { redirectUri: string; codeChallenge: string; state: string };
+	invalidHandleFallback?: string;
+}
+
+export type PrepareMastodonOAuthLoginResult =
+	| {
+			ok: true;
+			authorizeUrl: string;
+			instanceDomain: string;
+			redirectUri: string;
+			state: string;
+	  }
+	| {
+			ok: false;
+			status: 400 | 502;
+			error: string;
+	  };
+
+export async function prepareMastodonOAuthLogin(
+	params: PrepareMastodonOAuthLoginParams
+): Promise<PrepareMastodonOAuthLoginResult> {
+	let instanceDomain: string;
+	try {
+		instanceDomain = normalizeInstanceDomain(params.rawHandle);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 400,
+			error: err instanceof Error ? err.message : (params.invalidHandleFallback ?? 'Invalid handle')
+		};
+	}
+
+	const isDevLoopback =
+		process.env.NODE_ENV !== 'production' &&
+		(params.url.hostname === 'localhost' || params.url.hostname === '127.0.0.1');
+	const origin = isDevLoopback ? params.url.origin : getPublicOrigin(params.url.origin);
+	const redirectUri = `${origin}/auth/callback`;
+
+	let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
+	try {
+		app = await ensureOAuthApp(instanceDomain, redirectUri, origin);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 502,
+			error: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
+		};
+	}
+
+	const state = await createOAuthState(instanceDomain, redirectUri, params.mobile);
+	const isSecure = origin.startsWith('https://') || params.url.protocol === 'https:';
+
+	params.cookies?.set(OAUTH_STATE_COOKIE_NAME, state, {
+		path: '/auth/callback',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: isSecure,
+		maxAge: 600
+	});
+
+	const authUrl = new URL(`https://${instanceDomain}/oauth/authorize`);
+	authUrl.searchParams.set('client_id', app.clientId);
+	authUrl.searchParams.set('scope', OAUTH_SCOPES);
+	authUrl.searchParams.set('redirect_uri', redirectUri);
+	authUrl.searchParams.set('response_type', 'code');
+	authUrl.searchParams.set('state', state);
+
+	return {
+		ok: true,
+		authorizeUrl: authUrl.toString(),
+		instanceDomain,
+		redirectUri,
+		state
+	};
 }
 
 export async function createMobileAuthCode(

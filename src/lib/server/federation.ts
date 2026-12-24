@@ -52,7 +52,7 @@ import {
 	updateNowPlaying,
 	type FederatedScrobblePayload
 } from './scrobble';
-import { assertPublicHttpUrl, isPrivateHost, safePublicFetch } from './url';
+import { assertPublicHttpUrl, getPublicOrigin, isPrivateHost, safePublicFetch } from './url';
 
 export const INSTANCE_ACTOR_IDENTIFIER = '__instance__';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -104,12 +104,7 @@ export interface FeaturedPin {
 	url?: string;
 }
 
-export function getPublicOrigin(fallbackOrigin?: string): string {
-	return (process.env.PUBLIC_ORIGIN || fallbackOrigin || 'https://fediscrobble.app').replace(
-		/\/+$/,
-		''
-	);
-}
+export { getPublicOrigin };
 
 export const federation = createFederation<void>({
 	kv: new SqliteKvStore(fedifySqlite),
