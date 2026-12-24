@@ -1,10 +1,28 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import FormField from '#lib/components/FormField.svelte';
+	import { buildMobileActionHref, buildMobileAuthQueryString } from '#lib/mobile-auth';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
+	let signingIn = $state(false);
+	let errorDismissed = $state(false);
+	let handleInput = $state<HTMLInputElement | null>(null);
 	let handleValue = $derived(
 		form && 'handle' in form && typeof form.handle === 'string' ? form.handle : data.prefillHandle
+	);
+	let serverError = $derived(
+		!errorDismissed && form && 'error' in form && typeof form.error === 'string' ? form.error : null
+	);
+	let approveAction = $derived(
+		buildMobileActionHref('approve', data.params, { forceSwitch: data.forceSwitch })
+	);
+	let loginAction = $derived(
+		buildMobileActionHref('login', data.params, { forceSwitch: data.forceSwitch })
+	);
+	let switchHref = $derived(
+		`${resolve('/auth/mobile')}?${buildMobileAuthQueryString(data.params, { forceSwitch: true })}`
 	);
 </script>
 
@@ -23,12 +41,13 @@
 			activity and read your recent spins.
 		</p>
 
-		{#if form?.error}
+		{#if serverError}
 			<p
+				id="mobile-handle-error"
 				role="alert"
 				class="fs-meta mt-4 rounded-lg border border-[var(--fs-danger)]/40 bg-[var(--fs-danger)]/10 px-3.5 py-2.5 text-[var(--fs-danger)]"
 			>
-				{form.error}
+				{serverError}
 			</p>
 		{/if}
 
@@ -58,7 +77,7 @@
 					</div>
 				</div>
 
-				<form method="POST" action="?/approve" class="mt-5 flex flex-col gap-3">
+				<form method="POST" action={approveAction} class="mt-5 flex flex-col gap-3">
 					<input type="hidden" name="code_challenge" value={data.params.codeChallenge} />
 					<input
 						type="hidden"
@@ -76,7 +95,7 @@
 			<div class="mt-4 text-center">
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
-					href={`${resolve('/auth/mobile')}?code_challenge=${encodeURIComponent(data.params.codeChallenge)}&code_challenge_method=${encodeURIComponent(data.params.codeChallengeMethod)}&state=${encodeURIComponent(data.params.state)}&redirect_uri=${encodeURIComponent(data.params.redirectUri)}&switch=1`}
+					href={switchHref}
 					class="fs-meta font-medium text-[var(--fs-muted)] hover:text-[var(--fs-accent)] hover:underline"
 				>
 					Use a different Fediverse account
@@ -84,29 +103,62 @@
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
 		{:else}
-			<form method="POST" action="?/login" class="mt-6 space-y-4">
+			<form
+				method="POST"
+				action={loginAction}
+				use:enhance={() => {
+					signingIn = true;
+					errorDismissed = false;
+					return async ({ result, update }) => {
+						if (result.type !== 'redirect') {
+							signingIn = false;
+						}
+						await update({ reset: false });
+						if (result.type === 'failure') {
+							handleInput?.focus();
+						}
+					};
+				}}
+				class="mt-6 space-y-4"
+			>
 				<input type="hidden" name="code_challenge" value={data.params.codeChallenge} />
 				<input type="hidden" name="code_challenge_method" value={data.params.codeChallengeMethod} />
 				<input type="hidden" name="state" value={data.params.state} />
 				<input type="hidden" name="redirect_uri" value={data.params.redirectUri} />
 
-				<div>
-					<label for="mobile-handle" class="fs-meta block font-medium text-[var(--fs-ink)]">
-						Your Fediverse handle or server
-					</label>
+				<FormField id="mobile-handle" label="Your Fediverse handle or server">
 					<input
+						bind:this={handleInput}
 						id="mobile-handle"
 						type="text"
 						name="handle"
 						required
 						autocomplete="username"
+						autocorrect="off"
+						autocapitalize="none"
+						spellcheck={false}
+						enterkeyhint="done"
 						value={handleValue}
+						aria-invalid={serverError ? 'true' : 'false'}
+						aria-describedby={serverError ? 'mobile-handle-error' : undefined}
+						oninput={() => {
+							if (!errorDismissed && form && 'error' in form && form.error) {
+								errorDismissed = true;
+							}
+						}}
 						placeholder="@you@mastodon.social"
-						class="fs-input mt-1.5 w-full"
+						class="fs-input w-full"
 					/>
-				</div>
+				</FormField>
 
-				<button type="submit" class="fs-btn-primary w-full">Sign in with Fediverse</button>
+				<button
+					type="submit"
+					disabled={signingIn}
+					aria-busy={signingIn}
+					class="fs-btn-primary w-full"
+				>
+					{signingIn ? 'Connecting…' : 'Sign in with Fediverse'}
+				</button>
 			</form>
 		{/if}
 	</section>

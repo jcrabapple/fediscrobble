@@ -1,5 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import type { MobileAuthQueryParams } from '#lib/mobile-auth';
 import {
 	createMobileAuthCode,
 	isAllowedMobileRedirectUri,
@@ -7,12 +8,7 @@ import {
 	prepareMastodonOAuthLogin
 } from '#lib/server/auth';
 
-interface MobileAuthParams {
-	codeChallenge: string;
-	codeChallengeMethod: 'S256';
-	state: string;
-	redirectUri: string;
-}
+type MobileAuthParams = MobileAuthQueryParams;
 
 function formStr(formData: FormData, key: string): string {
 	const val = formData.get(key);
@@ -64,6 +60,7 @@ export const load: PageServerLoad = ({ url, locals }) => {
 	return {
 		params,
 		prefillHandle,
+		forceSwitch,
 		signedInUser
 	};
 };

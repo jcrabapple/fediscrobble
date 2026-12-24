@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { and, desc, eq } from 'drizzle-orm';
+import { buildMobileActionHref } from '../mobile-auth';
 import {
 	MOBILE_CALLBACK_URI,
 	consumeMobileAuthCode,
@@ -414,5 +415,87 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 		expect(tokenRes.status).toBe(200);
 		const tokenJson = (await tokenRes.json()) as { token: string };
 		expect(tokenJson.token.startsWith('fs_')).toBe(true);
+	});
+
+	it('preserves PKCE query params and switch flag in /auth/mobile action URLs and returns inline failure on invalid handle', async () => {
+		const { challenge } = makePkcePair();
+		const state = 'mobile_switch_state_12345';
+		const params = {
+			codeChallenge: challenge,
+			codeChallengeMethod: 'S256' as const,
+			state,
+			redirectUri: MOBILE_CALLBACK_URI
+		};
+		const [actorRow] = await db.select().from(actors).where(eq(actors.id, mobileActorId)).limit(1);
+		const [accountRow] = await db
+			.select()
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, mobileActorId))
+			.limit(1);
+
+		const loginHref = buildMobileActionHref('login', params, { forceSwitch: true });
+		expect(loginHref).toContain('?/login&');
+		expect(loginHref).toContain(`code_challenge=${encodeURIComponent(challenge)}`);
+		expect(loginHref).toContain('code_challenge_method=S256');
+		expect(loginHref).toContain(`state=${encodeURIComponent(state)}`);
+		expect(loginHref).toContain(`redirect_uri=${encodeURIComponent(MOBILE_CALLBACK_URI)}`);
+		expect(loginHref).toContain('switch=1');
+
+		const loginLoadRes = loadMobileAuth({
+			url: new URL(`https://fediscrobble.app/auth/mobile${loginHref}`),
+			locals: {
+				user: {
+					actor: actorRow,
+					account: accountRow
+				}
+			}
+		} as Parameters<typeof loadMobileAuth>[0]) as {
+			params: typeof params;
+			forceSwitch: boolean;
+			signedInUser: unknown;
+		};
+		expect(loginLoadRes.params).toEqual(params);
+		expect(loginLoadRes.forceSwitch).toBe(true);
+		expect(loginLoadRes.signedInUser).toBeNull();
+
+		const approveHref = buildMobileActionHref('approve', params);
+		const approveLoadRes = loadMobileAuth({
+			url: new URL(`https://fediscrobble.app/auth/mobile${approveHref}`),
+			locals: {
+				user: {
+					actor: actorRow,
+					account: accountRow
+				}
+			}
+		} as Parameters<typeof loadMobileAuth>[0]) as {
+			params: typeof params;
+			forceSwitch: boolean;
+			signedInUser: { username: string } | null;
+		};
+		expect(approveLoadRes.params).toEqual(params);
+		expect(approveLoadRes.forceSwitch).toBe(false);
+		expect(approveLoadRes.signedInUser?.username).toBe('mobileuser');
+
+		const badForm = new FormData();
+		badForm.set('code_challenge', challenge);
+		badForm.set('code_challenge_method', 'S256');
+		badForm.set('state', state);
+		badForm.set('redirect_uri', MOBILE_CALLBACK_URI);
+		badForm.set('handle', 'not-a-valid-handle');
+
+		const loginFailRes = (await mobileAuthActions.login({
+			request: new Request(`https://fediscrobble.app/auth/mobile${loginHref}`, {
+				method: 'POST',
+				body: badForm
+			}),
+			url: new URL(`https://fediscrobble.app/auth/mobile${loginHref}`),
+			cookies: { set: () => {} }
+		} as unknown as Parameters<typeof mobileAuthActions.login>[0])) as {
+			status: number;
+			data: { error: string; handle: string };
+		};
+		expect(loginFailRes.status).toBe(400);
+		expect(loginFailRes.data.error).toMatch(/Invalid Fediverse instance domain/i);
+		expect(loginFailRes.data.handle).toBe('not-a-valid-handle');
 	});
 });
