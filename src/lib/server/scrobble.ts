@@ -20,7 +20,7 @@ import { getStreamSubscriberCount, publishPublicListen } from './stream';
 
 export const DEDUP_WINDOW_MS = 120_000;
 export const DEFAULT_BATCH_CHUNK_SIZE = 200;
-export const MAX_BATCH_CHUNK_SIZE = 250;
+export const MAX_BATCH_CHUNK_SIZE = 1000;
 const DEFAULT_NOW_PLAYING_TTL_MS = 4 * 60 * 1000;
 const MIN_NOW_PLAYING_TTL_MS = 60 * 1000;
 const MAX_NOW_PLAYING_TTL_MS = 15 * 60 * 1000;
@@ -52,6 +52,7 @@ export interface ScrobbleResult {
 
 export interface BatchScrobbleOptions {
 	chunkSize?: number;
+	skipArtworkLookup?: boolean;
 }
 
 export interface BatchScrobbleResult {
@@ -730,7 +731,7 @@ export async function recordScrobblesBatch(
 						);
 					}
 
-					if (rowOutcome.pendingArtworkLookup) {
+					if (!options?.skipArtworkLookup && rowOutcome.pendingArtworkLookup) {
 						const { id, force } = rowOutcome.pendingArtworkLookup;
 						const prevForce = pendingArtworkLookups.get(id) ?? false;
 						pendingArtworkLookups.set(id, prevForce || force);
