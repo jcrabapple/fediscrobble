@@ -1,7 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { desc, eq } from 'drizzle-orm';
-import { consumeAuthErrorFlash, startFediverseOAuthLogin } from '#lib/server/auth';
+import { consumeAuthErrorFlash, prepareMastodonOAuthLogin } from '#lib/server/auth';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
@@ -50,20 +50,20 @@ export const actions: Actions = {
 		const raw = formData.get('handle');
 		const rawHandle = typeof raw === 'string' ? raw.trim() : '';
 
-		const result = await startFediverseOAuthLogin({
+		const result = await prepareMastodonOAuthLogin({
 			rawHandle,
 			url,
-			publicOrigin: getPublicOrigin(url.origin),
-			cookies
+			cookies,
+			invalidHandleFallback: 'Invalid Fediverse handle'
 		});
 
 		if (!result.ok) {
 			return fail(result.status, {
-				error: result.message,
+				error: result.error,
 				handle: rawHandle
 			});
 		}
 
-		redirect(302, result.authUrl, { external: true });
+		redirect(302, result.authorizeUrl, { external: true });
 	}
 };

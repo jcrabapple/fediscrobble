@@ -171,7 +171,7 @@ describe('sanitizeUsername & scrobble tokens', () => {
 		}
 	});
 
-	it('syncs stale display name and avatar from Mastodon verify_credentials', async () => {
+	it('syncs stale display name and avatar asynchronously in the background without blocking getSessionUser', async () => {
 		const id = crypto.randomUUID();
 		const staleDate = new Date(Date.now() - PROFILE_SYNC_TTL_MS - 60_000);
 		db.insert(actors)
@@ -202,32 +202,46 @@ describe('sanitizeUsername & scrobble tokens', () => {
 		} as unknown as Parameters<typeof getSessionUser>[0];
 		await createSession(id, mockCookies, true);
 
-		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					display_name: 'New Display Name',
-					avatar: 'https://dmv.community/avatars/new.png'
-				}),
-				{ status: 200, headers: { 'Content-Type': 'application/json' } }
-			)
-		);
+		let resolveFetch!: (res: Response) => void;
+		const deferredFetch = new Promise<Response>((resolve) => {
+			resolveFetch = resolve;
+		});
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(deferredFetch);
 
 		try {
+			// Must return immediately with cached values before fetch settles
 			const user = await getSessionUser(mockCookies);
 			expect(user).not.toBeNull();
-			expect(user!.actor.displayName).toBe('New Display Name');
-			expect(user!.actor.avatarUrl).toBe('https://dmv.community/avatars/new.png');
+			expect(user!.actor.displayName).toBe('Old Display Name');
+			expect(user!.actor.avatarUrl).toBeNull();
+			expect(fetchMock).toHaveBeenCalledTimes(1);
 
-			const [row] = await db.select().from(actors).where(eq(actors.id, id)).limit(1);
-			expect(row.displayName).toBe('New Display Name');
+			// Resolve the background Mastodon fetch and wait for SQLite update
+			resolveFetch(
+				new Response(
+					JSON.stringify({
+						display_name: 'New Display Name',
+						avatar: 'https://dmv.community/avatars/new.png'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
 
-			// Subsequent call within TTL does not re-fetch
+			await vi.waitFor(async () => {
+				const [row] = await db.select().from(actors).where(eq(actors.id, id)).limit(1);
+				expect(row.displayName).toBe('New Display Name');
+				expect(row.avatarUrl).toBe('https://dmv.community/avatars/new.png');
+				expect(row.updatedAt.getTime()).toBeGreaterThan(staleDate.getTime());
+			});
+
+			// Subsequent call within TTL returns updated profile and does not re-fetch
 			fetchMock.mockClear();
 			const freshUser = await getSessionUser(mockCookies);
 			expect(freshUser!.actor.displayName).toBe('New Display Name');
+			expect(freshUser!.actor.avatarUrl).toBe('https://dmv.community/avatars/new.png');
 			expect(fetchMock).not.toHaveBeenCalled();
 
-			// Explicit syncLocalActorFromMastodon updates even when fresh
+			// Explicit syncLocalActorFromMastodon remains synchronous and updates even when fresh
 			fetchMock.mockResolvedValueOnce(
 				new Response(
 					JSON.stringify({
@@ -244,7 +258,147 @@ describe('sanitizeUsername & scrobble tokens', () => {
 				accessToken: 'tok_sync_test'
 			});
 			expect(synced?.displayName).toBe('Explicit Synced Name');
+			expect(synced?.avatarUrl).toBe('https://dmv.community/avatars/newer.png');
 		} finally {
+			resolveFetch(new Response(null, { status: 500 }));
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('deduplicates concurrent stale getSessionUser calls for the same actorId', async () => {
+		const id = crypto.randomUUID();
+		const staleDate = new Date(Date.now() - PROFILE_SYNC_TTL_MS - 60_000);
+		db.insert(actors)
+			.values({
+				id,
+				uri: `https://fediscrobble.app/users/dedup_${id}`,
+				handle: `@dedup_${id}@fediscrobble.app`,
+				displayName: 'Concurrent Old Name',
+				isLocal: true,
+				updatedAt: staleDate
+			})
+			.run();
+		db.insert(localAccounts)
+			.values({
+				actorId: id,
+				username: `dedup_${id}`,
+				instanceDomain: 'dmv.community',
+				mastodonActorUri: `https://dmv.community/@dedup_${id}`,
+				accessToken: encryptSecret('tok_dedup_test')
+			})
+			.run();
+
+		const cookieJar = new Map<string, string>();
+		const mockCookies = {
+			get: (k: string) => cookieJar.get(k),
+			delete: (k: string) => cookieJar.delete(k),
+			set: (k: string, v: string) => cookieJar.set(k, v)
+		} as unknown as Parameters<typeof getSessionUser>[0];
+		await createSession(id, mockCookies, true);
+
+		let resolveFetch!: (res: Response) => void;
+		const deferredFetch = new Promise<Response>((resolve) => {
+			resolveFetch = resolve;
+		});
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockReturnValue(deferredFetch);
+
+		try {
+			const results = await Promise.all([
+				getSessionUser(mockCookies),
+				getSessionUser(mockCookies),
+				getSessionUser(mockCookies)
+			]);
+
+			for (const user of results) {
+				expect(user).not.toBeNull();
+				expect(user!.actor.displayName).toBe('Concurrent Old Name');
+			}
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+
+			resolveFetch(
+				new Response(
+					JSON.stringify({
+						display_name: 'Concurrent New Name',
+						avatar: 'https://dmv.community/avatars/dedup.png'
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+
+			await vi.waitFor(async () => {
+				const [row] = await db.select().from(actors).where(eq(actors.id, id)).limit(1);
+				expect(row.displayName).toBe('Concurrent New Name');
+			});
+		} finally {
+			resolveFetch(new Response(null, { status: 500 }));
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('suppresses background sync errors and returns fast when Mastodon is slow or unreachable', async () => {
+		const id = crypto.randomUUID();
+		const staleDate = new Date(Date.now() - PROFILE_SYNC_TTL_MS - 60_000);
+		db.insert(actors)
+			.values({
+				id,
+				uri: `https://fediscrobble.app/users/slow_${id}`,
+				handle: `@slow_${id}@fediscrobble.app`,
+				displayName: 'Cached Name',
+				isLocal: true,
+				updatedAt: staleDate
+			})
+			.run();
+		db.insert(localAccounts)
+			.values({
+				actorId: id,
+				username: `slow_${id}`,
+				instanceDomain: 'dmv.community',
+				mastodonActorUri: `https://dmv.community/@slow_${id}`,
+				accessToken: encryptSecret('tok_slow_test')
+			})
+			.run();
+
+		const cookieJar = new Map<string, string>();
+		const mockCookies = {
+			get: (k: string) => cookieJar.get(k),
+			delete: (k: string) => cookieJar.delete(k),
+			set: (k: string, v: string) => cookieJar.set(k, v)
+		} as unknown as Parameters<typeof getSessionUser>[0];
+		await createSession(id, mockCookies, true);
+
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on('unhandledRejection', onUnhandled);
+
+		const timers: ReturnType<typeof setTimeout>[] = [];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(
+			() =>
+				new Promise((_, reject) => {
+					const timer = setTimeout(() => reject(new Error('Mastodon timeout')), 2500);
+					timers.push(timer);
+				})
+		);
+
+		try {
+			const start = performance.now();
+			const user = await getSessionUser(mockCookies);
+			const elapsedMs = performance.now() - start;
+
+			expect(user).not.toBeNull();
+			expect(user!.actor.displayName).toBe('Cached Name');
+			expect(elapsedMs).toBeLessThan(100);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+
+			// Subsequent call within TTL does not retry immediately
+			const retryUser = await getSessionUser(mockCookies);
+			expect(retryUser!.actor.displayName).toBe('Cached Name');
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(unhandled).toHaveLength(0);
+		} finally {
+			for (const t of timers) clearTimeout(t);
+			process.off('unhandledRejection', onUnhandled);
 			fetchMock.mockRestore();
 		}
 	});

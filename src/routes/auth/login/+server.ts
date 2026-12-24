@@ -1,28 +1,21 @@
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { startFediverseOAuthLogin } from '#lib/server/auth';
-import { getPublicOrigin } from '#lib/server/federation';
+import { prepareMastodonOAuthLogin } from '#lib/server/auth';
 
 export const POST: RequestHandler = async ({ request, url, cookies }) => {
 	const formData = await request.formData();
 	const raw = formData.get('handle');
 	const rawHandle = typeof raw === 'string' ? raw : '';
 
-	const result = await startFediverseOAuthLogin({
-		rawHandle,
-		url,
-		publicOrigin: getPublicOrigin(url.origin),
-		cookies
-	});
-
+	const result = await prepareMastodonOAuthLogin({ rawHandle, url, cookies });
 	if (!result.ok) {
-		error(result.status, result.message);
+		error(result.status, result.error);
 	}
 
 	return new Response(null, {
 		status: 302,
 		headers: {
-			Location: result.authUrl
+			Location: result.authorizeUrl
 		}
 	});
 };

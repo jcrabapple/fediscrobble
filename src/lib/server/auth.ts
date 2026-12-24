@@ -12,7 +12,7 @@ import {
 	oauthStates,
 	sessions
 } from './db/schema';
-import { isPrivateHost, safePublicFetch } from './url';
+import { getPublicOrigin, isPrivateHost, safePublicFetch } from './url';
 
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
@@ -24,7 +24,45 @@ const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MOBILE_CODE_TTL_MS = 2 * 60 * 1000;
 const AUTH_ERROR_COOKIE_MAX_AGE_SEC = 60;
 export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
+const MAX_SYNC_TRACKING_ENTRIES = 10_000;
 const lastSyncAttemptByActorId = new Map<string, number>();
+const inFlightProfileSyncs = new Set<string>();
+
+function recordSyncAttempt(actorId: string, now = Date.now()): void {
+	for (const [id, ts] of lastSyncAttemptByActorId) {
+		if (now - ts > PROFILE_SYNC_TTL_MS) {
+			lastSyncAttemptByActorId.delete(id);
+		} else {
+			break;
+		}
+	}
+	lastSyncAttemptByActorId.delete(actorId);
+	lastSyncAttemptByActorId.set(actorId, now);
+	while (lastSyncAttemptByActorId.size > MAX_SYNC_TRACKING_ENTRIES) {
+		const oldestKey = lastSyncAttemptByActorId.keys().next().value;
+		if (oldestKey === undefined) break;
+		lastSyncAttemptByActorId.delete(oldestKey);
+	}
+}
+
+function scheduleBackgroundProfileSync(params: {
+	actorId: string;
+	username: string;
+	instanceDomain: string;
+	accessToken: string;
+}): void {
+	const { actorId } = params;
+	if (inFlightProfileSyncs.has(actorId)) return;
+	inFlightProfileSyncs.add(actorId);
+	recordSyncAttempt(actorId, Date.now());
+	void syncLocalActorFromMastodon(params)
+		.catch(() => {
+			// Suppress background sync failures to prevent unhandled promise rejections
+		})
+		.finally(() => {
+			inFlightProfileSyncs.delete(actorId);
+		});
+}
 
 export function isAllowedMobileRedirectUri(uri: string): boolean {
 	return uri.trim() === MOBILE_CALLBACK_URI;
@@ -246,32 +284,46 @@ export async function consumeOAuthState(state: string) {
 	return record ?? null;
 }
 
-export type StartOAuthLoginResult =
-	{ ok: true; authUrl: string } | { ok: false; status: 400 | 502; message: string };
-
-export async function startFediverseOAuthLogin(params: {
+export interface PrepareMastodonOAuthLoginParams {
 	rawHandle: string;
 	url: URL;
-	publicOrigin: string;
 	cookies?: Cookies;
-}): Promise<StartOAuthLoginResult> {
-	const { rawHandle, url, publicOrigin, cookies } = params;
+	mobile?: { redirectUri: string; codeChallenge: string; state: string };
+	invalidHandleFallback?: string;
+}
 
+export type PrepareMastodonOAuthLoginResult =
+	| {
+			ok: true;
+			authorizeUrl: string;
+			instanceDomain: string;
+			redirectUri: string;
+			state: string;
+	  }
+	| {
+			ok: false;
+			status: 400 | 502;
+			error: string;
+	  };
+
+export async function prepareMastodonOAuthLogin(
+	params: PrepareMastodonOAuthLoginParams
+): Promise<PrepareMastodonOAuthLoginResult> {
 	let instanceDomain: string;
 	try {
-		instanceDomain = normalizeInstanceDomain(rawHandle);
+		instanceDomain = normalizeInstanceDomain(params.rawHandle);
 	} catch (err) {
 		return {
 			ok: false,
 			status: 400,
-			message: err instanceof Error ? err.message : 'Invalid Fediverse handle'
+			error: err instanceof Error ? err.message : (params.invalidHandleFallback ?? 'Invalid handle')
 		};
 	}
 
 	const isDevLoopback =
 		process.env.NODE_ENV !== 'production' &&
-		(url.hostname === 'localhost' || url.hostname === '127.0.0.1');
-	const origin = isDevLoopback ? url.origin : publicOrigin;
+		(params.url.hostname === 'localhost' || params.url.hostname === '127.0.0.1');
+	const origin = isDevLoopback ? params.url.origin : getPublicOrigin(params.url.origin);
 	const redirectUri = `${origin}/auth/callback`;
 
 	let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
@@ -281,14 +333,14 @@ export async function startFediverseOAuthLogin(params: {
 		return {
 			ok: false,
 			status: 502,
-			message: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
+			error: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
 		};
 	}
 
-	const state = await createOAuthState(instanceDomain, redirectUri);
-	const isSecure = origin.startsWith('https://') || url.protocol === 'https:';
+	const state = await createOAuthState(instanceDomain, redirectUri, params.mobile);
+	const isSecure = origin.startsWith('https://') || params.url.protocol === 'https:';
 
-	cookies?.set(OAUTH_STATE_COOKIE_NAME, state, {
+	params.cookies?.set(OAUTH_STATE_COOKIE_NAME, state, {
 		path: '/auth/callback',
 		httpOnly: true,
 		sameSite: 'lax',
@@ -303,7 +355,13 @@ export async function startFediverseOAuthLogin(params: {
 	authUrl.searchParams.set('response_type', 'code');
 	authUrl.searchParams.set('state', state);
 
-	return { ok: true, authUrl: authUrl.toString() };
+	return {
+		ok: true,
+		authorizeUrl: authUrl.toString(),
+		instanceDomain,
+		redirectUri,
+		state
+	};
 }
 
 export function setAuthErrorFlash(cookies: Cookies, message: string, isSecure: boolean): void {
@@ -433,7 +491,7 @@ export async function syncLocalActorFromMastodon(params: {
 	const { actorId, username, instanceDomain, accessToken } = params;
 	if (!accessToken || !instanceDomain || isPrivateHost(instanceDomain)) return null;
 
-	lastSyncAttemptByActorId.set(actorId, Date.now());
+	recordSyncAttempt(actorId, Date.now());
 	try {
 		const resp = await safePublicFetch(
 			`https://${instanceDomain}/api/v1/accounts/verify_credentials`,
@@ -494,20 +552,16 @@ export async function getSessionUser(cookies: Cookies) {
 	const lastAttempt = lastSyncAttemptByActorId.get(row.actor.id) ?? 0;
 	if (
 		accessToken &&
+		!inFlightProfileSyncs.has(row.actor.id) &&
 		now - row.actor.updatedAt.getTime() > PROFILE_SYNC_TTL_MS &&
 		now - lastAttempt > PROFILE_SYNC_TTL_MS
 	) {
-		const synced = await syncLocalActorFromMastodon({
+		scheduleBackgroundProfileSync({
 			actorId: row.actor.id,
 			username: row.account.username,
 			instanceDomain: row.account.instanceDomain,
 			accessToken
 		});
-		if (synced) {
-			row.actor.displayName = synced.displayName;
-			row.actor.avatarUrl = synced.avatarUrl;
-			row.actor.updatedAt = synced.updatedAt;
-		}
 	}
 
 	return {
