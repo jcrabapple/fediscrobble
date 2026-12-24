@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
+	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -40,15 +41,6 @@
 	let digestMastodon = $state(false);
 	let digestSaving = $state(false);
 	let digestStatus = $state<{ text: string; isError: boolean } | null>(null);
-
-	// Import & Export
-	let importMode = $state<'csv' | 'api'>('csv');
-	let lastfmFile = $state<File | null>(null);
-	let fileInputEl = $state<HTMLInputElement | null>(null);
-	let lastfmUsername = $state('');
-	let lastfmApiKey = $state('');
-	let importing = $state(false);
-	let importStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	// Bridges & Migration
 	let atHandle = $state('');
@@ -322,60 +314,6 @@
 			};
 		} finally {
 			digestSaving = false;
-		}
-	}
-
-	async function runLastFmImport(e: SubmitEvent) {
-		e.preventDefault();
-		importing = true;
-		importStatus = null;
-		try {
-			let res: Response;
-			if (importMode === 'csv') {
-				if (!lastfmFile) {
-					importStatus = { text: 'Choose a Last.fm CSV file first.', isError: true };
-					return;
-				}
-				const form = new FormData();
-				form.append('file', lastfmFile);
-				res = await fetch('/api/import/lastfm', { method: 'POST', body: form });
-			} else {
-				res = await fetch('/api/import/lastfm', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						mode: 'api',
-						username: lastfmUsername.trim(),
-						apiKey: lastfmApiKey.trim() || undefined
-					})
-				});
-			}
-			const body = await parseJsonSafe<{
-				imported?: number;
-				duplicates?: number;
-				parsed?: number;
-			}>(res);
-			if (!res.ok) {
-				importStatus = {
-					text: body.message || `Import failed (${res.status})`,
-					isError: true
-				};
-				return;
-			}
-			importStatus = {
-				text: `Imported ${body.imported ?? 0} scrobbles (${body.duplicates ?? 0} duplicates skipped out of ${body.parsed ?? 0}).`,
-				isError: false
-			};
-			lastfmFile = null;
-			if (fileInputEl) fileInputEl.value = '';
-			await invalidateAll();
-		} catch (err) {
-			importStatus = {
-				text: err instanceof Error ? err.message : 'Import error',
-				isError: true
-			};
-		} finally {
-			importing = false;
 		}
 	}
 
@@ -1136,106 +1074,12 @@
 			hidden={activeTab !== 'portability'}
 			class="grid grid-cols-1 gap-8 p-6 md:grid-cols-2"
 		>
-			<div class="min-w-0">
-				<h2 class="fs-h2">Import Last.fm history</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Bring your historical plays into FediScrobble quietly without flooding followers (up to
-					10,000 rows per CSV upload).
-				</p>
-
-				<div class="fs-tablist mt-4">
-					<button
-						type="button"
-						aria-pressed={importMode === 'csv'}
-						onclick={() => {
-							importMode = 'csv';
-						}}
-						class="fs-tab"
-					>
-						Last.fm CSV file
-					</button>
-					<button
-						type="button"
-						aria-pressed={importMode === 'api'}
-						onclick={() => {
-							importMode = 'api';
-						}}
-						class="fs-tab"
-					>
-						Last.fm username API
-					</button>
-				</div>
-
-				<form onsubmit={runLastFmImport} class="mt-4 space-y-3">
-					{#if importMode === 'csv'}
-						<div>
-							<label
-								for="lastfm-csv-file"
-								class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
-							>
-								Last.fm CSV export file
-							</label>
-							<input
-								id="lastfm-csv-file"
-								bind:this={fileInputEl}
-								type="file"
-								accept=".csv,text/csv"
-								onchange={(e) => {
-									const files = e.currentTarget.files;
-									lastfmFile = files && files.length > 0 ? files[0] : null;
-								}}
-								class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
-							/>
-						</div>
-					{:else}
-						<div>
-							<label
-								for="lastfm-api-user"
-								class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]"
-							>
-								Last.fm username
-							</label>
-							<input
-								id="lastfm-api-user"
-								type="text"
-								bind:value={lastfmUsername}
-								required
-								placeholder="your_lastfm_username"
-								class="fs-input w-full"
-							/>
-						</div>
-						<div>
-							<label
-								for="lastfm-api-key"
-								class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]"
-							>
-								Last.fm API key (optional if set on server)
-							</label>
-							<input
-								id="lastfm-api-key"
-								type="password"
-								bind:value={lastfmApiKey}
-								placeholder="Optional Last.fm API key"
-								class="fs-input w-full"
-							/>
-						</div>
-					{/if}
-					<button type="submit" disabled={importing} class="fs-btn-primary">
-						{importing ? 'Importing…' : 'Start Last.fm import'}
-					</button>
-				</form>
-
-				{#if importStatus}
-					<p
-						role={importStatus.isError ? 'alert' : 'status'}
-						class="fs-meta mt-3 {importStatus.isError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{importStatus.text}
-					</p>
-				{/if}
-			</div>
+			<HistoryImporter
+				defaultVisibility={data.account.defaultVisibility as 'public' | 'unlisted' | 'followers'}
+				onImportComplete={async () => {
+					await invalidateAll();
+				}}
+			/>
 
 			<div>
 				<h2 class="fs-h2">Download your archive</h2>
