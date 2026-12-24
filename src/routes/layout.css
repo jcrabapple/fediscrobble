@@ -280,6 +280,9 @@ select.fs-input {
 }
 
 @keyframes fs-reveal-fade-start {
+	from {
+		--fs-fade-start: 0px;
+	}
 	to {
 		--fs-fade-start: var(--fs-fade-size);
 	}
@@ -288,6 +291,9 @@ select.fs-input {
 @keyframes fs-hide-fade-end {
 	from {
 		--fs-fade-end: var(--fs-fade-size);
+	}
+	to {
+		--fs-fade-end: 0px;
 	}
 }
 
@@ -304,16 +310,23 @@ select.fs-input {
 			var(--fs-fade-start) 100% no-repeat no-clip,
 		linear-gradient(to var(--fs-fade-dir), transparent, black) var(--fs-fade-end-pos) 0 /
 			var(--fs-fade-end) 100% no-repeat no-clip;
-	animation:
-		fs-reveal-fade-start linear both,
-		fs-hide-fade-end linear both;
-	animation-timeline: scroll(self inline);
-	animation-range:
-		0 var(--fs-fade-size),
-		calc(100% - var(--fs-fade-size)) 100%;
 	transition:
 		--fs-fade-start 180ms ease,
 		--fs-fade-end 180ms ease;
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+	.fs-scroll-fade {
+		animation-name: fs-reveal-fade-start, fs-hide-fade-end;
+		animation-duration: auto, auto;
+		animation-timing-function: linear, linear;
+		animation-fill-mode: both, both;
+		animation-timeline: scroll(self inline);
+		animation-range:
+			0% var(--fs-fade-size),
+			calc(100% - var(--fs-fade-size)) 100%;
+		transition: none;
+	}
 }
 
 .fs-scroll-fade::-webkit-scrollbar {
@@ -456,7 +469,7 @@ select.fs-input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	*,
+	*:not(.fs-scroll-fade),
 	*::before,
 	*::after {
 		animation-duration: 0.01ms !important;

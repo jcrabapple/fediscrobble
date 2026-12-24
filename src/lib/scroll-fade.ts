@@ -7,7 +7,7 @@ export function scrollFade(node: HTMLElement) {
 	if (typeof window === 'undefined' || typeof CSS === 'undefined') {
 		return {};
 	}
-	if (CSS.supports('animation-timeline', 'scroll()')) {
+	if (CSS.supports('animation-timeline', 'scroll(self inline)')) {
 		return {};
 	}
 
@@ -19,10 +19,13 @@ export function scrollFade(node: HTMLElement) {
 		(entries) => {
 			for (const { target, intersectionRatio } of entries) {
 				if (target === first) {
-					node.classList.toggle('fs-more-start', intersectionRatio < 1);
+					node.classList.toggle('fs-more-start', intersectionRatio < 1 && node.scrollLeft > 1);
 				}
 				if (target === last) {
-					node.classList.toggle('fs-more-end', intersectionRatio < 1);
+					node.classList.toggle(
+						'fs-more-end',
+						intersectionRatio < 1 && node.scrollLeft + node.clientWidth < node.scrollWidth - 1
+					);
 				}
 			}
 		},
