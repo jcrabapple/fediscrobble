@@ -16,11 +16,13 @@ import { isPrivateHost, safePublicFetch } from './url';
 
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
+export const AUTH_ERROR_COOKIE_NAME = 'fs_auth_error';
 export const OAUTH_SCOPES = 'read:accounts read:follows write:statuses write:media';
 export const MOBILE_CALLBACK_URI = 'fediscrobble://auth/callback';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MOBILE_CODE_TTL_MS = 2 * 60 * 1000;
+const AUTH_ERROR_COOKIE_MAX_AGE_SEC = 60;
 export const PROFILE_SYNC_TTL_MS = 5 * 60 * 1000;
 const lastSyncAttemptByActorId = new Map<string, number>();
 
@@ -242,6 +244,83 @@ export async function consumeOAuthState(state: string) {
 		.returning();
 
 	return record ?? null;
+}
+
+export type StartOAuthLoginResult =
+	{ ok: true; authUrl: string } | { ok: false; status: 400 | 502; message: string };
+
+export async function startFediverseOAuthLogin(params: {
+	rawHandle: string;
+	url: URL;
+	publicOrigin: string;
+	cookies?: Cookies;
+}): Promise<StartOAuthLoginResult> {
+	const { rawHandle, url, publicOrigin, cookies } = params;
+
+	let instanceDomain: string;
+	try {
+		instanceDomain = normalizeInstanceDomain(rawHandle);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 400,
+			message: err instanceof Error ? err.message : 'Invalid Fediverse handle'
+		};
+	}
+
+	const isDevLoopback =
+		process.env.NODE_ENV !== 'production' &&
+		(url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+	const origin = isDevLoopback ? url.origin : publicOrigin;
+	const redirectUri = `${origin}/auth/callback`;
+
+	let app: Awaited<ReturnType<typeof ensureOAuthApp>>;
+	try {
+		app = await ensureOAuthApp(instanceDomain, redirectUri, origin);
+	} catch (err) {
+		return {
+			ok: false,
+			status: 502,
+			message: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
+		};
+	}
+
+	const state = await createOAuthState(instanceDomain, redirectUri);
+	const isSecure = origin.startsWith('https://') || url.protocol === 'https:';
+
+	cookies?.set(OAUTH_STATE_COOKIE_NAME, state, {
+		path: '/auth/callback',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: isSecure,
+		maxAge: 600
+	});
+
+	const authUrl = new URL(`https://${instanceDomain}/oauth/authorize`);
+	authUrl.searchParams.set('client_id', app.clientId);
+	authUrl.searchParams.set('scope', OAUTH_SCOPES);
+	authUrl.searchParams.set('redirect_uri', redirectUri);
+	authUrl.searchParams.set('response_type', 'code');
+	authUrl.searchParams.set('state', state);
+
+	return { ok: true, authUrl: authUrl.toString() };
+}
+
+export function setAuthErrorFlash(cookies: Cookies, message: string, isSecure: boolean): void {
+	cookies.set(AUTH_ERROR_COOKIE_NAME, message, {
+		path: '/',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: isSecure,
+		maxAge: AUTH_ERROR_COOKIE_MAX_AGE_SEC
+	});
+}
+
+export function consumeAuthErrorFlash(cookies?: Cookies): string | null {
+	const message = cookies?.get(AUTH_ERROR_COOKIE_NAME);
+	if (!message) return null;
+	cookies?.delete(AUTH_ERROR_COOKIE_NAME, { path: '/' });
+	return message;
 }
 
 export async function createMobileAuthCode(

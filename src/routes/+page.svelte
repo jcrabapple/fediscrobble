@@ -1,13 +1,26 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import { announcePolite } from '#lib/announcer.svelte';
-	import type { PageData } from './$types';
+	import type { ActionData, PageData } from './$types';
 
-	let { data }: { data: PageData } = $props();
+	let { data, form }: { data: PageData; form: ActionData } = $props();
+	let signingIn = $state(false);
+	let hasSubmittedLogin = $state(false);
+	let handleValue = $derived(
+		form && 'handle' in form && typeof form.handle === 'string' ? form.handle : ''
+	);
+	let authError = $derived(
+		form && 'error' in form && typeof form.error === 'string'
+			? form.error
+			: hasSubmittedLogin
+				? null
+				: data.authError
+	);
 	let generatedToken = $state<string | null>(null);
 	let generating = $state(false);
 	let tokenError = $state<string | null>(null);
@@ -352,9 +365,29 @@
 						pills on your posts.
 					</p>
 
+					{#if authError}
+						<p
+							id="fediverse-handle-error"
+							role="alert"
+							class="fs-meta mt-4 max-w-xl rounded-lg border border-[var(--fs-danger)]/40 bg-[var(--fs-danger)]/10 px-3.5 py-2.5 text-[var(--fs-danger)]"
+						>
+							{authError}
+						</p>
+					{/if}
+
 					<form
 						method="POST"
-						action="/auth/login"
+						action="?/login"
+						use:enhance={() => {
+							signingIn = true;
+							hasSubmittedLogin = true;
+							return async ({ result, update }) => {
+								if (result.type !== 'redirect') {
+									signingIn = false;
+								}
+								await update({ reset: false });
+							};
+						}}
 						class="mt-6 flex max-w-xl flex-col gap-3 sm:flex-row sm:items-end"
 					>
 						<FormField id="fediverse-handle" label="Your Fediverse handle" class="flex-1">
@@ -364,11 +397,21 @@
 								name="handle"
 								required
 								autocomplete="username"
+								value={handleValue}
+								aria-invalid={authError ? 'true' : undefined}
+								aria-describedby={authError ? 'fediverse-handle-error' : undefined}
 								placeholder="@you@mastodon.social"
 								class="fs-input w-full"
 							/>
 						</FormField>
-						<button type="submit" class="fs-btn-primary shrink-0">Sign in with Fediverse</button>
+						<button
+							type="submit"
+							disabled={signingIn}
+							aria-busy={signingIn}
+							class="fs-btn-primary shrink-0"
+						>
+							{signingIn ? 'Connecting…' : 'Sign in with Fediverse'}
+						</button>
 					</form>
 				</div>
 
