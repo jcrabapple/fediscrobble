@@ -1,0 +1,128 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const layoutCssPath = resolve(dirname(fileURLToPath(import.meta.url)), 'layout.css');
+const layoutCss = readFileSync(layoutCssPath, 'utf8');
+
+type Rgb = [number, number, number];
+
+function parseHex(hex: string): Rgb {
+	const normalized = hex.trim().replace(/^#/, '');
+	if (!/^[0-9a-fA-F]{6}$/.test(normalized)) {
+		throw new Error(`Expected 6-digit hex color, got "${hex}"`);
+	}
+	return [
+		Number.parseInt(normalized.slice(0, 2), 16),
+		Number.parseInt(normalized.slice(2, 4), 16),
+		Number.parseInt(normalized.slice(4, 6), 16)
+	];
+}
+
+function compositeOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
+	return [
+		Math.round(fg[0] * alpha + bg[0] * (1 - alpha)),
+		Math.round(fg[1] * alpha + bg[1] * (1 - alpha)),
+		Math.round(fg[2] * alpha + bg[2] * (1 - alpha))
+	];
+}
+
+function linearizeChannel(channel: number): number {
+	const srgb = channel / 255;
+	return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance([r, g, b]: Rgb): number {
+	return 0.2126 * linearizeChannel(r) + 0.7152 * linearizeChannel(g) + 0.0722 * linearizeChannel(b);
+}
+
+function contrastRatio(a: Rgb, b: Rgb): number {
+	const l1 = relativeLuminance(a);
+	const l2 = relativeLuminance(b);
+	const lighter = Math.max(l1, l2);
+	const darker = Math.min(l1, l2);
+	return (lighter + 0.05) / (darker + 0.05);
+}
+
+function extractRootToken(css: string, name: string): string {
+	const rootMatch = css.match(/:root\s*\{([\s\S]*?)\}/);
+	if (!rootMatch) throw new Error('Missing :root block in layout.css');
+	const tokenMatch = rootMatch[1].match(new RegExp(`${name}:\\s*([^;]+);`));
+	if (!tokenMatch) throw new Error(`Missing token ${name} in :root`);
+	return tokenMatch[1].trim();
+}
+
+describe('layout.css destructive ghost button contrast', () => {
+	it('declares --fs-danger-border as a static hex token and wires it to .fs-btn-danger-ghost', () => {
+		const dangerBorder = extractRootToken(layoutCss, '--fs-danger-border');
+		expect(dangerBorder).toBe('#b96474');
+
+		const restingBlock = layoutCss.match(/\.fs-btn-danger-ghost\s*\{([\s\S]*?)\}/);
+		expect(restingBlock?.[1]).toContain('border: 1px solid var(--fs-danger-border);');
+		expect(restingBlock?.[1]).toContain(
+			'background-color: color-mix(in oklab, var(--fs-surface-raised) 72%, transparent);'
+		);
+		expect(restingBlock?.[1]).toContain('color: var(--fs-muted);');
+
+		const hoverBlock = layoutCss.match(
+			/\.fs-btn-danger-ghost:hover:not\(:disabled\)\s*\{([\s\S]*?)\}/
+		);
+		expect(hoverBlock?.[1]).toContain('border-color: var(--fs-danger);');
+		expect(hoverBlock?.[1]).toContain(
+			'background-color: color-mix(in oklab, var(--fs-danger) 12%, transparent);'
+		);
+		expect(hoverBlock?.[1]).toContain('color: var(--fs-danger);');
+
+		const focusBlock = layoutCss.match(/:where\([^)]*\):focus-visible\s*\{([\s\S]*?)\}/);
+		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-accent);');
+
+		const forcedColorsBlock = layoutCss.match(
+			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
+		);
+		expect(forcedColorsBlock?.[1]).toContain('.fs-btn-danger-ghost');
+		expect(forcedColorsBlock?.[1]).toContain('border: 1px solid ButtonText;');
+	});
+
+	it('meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) for resting and hover borders and SC 1.4.3 (>= 4.5:1) for text', () => {
+		const bg = parseHex(extractRootToken(layoutCss, '--fs-bg'));
+		const surface = parseHex(extractRootToken(layoutCss, '--fs-surface'));
+		const surfaceRaised = parseHex(extractRootToken(layoutCss, '--fs-surface-raised'));
+		const muted = parseHex(extractRootToken(layoutCss, '--fs-muted'));
+		const danger = parseHex(extractRootToken(layoutCss, '--fs-danger'));
+		const dangerBorder = parseHex(extractRootToken(layoutCss, '--fs-danger-border'));
+		const accent = parseHex(extractRootToken(layoutCss, '--fs-accent'));
+
+		const panel = compositeOver(surface, 0.92, bg);
+		const restingFillOnSurface = compositeOver(surfaceRaised, 0.72, surface);
+		const restingFillOnPanel = compositeOver(surfaceRaised, 0.72, panel);
+		const hoverFillOnSurface = compositeOver(danger, 0.12, surface);
+		const hoverFillOnPanel = compositeOver(danger, 0.12, panel);
+
+		// Resting border contrast (WCAG 2.2 SC 1.4.11 >= 3.0:1)
+		expect(contrastRatio(dangerBorder, surface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(dangerBorder, panel)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(dangerBorder, bg)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(dangerBorder, restingFillOnSurface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(dangerBorder, restingFillOnPanel)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(dangerBorder, surfaceRaised)).toBeGreaterThanOrEqual(3.0);
+
+		// Hover border contrast (WCAG 2.2 SC 1.4.11 >= 3.0:1)
+		expect(contrastRatio(danger, surface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(danger, panel)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(danger, bg)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(danger, hoverFillOnSurface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(danger, hoverFillOnPanel)).toBeGreaterThanOrEqual(3.0);
+
+		// Label text contrast (WCAG 2.2 SC 1.4.3 >= 4.5:1)
+		expect(contrastRatio(muted, restingFillOnSurface)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(muted, restingFillOnPanel)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(danger, hoverFillOnSurface)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(danger, hoverFillOnPanel)).toBeGreaterThanOrEqual(4.5);
+
+		// Focus indicator contrast (WCAG 2.2 SC 1.4.11 >= 3.0:1)
+		expect(contrastRatio(accent, surface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(accent, panel)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(accent, bg)).toBeGreaterThanOrEqual(3.0);
+	});
+});
