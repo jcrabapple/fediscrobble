@@ -609,22 +609,30 @@
 							</select>
 						</div>
 
-						<label
-							class="fs-meta flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 p-3.5 text-[var(--fs-ink)] transition-colors hover:border-[var(--fs-control-border)]/70"
+						<div
+							class="fs-meta flex items-start gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 p-3.5 text-[var(--fs-ink)] transition-colors hover:border-[var(--fs-control-border)]/70"
 						>
 							<input
+								id="require-follow-approval"
 								type="checkbox"
+								aria-describedby="require-follow-approval-desc"
 								disabled={savingPrivacy || data.account.defaultVisibility === 'followers'}
 								checked={data.account.requireFollowApproval}
 								onchange={(e) =>
 									savePrivacy(data.account.defaultVisibility, e.currentTarget.checked)}
 								class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
-							<span class="min-w-0">
-								<span class="block font-medium text-[var(--fs-ink)]">
+							<div class="min-w-0">
+								<label
+									for="require-follow-approval"
+									class="block cursor-pointer font-medium text-[var(--fs-ink)]"
+								>
 									Require manual approval for new followers
-								</span>
-								<span class="mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
+								</label>
+								<p
+									id="require-follow-approval-desc"
+									class="mt-0.5 [text-wrap:pretty] text-[var(--fs-muted)]"
+								>
 									{#if data.account.defaultVisibility === 'followers'}
 										Locked on while your default scope is Followers only. Review requests in your
 										<a href={resolve('/friends')} class="text-[var(--fs-accent)] underline">
@@ -636,9 +644,9 @@
 											Listening room
 										</a>.
 									{/if}
-								</span>
-							</span>
-						</label>
+								</p>
+							</div>
+						</div>
 
 						{#if privacyStatus}
 							<p
