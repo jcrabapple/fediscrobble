@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -7,6 +8,7 @@
 	import FormField from '#lib/components/FormField.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { getNextDeleteFocusId } from './delete-focus';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
@@ -26,6 +28,47 @@
 	let deletingKey = $state<string | null>(null);
 	let confirmDeleteId = $state<string | null>(null);
 	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
+
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
+	const deleteButtonEls = new Map<string, HTMLButtonElement>();
+	let cancelDeleteBtn = $state<HTMLButtonElement | null>(null);
+	let recentSpinsHeadingEl = $state<HTMLHeadingElement | null>(null);
+
+	function registerDeleteButton(node: HTMLButtonElement, id: string) {
+		let currentId = id;
+		deleteButtonEls.set(currentId, node);
+		return {
+			update(nextId: string) {
+				if (nextId !== currentId) {
+					if (deleteButtonEls.get(currentId) === node) {
+						deleteButtonEls.delete(currentId);
+					}
+					currentId = nextId;
+					deleteButtonEls.set(currentId, node);
+				}
+			},
+			destroy() {
+				if (deleteButtonEls.get(currentId) === node) {
+					deleteButtonEls.delete(currentId);
+				}
+			}
+		};
+	}
+
+	async function openDeleteConfirm(id: string) {
+		confirmDeleteId = id;
+		spinActionStatus = null;
+		await tick();
+		if (confirmDeleteId === id) {
+			cancelDeleteBtn?.focus();
+		}
+	}
+
+	async function cancelDeleteConfirm(id: string) {
+		confirmDeleteId = null;
+		await tick();
+		deleteButtonEls.get(id)?.focus();
+	}
 
 	let collageSize = $state<3 | 4 | 5>(3);
 	let collageLabels = $state(true);
@@ -884,7 +927,7 @@
 	<!-- Recent Spins -->
 	<section class="mt-12">
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-			<h2 class="fs-h2">Recent spins</h2>
+			<h2 bind:this={recentSpinsHeadingEl} tabindex="-1" class="fs-h2">Recent spins</h2>
 			{#if data.isOwner}
 				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
 					<input
@@ -1106,9 +1149,14 @@
 											action={buildActionHref('deleteScrobble')}
 											class="inline-flex items-center gap-1.5"
 											use:enhance={() => {
-												deletingKey = item.id;
+												const deletedId = item.id;
+												const deletedIndex = data.stats.recentScrobbles.findIndex(
+													(scrobble) => scrobble.id === deletedId
+												);
+												deletingKey = deletedId;
 												spinActionStatus = null;
 												return async ({ result, update }) => {
+													let focusMode: 'deleted' | 'failed' | null = null;
 													try {
 														await update({ reset: false });
 														if (result.type === 'success') {
@@ -1116,15 +1164,36 @@
 															const msg = `Deleted ${item.trackName} by ${item.artistName} from listening history.`;
 															spinActionStatus = { text: msg, isError: false };
 															announcePolite(msg);
+															focusMode = 'deleted';
 														} else if (result.type === 'failure') {
 															const msg =
 																(result.data as { error?: string } | undefined)?.error ??
 																'Could not delete scrobble.';
 															spinActionStatus = { text: msg, isError: true };
 															announceAssertive(msg);
+															focusMode = 'failed';
 														}
 													} finally {
 														deletingKey = null;
+													}
+
+													if (focusMode === 'deleted') {
+														await tick();
+														const nextId = getNextDeleteFocusId(
+															data.stats.recentScrobbles,
+															deletedIndex
+														);
+														const nextBtn = nextId ? deleteButtonEls.get(nextId) : undefined;
+														if (nextBtn) {
+															nextBtn.focus();
+														} else {
+															recentSpinsHeadingEl?.focus();
+														}
+													} else if (focusMode === 'failed') {
+														await tick();
+														if (confirmDeleteId === deletedId) {
+															cancelDeleteBtn?.focus();
+														}
 													}
 												};
 											}}
@@ -1138,10 +1207,11 @@
 												{deletingKey === item.id ? 'Deleting…' : 'Confirm delete'}
 											</button>
 											<button
+												bind:this={cancelDeleteBtn}
 												type="button"
 												disabled={deletingKey === item.id}
 												onclick={() => {
-													confirmDeleteId = null;
+													void cancelDeleteConfirm(item.id);
 												}}
 												class="fs-btn-ghost shrink-0 !px-2 !py-1 !text-xs"
 											>
@@ -1150,11 +1220,11 @@
 										</form>
 									{:else}
 										<button
+											use:registerDeleteButton={item.id}
 											type="button"
 											disabled={deletingKey === item.id}
 											onclick={() => {
-												confirmDeleteId = item.id;
-												spinActionStatus = null;
+												void openDeleteConfirm(item.id);
 											}}
 											aria-label={`Delete ${item.trackName} by ${item.artistName}`}
 											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs hover:!border-[var(--fs-danger)]/60 hover:!text-[var(--fs-danger)]"
