@@ -19,12 +19,81 @@ function formStr(formData: FormData, key: string): string {
 	return typeof val === 'string' ? val.trim() : '';
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_UNIX_TIMESTAMP_SEC = 32_503_680_000; // Year 3000 UTC
+
 function parseCursorParam(raw: string | null): number | null {
 	if (!raw) return null;
 	const trimmed = raw.trim();
 	if (!/^\d+$/.test(trimmed)) return null;
 	const parsed = Number.parseInt(trimmed, 10);
-	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+	return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= MAX_UNIX_TIMESTAMP_SEC
+		? parsed
+		: null;
+}
+
+function parseQueryParam(raw: string | null): string {
+	if (!raw) return '';
+	return raw.trim().slice(0, 100);
+}
+
+function parseIsoCalendarDate(raw: string): { year: number; month: number; day: number } | null {
+	const match = ISO_DATE_RE.exec(raw);
+	if (!match) return null;
+	const year = Number.parseInt(match[1], 10);
+	const month = Number.parseInt(match[2], 10);
+	const day = Number.parseInt(match[3], 10);
+	if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+		return null;
+	}
+	const probe = new Date(Date.UTC(year, month - 1, day));
+	if (
+		probe.getUTCFullYear() !== year ||
+		probe.getUTCMonth() !== month - 1 ||
+		probe.getUTCDate() !== day
+	) {
+		return null;
+	}
+	return { year, month, day };
+}
+
+function parseFilterDateParam(
+	raw: string | null,
+	boundary: 'start' | 'end'
+): { date: Date; inputValue: string; rawParam: string } | null {
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+
+	const iso = parseIsoCalendarDate(trimmed);
+	if (iso) {
+		const ms =
+			boundary === 'start'
+				? Date.UTC(iso.year, iso.month - 1, iso.day, 0, 0, 0, 0)
+				: Date.UTC(iso.year, iso.month - 1, iso.day, 23, 59, 59, 999);
+		return { date: new Date(ms), inputValue: trimmed, rawParam: trimmed };
+	}
+
+	if (/^\d+$/.test(trimmed)) {
+		const sec = Number.parseInt(trimmed, 10);
+		if (Number.isSafeInteger(sec) && sec > 0 && sec <= MAX_UNIX_TIMESTAMP_SEC) {
+			const date = new Date(sec * 1000);
+			return {
+				date,
+				inputValue: date.toISOString().slice(0, 10),
+				rawParam: trimmed
+			};
+		}
+	}
+
+	return null;
+}
+
+function parseJumpDateToMaxTs(raw: string | null): number | null {
+	if (!raw) return null;
+	const iso = parseIsoCalendarDate(raw.trim());
+	if (!iso) return null;
+	return Math.floor(Date.UTC(iso.year, iso.month - 1, iso.day + 1, 0, 0, 0, 0) / 1000);
 }
 
 async function verifyProfileOwner(identifier: string, locals: App.Locals) {
@@ -90,8 +159,15 @@ export async function _loadProfilePageData(args: {
 
 	const rawPeriod = url.searchParams.get('period');
 	const period: StatsPeriod = rawPeriod === '30d' || rawPeriod === 'all' ? rawPeriod : '7d';
-	const maxTs = parseCursorParam(url.searchParams.get('max_ts'));
+	const rawMaxTs = parseCursorParam(url.searchParams.get('max_ts'));
+	const jumpDateMaxTs =
+		rawMaxTs === null ? parseJumpDateToMaxTs(url.searchParams.get('jump_date')) : null;
+	const maxTs = rawMaxTs ?? jumpDateMaxTs;
 	const minTs = parseCursorParam(url.searchParams.get('min_ts'));
+	const query = parseQueryParam(url.searchParams.get('q'));
+	const fromParsed = parseFilterDateParam(url.searchParams.get('from'), 'start');
+	const toParsed = parseFilterDateParam(url.searchParams.get('to'), 'end');
+	const jumpOldest = url.searchParams.get('jump') === 'oldest' && maxTs === null && minTs === null;
 
 	const isOwner = locals.user?.actor.id === row.actorId;
 	const viewerFollow =
@@ -102,7 +178,11 @@ export async function _loadProfilePageData(args: {
 		getProfileStats(row.actorId, period, {
 			includeFollowersOnly: canViewFollowersOnly,
 			maxTs,
-			minTs
+			minTs,
+			query: query || null,
+			fromDate: fromParsed?.date ?? null,
+			toDate: toParsed?.date ?? null,
+			jumpOldest
 		}),
 		getActorMilestonesAndStreaks(row.actorId, canViewFollowersOnly),
 		getRotationCrate(row.actorId),
@@ -133,6 +213,9 @@ export async function _loadProfilePageData(args: {
 
 	const publicOrigin = getPublicOrigin(url.origin);
 
+	const jumpDateValue =
+		maxTs !== null && maxTs > 0 ? new Date((maxTs - 1) * 1000).toISOString().slice(0, 10) : '';
+
 	return {
 		profile: {
 			actorId: row.actorId,
@@ -156,6 +239,16 @@ export async function _loadProfilePageData(args: {
 		viewerFollow,
 		period,
 		isOwner,
+		filters: {
+			q: query,
+			from: fromParsed?.inputValue ?? '',
+			to: toParsed?.inputValue ?? '',
+			fromParam: fromParsed?.rawParam ?? null,
+			toParam: toParsed?.rawParam ?? null,
+			jump: jumpOldest ? ('oldest' as const) : null,
+			jumpDate: jumpDateValue,
+			hasActiveFilters: Boolean(query || fromParsed || toParsed)
+		},
 		stats
 	};
 }

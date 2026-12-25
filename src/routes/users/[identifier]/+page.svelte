@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
@@ -68,13 +68,31 @@
 
 	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
 
-	function buildCursorHref(params: { maxTs?: number | null; minTs?: number | null }): string {
+	let oldestDateStr = $derived(
+		data.stats.recentPagination.oldestListenAt
+			? new Date(data.stats.recentPagination.oldestListenAt).toISOString().slice(0, 10)
+			: undefined
+	);
+	let todayDateStr = $derived(new Date().toISOString().slice(0, 10));
+
+	function buildCursorHref(params: {
+		maxTs?: number | null;
+		minTs?: number | null;
+		jump?: 'oldest' | null;
+		clearFilters?: boolean;
+	}): string {
 		const parts: string[] = [];
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
 			parts.push(`period=${encodeURIComponent(data.period)}`);
 		}
+		if (!params.clearFilters) {
+			if (data.filters.q) parts.push(`q=${encodeURIComponent(data.filters.q)}`);
+			if (data.filters.fromParam) parts.push(`from=${encodeURIComponent(data.filters.fromParam)}`);
+			if (data.filters.toParam) parts.push(`to=${encodeURIComponent(data.filters.toParam)}`);
+		}
 		if (params.maxTs) parts.push(`max_ts=${params.maxTs}`);
 		if (params.minTs) parts.push(`min_ts=${params.minTs}`);
+		if (params.jump === 'oldest') parts.push('jump=oldest');
 		return parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
 	}
 
@@ -83,11 +101,32 @@
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
 			parts.push(`period=${encodeURIComponent(data.period)}`);
 		}
+		if (data.filters.q) parts.push(`q=${encodeURIComponent(data.filters.q)}`);
+		if (data.filters.fromParam) parts.push(`from=${encodeURIComponent(data.filters.fromParam)}`);
+		if (data.filters.toParam) parts.push(`to=${encodeURIComponent(data.filters.toParam)}`);
 		const maxTs = page.url.searchParams.get('max_ts');
 		const minTs = page.url.searchParams.get('min_ts');
+		const jumpDate = page.url.searchParams.get('jump_date');
+		const jump = page.url.searchParams.get('jump');
 		if (maxTs) parts.push(`max_ts=${encodeURIComponent(maxTs)}`);
+		else if (jumpDate) parts.push(`jump_date=${encodeURIComponent(jumpDate)}`);
 		if (minTs) parts.push(`min_ts=${encodeURIComponent(minTs)}`);
+		if (jump === 'oldest') parts.push('jump=oldest');
 		return parts.length > 0 ? `?/${actionName}&${parts.join('&')}` : `?/${actionName}`;
+	}
+
+	function handleJumpDateChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const val = input.value.trim();
+		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val);
+		if (!match) return;
+		const year = Number.parseInt(match[1], 10);
+		const month = Number.parseInt(match[2], 10);
+		const day = Number.parseInt(match[3], 10);
+		const nextDaySec = Math.floor(Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0) / 1000);
+		if (!Number.isSafeInteger(nextDaySec) || nextDaySec <= 0) return;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(buildCursorHref({ maxTs: nextDaySec }));
 	}
 
 	function formatTimeAgo(dateVal: Date | string): string {
@@ -876,9 +915,89 @@
 			</div>
 		{/if}
 
+		<form
+			method="GET"
+			action={profileBasePath}
+			aria-label="Filter recent spins"
+			class="fs-panel mb-4 flex flex-wrap items-center gap-3 p-3 lg:flex-nowrap"
+		>
+			{#if data.period !== '7d' || page.url.searchParams.has('period')}
+				<input type="hidden" name="period" value={data.period} />
+			{/if}
+			<div class="relative min-w-[220px] flex-1">
+				<svg
+					aria-hidden="true"
+					viewBox="0 0 20 20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.75"
+					class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--fs-muted)]"
+				>
+					<circle cx="9" cy="9" r="5.75" />
+					<path stroke-linecap="round" d="M13.5 13.5 17 17" />
+				</svg>
+				<input
+					type="search"
+					name="q"
+					value={data.filters.q}
+					maxlength="100"
+					aria-label="Search artist, track, or album"
+					placeholder="Search artist, track, or album"
+					class="fs-input w-full !pl-9"
+				/>
+			</div>
+			<div
+				class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[#0d1118] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
+			>
+				<label for="recent-from" class="fs-meta shrink-0 text-[var(--fs-muted)]">From</label>
+				<input
+					id="recent-from"
+					name="from"
+					type="date"
+					value={data.filters.from}
+					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+				/>
+			</div>
+			<div
+				class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[#0d1118] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
+			>
+				<label for="recent-to" class="fs-meta shrink-0 text-[var(--fs-muted)]">To</label>
+				<input
+					id="recent-to"
+					name="to"
+					type="date"
+					value={data.filters.to}
+					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+				/>
+			</div>
+			<div class="ml-auto flex items-center gap-2.5 lg:ml-0">
+				<button type="submit" class="fs-btn-primary shrink-0 !py-2">Apply</button>
+				{#if data.filters.hasActiveFilters}
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<a
+						href={buildCursorHref({ clearFilters: true })}
+						class="fs-meta shrink-0 px-2 py-1 font-medium text-[var(--fs-muted)] transition-colors hover:text-[var(--fs-ink)]"
+					>
+						Clear filters
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				{/if}
+			</div>
+		</form>
+
 		{#if data.stats.recentScrobbles.length === 0}
 			<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
-				{#if data.stats.recentPagination.isCursorActive}
+				{#if data.filters.hasActiveFilters}
+					<p>No spins match your current filters.</p>
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<a
+						href={buildCursorHref({ clearFilters: true })}
+						class="fs-meta mt-2 inline-block font-medium text-[var(--fs-accent)] hover:underline"
+					>
+						Reset filters
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				{:else if data.stats.recentPagination.isCursorActive}
 					<p>No spins found in this range.</p>
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
 					<a
@@ -1057,36 +1176,81 @@
 				class="mt-4 flex flex-wrap items-center justify-between gap-3"
 			>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				{#if data.stats.recentPagination.hasNewer && data.stats.recentPagination.newerCursor !== null}
-					<a
-						href={buildCursorHref({ minTs: data.stats.recentPagination.newerCursor })}
-						class="fs-btn-ghost"
-					>
-						← Newer
-					</a>
-				{:else}
-					<button type="button" disabled class="fs-btn-ghost">← Newer</button>
-				{/if}
+				<div class="flex items-center gap-3">
+					{#if data.stats.recentPagination.hasNewer && data.stats.recentPagination.newerCursor !== null}
+						<a
+							href={buildCursorHref({ minTs: data.stats.recentPagination.newerCursor })}
+							class="fs-btn-ghost"
+						>
+							← Newer
+						</a>
+					{:else}
+						<button type="button" disabled class="fs-btn-ghost">← Newer</button>
+					{/if}
 
-				{#if data.stats.recentPagination.isCursorActive}
-					<a
-						href={buildCursorHref({})}
-						class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-					>
-						Latest spins
-					</a>
-				{/if}
+					{#if data.stats.recentPagination.isCursorActive}
+						<a
+							href={buildCursorHref({})}
+							class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
+						>
+							Latest spins
+						</a>
+					{/if}
+				</div>
 
-				{#if data.stats.recentPagination.hasOlder && data.stats.recentPagination.olderCursor !== null}
-					<a
-						href={buildCursorHref({ maxTs: data.stats.recentPagination.olderCursor })}
-						class="fs-btn-ghost"
-					>
-						Older →
-					</a>
-				{:else}
-					<button type="button" disabled class="fs-btn-ghost">Older →</button>
-				{/if}
+				<form
+					method="GET"
+					action={profileBasePath}
+					class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[var(--fs-surface-raised)] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
+				>
+					{#if data.period !== '7d' || page.url.searchParams.has('period')}
+						<input type="hidden" name="period" value={data.period} />
+					{/if}
+					{#if data.filters.q}
+						<input type="hidden" name="q" value={data.filters.q} />
+					{/if}
+					{#if data.filters.fromParam}
+						<input type="hidden" name="from" value={data.filters.fromParam} />
+					{/if}
+					{#if data.filters.toParam}
+						<input type="hidden" name="to" value={data.filters.toParam} />
+					{/if}
+					<label for="recent-jump-date" class="fs-meta shrink-0 text-[var(--fs-muted)]">
+						Jump to date
+					</label>
+					<input
+						id="recent-jump-date"
+						name="jump_date"
+						type="date"
+						value={data.filters.jumpDate}
+						min={oldestDateStr}
+						max={todayDateStr}
+						onchange={handleJumpDateChange}
+						class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+					/>
+					<noscript>
+						<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
+					</noscript>
+				</form>
+
+				<div class="flex items-center gap-2.5">
+					{#if data.stats.recentPagination.hasOlder && data.stats.recentPagination.olderCursor !== null}
+						<a
+							href={buildCursorHref({ maxTs: data.stats.recentPagination.olderCursor })}
+							class="fs-btn-ghost"
+						>
+							Older →
+						</a>
+					{:else}
+						<button type="button" disabled class="fs-btn-ghost">Older →</button>
+					{/if}
+
+					{#if data.stats.recentPagination.hasOlder}
+						<a href={buildCursorHref({ jump: 'oldest' })} class="fs-btn-ghost">Oldest</a>
+					{:else}
+						<button type="button" disabled class="fs-btn-ghost">Oldest</button>
+					{/if}
+				</div>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</nav>
 		{/if}

@@ -3,7 +3,7 @@ import { isActionFailure } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, scrobbles, trackFeedback } from '#lib/server/db/schema';
-import { recordScrobble } from '#lib/server/scrobble';
+import { escapeLikePattern, getProfileStats, recordScrobble } from '#lib/server/scrobble';
 import { _loadProfilePageData, actions as usersProfileActions } from './+page.server';
 import { actions as shortProfileActions } from '../../@[identifier]/+page.server';
 import { _loadLikesPageData, actions as usersLikesActions } from './likes/+page.server';
@@ -403,5 +403,269 @@ describe('Profile & Likes session-authenticated form actions', () => {
 
 		emitDeleteSpy.mockRestore();
 		atDeleteSpy.mockRestore();
+	});
+});
+
+describe('Recent Spins search, date range, and jump-to-oldest filters', () => {
+	let filterActorId: string;
+	let filterOwnerLocals: App.Locals;
+
+	beforeAll(async () => {
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/filtertester',
+				handle: '@filtertester@fediscrobble.app',
+				displayName: 'Filter Tester',
+				isLocal: true
+			})
+			.returning();
+		filterActorId = actor.id;
+
+		const [account] = await db
+			.insert(localAccounts)
+			.values({
+				actorId: filterActorId,
+				username: 'filtertester',
+				instanceDomain: 'mastodon.social',
+				mastodonActorUri: 'https://mastodon.social/@filtertester',
+				accessToken: 'dummy-filter'
+			})
+			.returning();
+
+		filterOwnerLocals = {
+			user: { actor, account }
+		};
+
+		// Seed followers-only earliest spin (2021-01-01) to test visibility isolation on oldestListenAt
+		await recordScrobble(filterActorId, {
+			artistName: 'Secret Artist',
+			trackName: 'Followers Only Early',
+			albumName: 'Private Vault',
+			visibility: 'followers',
+			listenedAt: new Date('2021-01-01T10:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		// Seed 30 public Radiohead spins across 2024 to test filtered pagination & jump=oldest
+		for (let i = 0; i < 30; i += 1) {
+			const day = String(i < 15 ? i + 1 : i - 14).padStart(2, '0');
+			const month = i < 15 ? '03' : '06';
+			await recordScrobble(filterActorId, {
+				artistName: 'Radiohead',
+				trackName: `RH Track ${String(i).padStart(2, '0')}`,
+				albumName: i % 2 === 0 ? 'Kid A' : 'In Rainbows',
+				listenedAt: new Date(`2024-${month}-${day}T12:${String(i).padStart(2, '0')}:00Z`),
+				skipFederation: true,
+				skipStream: true
+			});
+		}
+
+		// Seed special character / diacritic / album / followers-only tracks
+		await recordScrobble(filterActorId, {
+			artistName: 'Björk',
+			trackName: 'Jóga',
+			albumName: 'Homogenic',
+			listenedAt: new Date('2023-05-15T15:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		await recordScrobble(filterActorId, {
+			artistName: 'Yard Act',
+			trackName: '100% Endurance',
+			albumName: 'The Overload',
+			listenedAt: new Date('2024-08-10T18:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		await recordScrobble(filterActorId, {
+			artistName: '100 gecs',
+			trackName: '1000 gecs intro',
+			albumName: '1000 gecs',
+			listenedAt: new Date('2024-08-11T18:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		await recordScrobble(filterActorId, {
+			artistName: 'Under_Score',
+			trackName: 'back\\slash',
+			albumName: 'Special_Chars',
+			listenedAt: new Date('2024-08-12T18:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		await recordScrobble(filterActorId, {
+			artistName: 'UnderXScore',
+			trackName: 'backXslash',
+			albumName: 'SpecialXChars',
+			listenedAt: new Date('2024-08-13T18:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		await recordScrobble(filterActorId, {
+			artistName: 'Radiohead',
+			trackName: 'Secret Followers Spin',
+			albumName: 'OK Computer',
+			visibility: 'followers',
+			listenedAt: new Date('2024-09-01T12:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+	});
+
+	it('filters by artist, track, album, and diacritic-normalized artist keys', async () => {
+		const byAlbum = await getProfileStats(filterActorId, 'all', { query: 'homogenic' });
+		expect(byAlbum.recentScrobbles).toHaveLength(1);
+		expect(byAlbum.recentScrobbles[0].artistName).toBe('Björk');
+
+		const byNormalizedArtist = await getProfileStats(filterActorId, 'all', { query: 'bjork' });
+		expect(byNormalizedArtist.recentScrobbles).toHaveLength(1);
+		expect(byNormalizedArtist.recentScrobbles[0].trackName).toBe('Jóga');
+
+		const byTrack = await getProfileStats(filterActorId, 'all', { query: 'RH Track 05' });
+		expect(byTrack.recentScrobbles).toHaveLength(1);
+		expect(byTrack.recentScrobbles[0].trackName).toBe('RH Track 05');
+	});
+
+	it('escapes SQLite LIKE wildcard characters (%, _, \\) literally', async () => {
+		expect(escapeLikePattern('100%_\\test')).toBe('100\\%\\_\\\\test');
+
+		const percentRes = await getProfileStats(filterActorId, 'all', { query: '100%' });
+		expect(percentRes.recentScrobbles.map((s) => s.trackName)).toEqual(['100% Endurance']);
+
+		const underscoreRes = await getProfileStats(filterActorId, 'all', { query: 'Under_Score' });
+		expect(underscoreRes.recentScrobbles.map((s) => s.artistName)).toEqual(['Under_Score']);
+
+		const backslashRes = await getProfileStats(filterActorId, 'all', { query: 'back\\slash' });
+		expect(backslashRes.recentScrobbles.map((s) => s.trackName)).toEqual(['back\\slash']);
+	});
+
+	it('enforces visibility on filtered queries, bounds, and oldestListenAt', async () => {
+		const anonStats = await getProfileStats(filterActorId, 'all', {
+			includeFollowersOnly: false,
+			query: 'Radiohead'
+		});
+		expect(anonStats.recentScrobbles.some((s) => s.trackName === 'Secret Followers Spin')).toBe(
+			false
+		);
+
+		const ownerStats = await getProfileStats(filterActorId, 'all', {
+			includeFollowersOnly: true,
+			query: 'Radiohead'
+		});
+		expect(ownerStats.recentScrobbles[0].trackName).toBe('Secret Followers Spin');
+
+		// Anonymous viewer's oldestListenAt must NOT leak the 2021 followers-only spin
+		const anonAll = await getProfileStats(filterActorId, 'all', { includeFollowersOnly: false });
+		expect(anonAll.recentPagination.oldestListenAt?.toISOString().slice(0, 10)).toBe('2023-05-15');
+
+		const ownerAll = await getProfileStats(filterActorId, 'all', { includeFollowersOnly: true });
+		expect(ownerAll.recentPagination.oldestListenAt?.toISOString().slice(0, 10)).toBe('2021-01-01');
+	});
+
+	it('supports inclusive from/to ISO dates and Unix timestamps and safely ignores malformed inputs', async () => {
+		const isoRange = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL(
+				'https://fediscrobble.app/users/filtertester?from=2024-08-10&to=2024-08-11&period=30d'
+			),
+			locals: anonLocals
+		});
+		expect(isoRange.period).toBe('30d');
+		expect(isoRange.filters.from).toBe('2024-08-10');
+		expect(isoRange.filters.to).toBe('2024-08-11');
+		expect(isoRange.filters.hasActiveFilters).toBe(true);
+		expect(isoRange.stats.recentScrobbles.map((s) => s.trackName)).toEqual([
+			'1000 gecs intro',
+			'100% Endurance'
+		]);
+
+		// Unix timestamps
+		const fromSec = Math.floor(new Date('2024-08-12T00:00:00Z').getTime() / 1000);
+		const toSec = Math.floor(new Date('2024-08-12T23:59:59Z').getTime() / 1000);
+		const unixRange = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL(`https://fediscrobble.app/@filtertester?from=${fromSec}&to=${toSec}`),
+			locals: anonLocals
+		});
+		expect(unixRange.filters.from).toBe('2024-08-12');
+		expect(unixRange.filters.fromParam).toBe(String(fromSec));
+		expect(unixRange.stats.recentScrobbles.map((s) => s.trackName)).toEqual(['back\\slash']);
+
+		// Malformed values ignored safely and q bounded to 100 chars
+		const longQ = 'a'.repeat(150);
+		const malformed = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL(
+				`https://fediscrobble.app/users/filtertester?from=2024-02-30&to=not-a-date&q=${longQ}`
+			),
+			locals: anonLocals
+		});
+		expect(malformed.filters.from).toBe('');
+		expect(malformed.filters.to).toBe('');
+		expect(malformed.filters.q).toHaveLength(100);
+		expect(malformed.stats.recentScrobbles).toHaveLength(0);
+	});
+
+	it('supports jump=oldest and filtered cursor pagination across 30 Radiohead spins', async () => {
+		const page1 = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?q=Radiohead'),
+			locals: anonLocals
+		});
+		expect(page1.stats.recentScrobbles).toHaveLength(25);
+		expect(page1.stats.recentPagination.hasOlder).toBe(true);
+		expect(page1.stats.recentPagination.hasNewer).toBe(false);
+		expect(page1.stats.recentPagination.isCursorActive).toBe(false);
+		expect(page1.stats.recentPagination.oldestListenAt?.toISOString().slice(0, 10)).toBe(
+			'2024-03-01'
+		);
+
+		// Jump directly to oldest matching spins
+		const oldestPage = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/@filtertester?q=Radiohead&jump=oldest'),
+			locals: anonLocals
+		});
+		expect(oldestPage.filters.jump).toBe('oldest');
+		expect(oldestPage.stats.recentScrobbles).toHaveLength(25);
+		// Reversed for display: newest of the oldest 25 first, very oldest last
+		expect(oldestPage.stats.recentScrobbles[24].trackName).toBe('RH Track 00');
+		expect(oldestPage.stats.recentScrobbles[0].trackName).toBe('RH Track 24');
+		expect(oldestPage.stats.recentPagination.hasOlder).toBe(false);
+		expect(oldestPage.stats.recentPagination.hasNewer).toBe(true);
+		expect(oldestPage.stats.recentPagination.isCursorActive).toBe(true);
+
+		// Stepping Newer from oldest page reaches the remaining 5 newest Radiohead spins
+		const newerFromOldest = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL(
+				`https://fediscrobble.app/@filtertester?q=Radiohead&min_ts=${oldestPage.stats.recentPagination.newerCursor}`
+			),
+			locals: anonLocals
+		});
+		expect(newerFromOldest.stats.recentScrobbles).toHaveLength(5);
+		expect(newerFromOldest.stats.recentScrobbles[0].trackName).toBe('RH Track 29');
+		expect(newerFromOldest.stats.recentScrobbles[4].trackName).toBe('RH Track 25');
+		expect(newerFromOldest.stats.recentPagination.hasNewer).toBe(false);
+		expect(newerFromOldest.stats.recentPagination.hasOlder).toBe(true);
+	});
+
+	it('supports jump_date navigating to spins on or before the end of that day', async () => {
+		const jumped = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?jump_date=2024-08-11'),
+			locals: filterOwnerLocals
+		});
+		expect(jumped.filters.jumpDate).toBe('2024-08-11');
+		expect(jumped.stats.recentPagination.isCursorActive).toBe(true);
+		expect(jumped.stats.recentScrobbles[0].trackName).toBe('1000 gecs intro');
+		expect(jumped.stats.recentScrobbles[1].trackName).toBe('100% Endurance');
 	});
 });
