@@ -5,6 +5,7 @@
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announcePolite } from '#lib/announcer.svelte';
 	import type { ActionData, PageData } from './$types';
 
@@ -530,8 +531,9 @@
 						{/if}
 					</p>
 				</div>
-				<button
-					type="button"
+				<ToggleButton
+					label="Pause live"
+					pressed={livePaused}
 					onclick={() => {
 						livePaused = !livePaused;
 						if (livePaused) {
@@ -541,11 +543,8 @@
 							announcePolite('Live stream resumed');
 						}
 					}}
-					aria-pressed={livePaused}
 					class="fs-btn-ghost px-3 py-1 text-xs"
-				>
-					{livePaused ? 'Resume live' : 'Pause live'}
-				</button>
+				/>
 			</div>
 
 			{#if liveFeed.length === 0}

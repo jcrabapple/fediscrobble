@@ -235,6 +235,19 @@ select.fs-input {
 	cursor: not-allowed;
 }
 
+.fs-btn-ghost[aria-pressed='true'],
+.fs-btn-ghost[aria-pressed='mixed'] {
+	border-color: color-mix(in oklab, var(--fs-accent) 65%, var(--fs-control-border));
+	background-color: color-mix(in oklab, var(--fs-accent) 14%, var(--fs-surface-raised));
+	color: var(--fs-accent);
+}
+
+.fs-btn-ghost[aria-pressed='true']:hover:not(:disabled),
+.fs-btn-ghost[aria-pressed='mixed']:hover:not(:disabled) {
+	border-color: var(--fs-accent);
+	background-color: color-mix(in oklab, var(--fs-accent) 20%, var(--fs-surface-raised));
+}
+
 .fs-btn-danger-ghost {
 	display: inline-flex;
 	align-items: center;
@@ -487,6 +500,11 @@ select.fs-input {
 	.fs-btn-ghost,
 	.fs-btn-danger-ghost {
 		border: 1px solid ButtonText;
+	}
+
+	.fs-btn-ghost[aria-pressed='true'],
+	.fs-btn-ghost[aria-pressed='mixed'] {
+		border: 2px solid Highlight;
 	}
 
 	.fs-tab[aria-selected='true']::after,

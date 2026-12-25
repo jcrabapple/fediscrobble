@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import type { ActionData, PageData } from './$types';
 
@@ -406,15 +407,17 @@
 					{@const followState = data.viewerFollow.state}
 					{@const profileLabel = data.profile.displayName || data.profile.username}
 					<div class="mt-3 flex flex-col items-start gap-1.5 sm:items-end">
-						<button
-							type="button"
-							disabled={followBusy}
-							aria-pressed={followState !== null}
-							aria-label={followState === 'accepted'
-								? `Unfollow ${profileLabel}`
+						<ToggleButton
+							label="Follow"
+							contextLabel={profileLabel}
+							pressed={followState === 'accepted'
+								? true
 								: followState === 'pending'
-									? `Cancel follow request for ${profileLabel}`
-									: `Follow ${profileLabel}`}
+									? 'mixed'
+									: false}
+							disabled={followBusy}
+							busy={followBusy}
+							aria-describedby={followState === 'pending' ? 'follow-status-note' : undefined}
 							title={followState === 'accepted'
 								? 'Click to unfollow'
 								: followState === 'pending'
@@ -424,17 +427,14 @@
 							class={followState === null
 								? 'fs-btn-primary !px-3.5 !py-1.5 !text-xs'
 								: 'fs-btn-ghost !px-3.5 !py-1.5 !text-xs'}
-						>
-							{#if followBusy}
-								{followState === null ? 'Following…' : 'Updating…'}
-							{:else if followState === 'accepted'}
-								Following
-							{:else if followState === 'pending'}
-								Requested
-							{:else}
-								Follow
-							{/if}
-						</button>
+						/>
+						{#if followState === 'pending'}
+							<p id="follow-status-note" class="fs-meta text-[var(--fs-muted)]">
+								Follow request pending
+							</p>
+						{:else if followState === 'accepted'}
+							<p class="fs-meta text-[var(--fs-accent)]">Following</p>
+						{/if}
 						{#if followError}
 							<p role="alert" class="fs-meta text-[var(--fs-danger)]">{followError}</p>
 						{/if}
@@ -959,20 +959,17 @@
 									>
 										<input type="hidden" name="scrobbleId" value={item.id} />
 										<input type="hidden" name="score" value={item.isLoved ? '0' : '1'} />
-										<button
+										<ToggleButton
 											type="submit"
+											label="Love"
+											contextLabel={`${item.trackName} by ${item.artistName}`}
+											pressed={item.isLoved}
 											disabled={lovingKey === item.id || deletingKey === item.id}
-											aria-pressed={item.isLoved}
-											aria-label={item.isLoved
-												? `Unlike ${item.trackName} by ${item.artistName}`
-												: `Love ${item.trackName} by ${item.artistName}`}
-											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs {item.isLoved
-												? '!border-[var(--fs-accent)]/60 !text-[var(--fs-accent)]'
-												: ''}"
+											busy={lovingKey === item.id}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 										>
-											<span aria-hidden="true">{item.isLoved ? '♥' : '♡'}</span>
-											<span>{item.isLoved ? 'Loved' : 'Love'}</span>
-										</button>
+											{#snippet icon()}{item.isLoved ? '♥' : '♡'}{/snippet}
+										</ToggleButton>
 									</form>
 
 									<button
