@@ -24,6 +24,7 @@
 	--fs-warm: #ff8a5b;
 	--fs-gold: #f7c95c;
 	--fs-danger: #ff7a8a;
+	--fs-danger-border: #b96474;
 
 	--fs-font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
 	--fs-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -254,7 +255,7 @@ select.fs-input {
 	justify-content: center;
 	min-block-size: 2rem;
 	border-radius: 0.5rem;
-	border: 1px solid var(--fs-line);
+	border: 1px solid var(--fs-danger-border);
 	background-color: color-mix(in oklab, var(--fs-surface-raised) 72%, transparent);
 	color: var(--fs-muted);
 	padding: 0.25rem 0.65rem;
@@ -269,7 +270,7 @@ select.fs-input {
 }
 
 .fs-btn-danger-ghost:hover:not(:disabled) {
-	border-color: color-mix(in oklab, var(--fs-danger) 50%, var(--fs-line));
+	border-color: var(--fs-danger);
 	background-color: color-mix(in oklab, var(--fs-danger) 12%, transparent);
 	color: var(--fs-danger);
 }
