@@ -793,6 +793,11 @@ export interface RecentPagination {
 	olderCursor: number | null;
 	newerCursor: number | null;
 	isCursorActive: boolean;
+	oldestListenAt: Date | null;
+}
+
+export function escapeLikePattern(raw: string): string {
+	return raw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 }
 
 export async function getProfileStats(
@@ -803,6 +808,10 @@ export async function getProfileStats(
 		maxTs?: number | null;
 		minTs?: number | null;
 		recentLimit?: number;
+		query?: string | null;
+		fromDate?: Date | null;
+		toDate?: Date | null;
+		jumpOldest?: boolean;
 	}
 ) {
 	const now = new Date();
@@ -835,8 +844,51 @@ export async function getProfileStats(
 		typeof options?.minTs === 'number' && Number.isFinite(options.minTs) && options.minTs > 0
 			? Math.floor(options.minTs)
 			: null;
+	const rawQuery = typeof options?.query === 'string' ? options.query.trim().slice(0, 100) : '';
+	const fromDate =
+		options?.fromDate instanceof Date && Number.isFinite(options.fromDate.getTime())
+			? options.fromDate
+			: null;
+	const toDate =
+		options?.toDate instanceof Date && Number.isFinite(options.toDate.getTime())
+			? options.toDate
+			: null;
 
-	const recentConditions = [visibilityClause];
+	// Scope by actorId, visibility, and time bounds first to leverage
+	// scrobbles_actor_vis_time_idx and scrobbles_actor_vis_artist_time_idx.
+	const filterConditions = [visibilityClause];
+	if (fromDate !== null) {
+		filterConditions.push(gte(scrobbles.listenedAt, fromDate));
+	}
+	if (toDate !== null) {
+		filterConditions.push(lte(scrobbles.listenedAt, toDate));
+	}
+	if (rawQuery.length > 0) {
+		const likePattern = `%${escapeLikePattern(rawQuery.toLowerCase())}%`;
+		const textMatchers = [
+			sql`lower(${scrobbles.artistName}) LIKE ${likePattern} ESCAPE '\\'`,
+			sql`lower(${scrobbles.trackName}) LIKE ${likePattern} ESCAPE '\\'`,
+			sql`lower(${scrobbles.albumName}) LIKE ${likePattern} ESCAPE '\\'`
+		];
+		if (!/[%_\\]/.test(rawQuery)) {
+			const normalizedQuery = normalizeKeyPart(rawQuery);
+			if (normalizedQuery.length > 0) {
+				const normalizedPattern = `%${escapeLikePattern(normalizedQuery)}%`;
+				textMatchers.unshift(
+					eq(scrobbles.normalizedArtistKey, normalizedQuery),
+					sql`${scrobbles.normalizedArtistKey} LIKE ${normalizedPattern} ESCAPE '\\'`
+				);
+			}
+		}
+		const searchClause = or(...textMatchers);
+		if (searchClause) {
+			filterConditions.push(searchClause);
+		}
+	}
+
+	const filterClause = and(...filterConditions);
+
+	const recentConditions = [...filterConditions];
 	if (maxTs !== null) {
 		// Exclusive upper bound (< max_ts seconds), aligned with getLbUserListens
 		recentConditions.push(lte(scrobbles.listenedAt, new Date(maxTs * 1000 - 1)));
@@ -847,6 +899,8 @@ export async function getProfileStats(
 	}
 
 	const isForwardFromMinTs = minTs !== null && maxTs === null;
+	const isJumpOldest = Boolean(options?.jumpOldest) && maxTs === null && minTs === null;
+	const isAscending = isForwardFromMinTs || isJumpOldest;
 
 	const [current] = await db
 		.select()
@@ -879,8 +933,8 @@ export async function getProfileStats(
 			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 			.where(and(...recentConditions))
 			.orderBy(
-				isForwardFromMinTs ? asc(scrobbles.listenedAt) : desc(scrobbles.listenedAt),
-				isForwardFromMinTs ? asc(scrobbles.id) : desc(scrobbles.id)
+				isAscending ? asc(scrobbles.listenedAt) : desc(scrobbles.listenedAt),
+				isAscending ? asc(scrobbles.id) : desc(scrobbles.id)
 			)
 			.limit(recentLimit),
 		db
@@ -889,11 +943,11 @@ export async function getProfileStats(
 				oldest: sql<number | null>`min(${scrobbles.listenedAt})`
 			})
 			.from(scrobbles)
-			.where(visibilityClause)
+			.where(filterClause)
 			.then((r) => r[0] ?? { latest: null, oldest: null })
 	]);
 
-	const orderedRecent = isForwardFromMinTs ? [...rawRecent].reverse() : rawRecent;
+	const orderedRecent = isAscending ? [...rawRecent].reverse() : rawRecent;
 
 	const trackKeys = [...new Set(orderedRecent.map((item) => item.normalizedTrackKey))];
 	const lovedKeySet = new Set<string>();
@@ -936,7 +990,8 @@ export async function getProfileStats(
 		hasNewer,
 		olderCursor: hasOlder ? oldestOnPageSec : null,
 		newerCursor: hasNewer ? newestOnPageSec : null,
-		isCursorActive: maxTs !== null || minTs !== null
+		isCursorActive: maxTs !== null || minTs !== null || isJumpOldest,
+		oldestListenAt: oldestMs !== null ? new Date(oldestMs) : null
 	};
 
 	const topArtists = await db
