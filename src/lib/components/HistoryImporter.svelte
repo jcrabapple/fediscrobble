@@ -1,5 +1,12 @@
 <script lang="ts">
 	import { beforeNavigate } from '$app/navigation';
+	import { announcePolite } from '#lib/announcer.svelte';
+	import {
+		formatImportReadinessAnnouncement,
+		IMPORT_SOURCE_TABS,
+		resolveImportTabKeydown,
+		type ImportMode
+	} from '#lib/history-importer-a11y';
 	import {
 		buildImportBatches,
 		DEFAULT_IMPORT_BATCH_SIZE,
@@ -12,7 +19,6 @@
 	} from '#lib/import-parsers';
 
 	type Visibility = 'public' | 'unlisted' | 'followers';
-	type ImportMode = 'files' | 'api';
 	type RunState = 'idle' | 'parsing' | 'running' | 'paused' | 'completed' | 'cancelled';
 
 	interface Props {
@@ -205,6 +211,14 @@
 					text: 'No valid plays were found in the selected file(s). Check the format selector or validation details below.',
 					isError: true
 				};
+			} else {
+				announcePolite(
+					formatImportReadinessAnnouncement({
+						playCount: allListens.length,
+						batchCount: parsedBatches.length,
+						skippedCount: skipped
+					})
+				);
 			}
 		} catch (err) {
 			runState = 'idle';
@@ -510,6 +524,21 @@
 		}
 	}
 
+	function selectImportMode(mode: ImportMode) {
+		if (isRunning) return;
+		importMode = mode;
+		resetRunProgress();
+	}
+
+	function handleImportTabKeydown(e: KeyboardEvent, index: number) {
+		const nextIndex = resolveImportTabKeydown(e.key, index, IMPORT_SOURCE_TABS.length, isRunning);
+		if (nextIndex === null) return;
+		e.preventDefault();
+		const next = IMPORT_SOURCE_TABS[nextIndex];
+		selectImportMode(next.id);
+		document.getElementById(`import-source-tab-${next.id}`)?.focus();
+	}
+
 	function clearSelection() {
 		selectedFiles = [];
 		detectedFormats = [];
@@ -531,193 +560,194 @@
 	</p>
 
 	<div class="fs-tablist mt-4" role="tablist" aria-label="Import source">
-		<button
-			type="button"
-			role="tab"
-			aria-selected={importMode === 'files'}
-			disabled={isRunning}
-			onclick={() => {
-				if (isRunning) return;
-				importMode = 'files';
-				resetRunProgress();
-			}}
-			class="fs-tab"
-		>
-			Archive files
-		</button>
-		<button
-			type="button"
-			role="tab"
-			aria-selected={importMode === 'api'}
-			disabled={isRunning}
-			onclick={() => {
-				if (isRunning) return;
-				importMode = 'api';
-				resetRunProgress();
-			}}
-			class="fs-tab"
-		>
-			Last.fm username API
-		</button>
+		{#each IMPORT_SOURCE_TABS as tab, idx (tab.id)}
+			<button
+				type="button"
+				role="tab"
+				id={`import-source-tab-${tab.id}`}
+				aria-selected={importMode === tab.id}
+				aria-controls="import-source-panel"
+				tabindex={importMode === tab.id ? 0 : -1}
+				disabled={isRunning}
+				onclick={() => selectImportMode(tab.id)}
+				onkeydown={(e) => handleImportTabKeydown(e, idx)}
+				class="fs-tab"
+			>
+				{tab.label}
+			</button>
+		{/each}
 	</div>
 
-	<form onsubmit={handleSubmit} class="mt-4 space-y-3">
-		{#if importMode === 'files'}
-			<div>
-				<label
-					for="import-format-select"
-					class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
-				>
-					Archive format
-				</label>
-				<select
-					id="import-format-select"
-					bind:value={selectedFormat}
-					disabled={isRunning}
-					onchange={handleFormatChange}
-					class="fs-input w-full"
-				>
-					<option value="auto">Auto-detect format (recommended)</option>
-					<option value="lastfm-csv">Last.fm CSV</option>
-					<option value="listenbrainz">ListenBrainz JSON / JSONL</option>
-					<option value="spotify">Spotify Extended Streaming History JSON</option>
-					<option value="panoscrobbler">PanoScrobbler JSON / JSONL</option>
-					<option value="maloja">Maloja JSON</option>
-				</select>
-			</div>
+	<div
+		id="import-source-panel"
+		role="tabpanel"
+		aria-labelledby={`import-source-tab-${importMode}`}
+		tabindex="0"
+		class="mt-4"
+	>
+		<form onsubmit={handleSubmit} class="space-y-3">
+			{#if importMode === 'files'}
+				<div>
+					<label
+						for="import-format-select"
+						class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
+					>
+						Archive format
+					</label>
+					<select
+						id="import-format-select"
+						bind:value={selectedFormat}
+						disabled={isRunning}
+						onchange={handleFormatChange}
+						class="fs-input w-full"
+					>
+						<option value="auto">Auto-detect format (recommended)</option>
+						<option value="lastfm-csv">Last.fm CSV</option>
+						<option value="listenbrainz">ListenBrainz JSON / JSONL</option>
+						<option value="spotify">Spotify Extended Streaming History JSON</option>
+						<option value="panoscrobbler">PanoScrobbler JSON / JSONL</option>
+						<option value="maloja">Maloja JSON</option>
+					</select>
+				</div>
 
-			<div>
-				<label
-					for="history-archive-files"
-					class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
-				>
-					Export file(s)
-				</label>
-				<input
-					id="history-archive-files"
-					bind:this={fileInputEl}
-					type="file"
-					multiple
-					disabled={isRunning}
-					accept=".csv,.json,.jsonl,.listens,text/csv,application/json"
-					onchange={handleFileChange}
-					class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
-				/>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Select one or multiple files (e.g. multi-year Spotify JSON parts). No 10 MB or 10,000-row
-					limit.
-				</p>
-			</div>
+				<div>
+					<label
+						for="history-archive-files"
+						class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
+					>
+						Export file(s)
+					</label>
+					<input
+						id="history-archive-files"
+						bind:this={fileInputEl}
+						type="file"
+						multiple
+						disabled={isRunning}
+						accept=".csv,.json,.jsonl,.listens,text/csv,application/json"
+						onchange={handleFileChange}
+						class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
+					/>
+					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+						Select one or multiple files (e.g. multi-year Spotify JSON parts). No 10 MB or
+						10,000-row limit.
+					</p>
+				</div>
 
-			{#if selectedFiles.length > 0 && runState !== 'parsing'}
-				<div
-					class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-sm"
-				>
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<span class="fs-meta font-medium text-[var(--fs-ink)]">
-							{selectedFiles.length === 1
-								? selectedFiles[0].name
-								: `${selectedFiles.length} files selected`}
-						</span>
-						{#if detectedFormats.length > 0}
-							<span class="fs-meta text-[var(--fs-accent)]">
-								{detectedFormats.map((f) => IMPORT_FORMAT_LABELS[f]).join(', ')}
+				{#if selectedFiles.length > 0 && runState !== 'parsing'}
+					<div
+						class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-sm"
+					>
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<span class="fs-meta font-medium text-[var(--fs-ink)]">
+								{selectedFiles.length === 1
+									? selectedFiles[0].name
+									: `${selectedFiles.length} files selected`}
 							</span>
-						{/if}
+							{#if detectedFormats.length > 0}
+								<span class="fs-meta text-[var(--fs-accent)]">
+									{detectedFormats.map((f) => IMPORT_FORMAT_LABELS[f]).join(', ')}
+								</span>
+							{/if}
+						</div>
+						<p class="fs-meta fs-tabular mt-1 text-[var(--fs-muted)]">
+							Ready: <strong class="text-[var(--fs-ink)]">
+								{totalParsedListens.toLocaleString()}
+							</strong>
+							valid plays in {parsedBatches.length}
+							{parsedBatches.length === 1 ? 'batch' : 'batches'}{#if parseSkipped > 0}
+								· <span class="text-[var(--fs-gold)]">
+									{parseSkipped.toLocaleString()} malformed/non-music skipped
+								</span>
+							{/if}.
+						</p>
 					</div>
-					<p class="fs-meta fs-tabular mt-1 text-[var(--fs-muted)]">
-						Ready: <strong class="text-[var(--fs-ink)]">
-							{totalParsedListens.toLocaleString()}
-						</strong>
-						valid plays in {parsedBatches.length}
-						{parsedBatches.length === 1 ? 'batch' : 'batches'}{#if parseSkipped > 0}
-							· <span class="text-[var(--fs-gold)]">
-								{parseSkipped.toLocaleString()} malformed/non-music skipped
-							</span>
-						{/if}.
+				{/if}
+			{:else}
+				<div>
+					<label
+						for="lastfm-api-user"
+						class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
+					>
+						Last.fm username
+					</label>
+					<input
+						id="lastfm-api-user"
+						type="text"
+						bind:value={lastfmUsername}
+						disabled={isRunning}
+						required
+						placeholder="your_lastfm_username"
+						class="fs-input w-full"
+					/>
+				</div>
+				<div>
+					<label for="lastfm-api-key" class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]">
+						Last.fm API key (optional if set on server)
+					</label>
+					<input
+						id="lastfm-api-key"
+						type="password"
+						bind:value={lastfmApiKey}
+						disabled={isRunning}
+						placeholder="Optional Last.fm API key"
+						class="fs-input w-full"
+					/>
+					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+						Fetches your complete Last.fm history page by page with automatic rate-limit backoff.
 					</p>
 				</div>
 			{/if}
-		{:else}
-			<div>
-				<label for="lastfm-api-user" class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]">
-					Last.fm username
-				</label>
-				<input
-					id="lastfm-api-user"
-					type="text"
-					bind:value={lastfmUsername}
-					disabled={isRunning}
-					required
-					placeholder="your_lastfm_username"
-					class="fs-input w-full"
-				/>
-			</div>
-			<div>
-				<label for="lastfm-api-key" class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]">
-					Last.fm API key (optional if set on server)
-				</label>
-				<input
-					id="lastfm-api-key"
-					type="password"
-					bind:value={lastfmApiKey}
-					disabled={isRunning}
-					placeholder="Optional Last.fm API key"
-					class="fs-input w-full"
-				/>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Fetches your complete Last.fm history page by page with automatic rate-limit backoff.
-				</p>
-			</div>
-		{/if}
 
-		<div>
-			<label for="import-visibility" class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]">
-				Visibility for imported plays
-			</label>
-			<select
-				id="import-visibility"
-				bind:value={visibility}
-				disabled={isRunning}
-				class="fs-input w-full"
-			>
-				<option value="public">Public (profile &amp; public stats; never federated)</option>
-				<option value="unlisted">Unlisted (profile only; never federated)</option>
-				<option value="followers">Followers-only (private stats; never federated)</option>
-			</select>
-		</div>
-
-		<div class="flex flex-wrap items-center gap-2.5 pt-1">
-			{#if runState === 'paused'}
-				<button type="button" onclick={handleRetry} class="fs-btn-primary">
-					{importMode === 'files'
-						? `Retry batch ${nextBatchIndex + 1}`
-						: `Retry page ${apiCurrentPage}`}
-				</button>
-				<button type="button" onclick={clearSelection} class="fs-btn-ghost"> Reset </button>
-			{:else if isRunning}
-				<button type="button" onclick={cancelImport} class="fs-btn-ghost text-[var(--fs-danger)]">
-					Cancel import
-				</button>
-			{:else}
-				<button
-					type="submit"
-					disabled={importMode === 'files' && parsedBatches.length === 0}
-					class="fs-btn-primary"
+			<div>
+				<label
+					for="import-visibility"
+					class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
 				>
-					{importMode === 'files' ? 'Start archive import' : 'Start Last.fm API import'}
-				</button>
-				{#if importMode === 'files' && selectedFiles.length > 0}
-					<button type="button" onclick={clearSelection} class="fs-btn-ghost"> Clear </button>
+					Visibility for imported plays
+				</label>
+				<select
+					id="import-visibility"
+					bind:value={visibility}
+					disabled={isRunning}
+					class="fs-input w-full"
+				>
+					<option value="public">Public (profile &amp; public stats; never federated)</option>
+					<option value="unlisted">Unlisted (profile only; never federated)</option>
+					<option value="followers">Followers-only (private stats; never federated)</option>
+				</select>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2.5 pt-1">
+				{#if runState === 'paused'}
+					<button type="button" onclick={handleRetry} class="fs-btn-primary">
+						{importMode === 'files'
+							? `Retry batch ${nextBatchIndex + 1}`
+							: `Retry page ${apiCurrentPage}`}
+					</button>
+					<button type="button" onclick={clearSelection} class="fs-btn-ghost"> Reset </button>
+				{:else if isRunning}
+					<button type="button" onclick={cancelImport} class="fs-btn-ghost text-[var(--fs-danger)]">
+						Cancel import
+					</button>
+				{:else}
+					<button
+						type="submit"
+						disabled={importMode === 'files' && parsedBatches.length === 0}
+						class="fs-btn-primary"
+					>
+						{importMode === 'files' ? 'Start archive import' : 'Start Last.fm API import'}
+					</button>
+					{#if importMode === 'files' && selectedFiles.length > 0}
+						<button type="button" onclick={clearSelection} class="fs-btn-ghost"> Clear </button>
+					{/if}
 				{/if}
-			{/if}
-		</div>
-	</form>
+			</div>
+		</form>
+	</div>
 
 	{#if runState !== 'idle' || importedCount > 0 || duplicateCount > 0 || serverInvalidCount > 0}
 		<div
 			class="mt-4 space-y-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-4"
-			aria-live="polite"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<span class="fs-meta font-medium text-[var(--fs-ink)]">
@@ -746,6 +776,7 @@
 				aria-valuemin={0}
 				aria-valuemax={100}
 				aria-valuenow={progressPercent}
+				aria-valuetext={progressLabel || undefined}
 				class="h-2 w-full overflow-hidden rounded-full bg-[var(--fs-line)]"
 			>
 				<div
