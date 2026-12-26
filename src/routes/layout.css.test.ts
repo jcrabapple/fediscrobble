@@ -74,8 +74,11 @@ describe('layout.css destructive ghost button contrast', () => {
 		);
 		expect(hoverBlock?.[1]).toContain('color: var(--fs-danger);');
 
+		const focusRing = extractRootToken(layoutCss, '--fs-focus-ring');
+		expect(focusRing).toBe('var(--fs-accent)');
+
 		const focusBlock = layoutCss.match(/:where\([^)]*\):focus-visible\s*\{([\s\S]*?)\}/);
-		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-accent);');
+		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-focus-ring);');
 
 		const forcedColorsBlock = layoutCss.match(
 			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
@@ -124,6 +127,17 @@ describe('layout.css destructive ghost button contrast', () => {
 		expect(contrastRatio(accent, surface)).toBeGreaterThanOrEqual(3.0);
 		expect(contrastRatio(accent, panel)).toBeGreaterThanOrEqual(3.0);
 		expect(contrastRatio(accent, bg)).toBeGreaterThanOrEqual(3.0);
+	});
+
+	it('meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) for light-surface --fs-focus-ring override (#0f766e)', () => {
+		const lightFocusRing = parseHex('#0f766e');
+		const slate50 = parseHex('#f8fafc');
+		const teal50 = parseHex('#f0fdfa');
+		const white = parseHex('#ffffff');
+
+		expect(contrastRatio(lightFocusRing, slate50)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(lightFocusRing, teal50)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(lightFocusRing, white)).toBeGreaterThanOrEqual(3.0);
 	});
 });
 

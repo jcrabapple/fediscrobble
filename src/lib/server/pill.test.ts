@@ -9,6 +9,7 @@ import {
 import {
 	FediScrobbleClient,
 	discoverFediScrobbleProfile,
+	registerFediScrobblePillElement,
 	shouldShowPostListeningPill
 } from '../../../packages/fediscrobble-pill/index';
 
@@ -394,5 +395,141 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		const jsUrl = new URL('../../../static/sdk/fediscrobble-pill.js', import.meta.url).href;
 		const jsMod = (await import(/* @vite-ignore */ jsUrl)) as Record<string, unknown>;
 		expect(Object.keys(jsMod).sort()).toEqual(Object.keys(tsMod).sort());
+	});
+
+	it('renders <fediscrobble-pill> live and post-time anchors without aria-label so visible text provides the accessible name', async () => {
+		class MockShadowRoot {
+			innerHTML = '';
+			querySelector() {
+				return null;
+			}
+		}
+
+		class MockHTMLElement {
+			hidden = false;
+			isConnected = false;
+			private attrs = new Map<string, string>();
+			shadowRoot: MockShadowRoot | null = null;
+
+			attachShadow() {
+				this.shadowRoot = new MockShadowRoot();
+				return this.shadowRoot;
+			}
+			getAttribute(name: string) {
+				return this.attrs.get(name) ?? null;
+			}
+			hasAttribute(name: string) {
+				return this.attrs.has(name);
+			}
+			setAttribute(name: string, value: string) {
+				this.attrs.set(name, value);
+			}
+		}
+
+		const registry = new Map<string, new () => MockHTMLElement & { connectedCallback(): void }>();
+		const mockCustomElements = {
+			get(name: string) {
+				return registry.get(name);
+			},
+			define(name: string, ctor: new () => MockHTMLElement & { connectedCallback(): void }) {
+				registry.set(name, ctor);
+			}
+		};
+
+		vi.stubGlobal('HTMLElement', MockHTMLElement);
+		vi.stubGlobal('customElements', mockCustomElements);
+
+		try {
+			const mockFetch = vi.fn<typeof fetch>((input) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.includes('/now-playing')) {
+					return Promise.resolve(
+						new Response(
+							JSON.stringify({
+								playing: true,
+								track: 'Windowlicker',
+								artist: 'Aphex Twin',
+								album: 'Windowlicker EP',
+								cover_url: 'https://cdn.example.test/cover.jpg',
+								url: 'https://fediscrobble.app/users/pilluser'
+							}),
+							{ status: 200, headers: { 'Content-Type': 'application/json' } }
+						)
+					);
+				}
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							matched: true,
+							live: false,
+							track: 'Roygbiv',
+							artist: 'Boards of Canada',
+							album: 'Music Has the Right to Children',
+							cover_url: null,
+							url: 'https://fediscrobble.app/users/pilluser',
+							listened_at: '2026-12-08T15:00:00Z',
+							delta_seconds: 60
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					)
+				);
+			});
+
+			const client = new FediScrobbleClient({ fetchImpl: mockFetch, batchDelayMs: 1 });
+			const tagName = 'fediscrobble-pill-a11y-test';
+			registerFediScrobblePillElement(tagName, client);
+
+			const PillCtor = registry.get(tagName);
+			expect(PillCtor).toBeDefined();
+
+			const extractVisibleAnchorText = (html: string): string => {
+				const anchorMatch = html.match(/<a\b[^>]*>([\s\S]*?)<\/a>/);
+				expect(anchorMatch).not.toBeNull();
+				// Strip aria-hidden elements and HTML tags to mirror accessible name computation
+				const withoutHidden = anchorMatch![1].replace(
+					/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/g,
+					''
+				);
+				return withoutHidden
+					.replace(/<[^>]+>/g, '')
+					.replace(/\s+/g, ' ')
+					.trim();
+			};
+
+			// 1. Live Now Playing pill
+			const liveEl = new PillCtor!();
+			liveEl.setAttribute('origin', 'https://fediscrobble.app');
+			liveEl.setAttribute('handle', 'pilluser');
+			liveEl.isConnected = true;
+			liveEl.connectedCallback();
+			await vi.waitFor(() => {
+				expect(liveEl.shadowRoot?.innerHTML).toContain('<a');
+			});
+
+			const liveHtml = liveEl.shadowRoot!.innerHTML;
+			expect(liveHtml).not.toMatch(/\baria-label\s*=/);
+			expect(liveHtml).toContain('alt=""');
+			expect(liveHtml).toContain('<span class="live-dot" aria-hidden="true"></span>');
+			expect(extractVisibleAnchorText(liveHtml)).toBe('Listening now · Aphex Twin — Windowlicker');
+
+			// 2. Post-time pill (with ts attribute)
+			const postEl = new PillCtor!();
+			postEl.setAttribute('origin', 'https://fediscrobble.app');
+			postEl.setAttribute('handle', 'pilluser');
+			postEl.setAttribute('ts', '2026-12-08T15:01:00Z');
+			postEl.isConnected = true;
+			postEl.connectedCallback();
+			await vi.waitFor(() => {
+				expect(postEl.shadowRoot?.innerHTML).toContain('<a');
+			});
+
+			const postHtml = postEl.shadowRoot!.innerHTML;
+			expect(postHtml).not.toMatch(/\baria-label\s*=/);
+			expect(postHtml).toContain('<span class="note" aria-hidden="true">&#9835;</span>');
+			expect(extractVisibleAnchorText(postHtml)).toBe('Listening to: Boards of Canada — Roygbiv');
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
