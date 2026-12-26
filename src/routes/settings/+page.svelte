@@ -2,6 +2,8 @@
 	import { invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import ActionButton from '#lib/components/ActionButton.svelte';
+	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
@@ -58,12 +60,14 @@
 	let atAppPassword = $state('');
 	let atSyncOutbound = $state(false);
 	let atSyncInbound = $state(true);
-	let atSaving = $state(false);
+	let atPendingAction = $state<'save' | 'sync' | 'disconnect' | null>(null);
+	let atBusy = $derived(atPendingAction !== null);
 	let atStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	let akaInput = $state('');
 	let moveTargetInput = $state('');
-	let migrationSaving = $state(false);
+	let migrationPendingAction = $state<'aka' | 'move' | 'cancel' | null>(null);
+	let migrationBusy = $derived(migrationPendingAction !== null);
 	let migrationStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	// Confirmation dialog state
@@ -330,7 +334,8 @@
 
 	async function saveAtProtoBridge(e: SubmitEvent) {
 		e.preventDefault();
-		atSaving = true;
+		if (atPendingAction !== null) return;
+		atPendingAction = 'save';
 		atStatus = null;
 		try {
 			const res = await fetch('/api/mirrors/atproto', {
@@ -358,12 +363,13 @@
 		} catch (err) {
 			atStatus = { text: err instanceof Error ? err.message : 'Network error', isError: true };
 		} finally {
-			atSaving = false;
+			atPendingAction = null;
 		}
 	}
 
 	async function syncAtProtoNow() {
-		atSaving = true;
+		if (atPendingAction !== null) return;
+		atPendingAction = 'sync';
 		atStatus = null;
 		try {
 			const res = await fetch('/api/mirrors/atproto/sync', { method: 'POST' });
@@ -380,7 +386,7 @@
 		} catch (err) {
 			atStatus = { text: err instanceof Error ? err.message : 'Sync error', isError: true };
 		} finally {
-			atSaving = false;
+			atPendingAction = null;
 		}
 	}
 
@@ -390,7 +396,8 @@
 			body: 'This removes your saved ATProto handle and encrypted App Password from FediScrobble. Already-imported plays stay in your history.',
 			confirmLabel: 'Disconnect bridge',
 			onConfirm: async () => {
-				atSaving = true;
+				if (atPendingAction !== null) return;
+				atPendingAction = 'disconnect';
 				atStatus = null;
 				try {
 					const res = await fetch('/api/mirrors/atproto', { method: 'DELETE' });
@@ -408,14 +415,15 @@
 						isError: true
 					};
 				} finally {
-					atSaving = false;
+					atPendingAction = null;
 				}
 			}
 		});
 	}
 
 	async function saveAlsoKnownAs() {
-		migrationSaving = true;
+		if (migrationPendingAction !== null) return;
+		migrationPendingAction = 'aka';
 		migrationStatus = null;
 		try {
 			const uris = akaInput
@@ -443,7 +451,7 @@
 				isError: true
 			};
 		} finally {
-			migrationSaving = false;
+			migrationPendingAction = null;
 		}
 	}
 
@@ -455,7 +463,8 @@
 			body: `This sends an irreversible Move activity to all remote followers telling their servers to unfollow you here and follow ${target}. Make sure the target account lists your current actor URI in its alsoKnownAs first.`,
 			confirmLabel: 'Broadcast Move',
 			onConfirm: async () => {
-				migrationSaving = true;
+				if (migrationPendingAction !== null) return;
+				migrationPendingAction = 'move';
 				migrationStatus = null;
 				try {
 					const res = await fetch('/api/settings/migration', {
@@ -483,14 +492,15 @@
 						isError: true
 					};
 				} finally {
-					migrationSaving = false;
+					migrationPendingAction = null;
 				}
 			}
 		});
 	}
 
 	async function cancelMove() {
-		migrationSaving = true;
+		if (migrationPendingAction !== null) return;
+		migrationPendingAction = 'cancel';
 		migrationStatus = null;
 		try {
 			const res = await fetch('/api/settings/migration', {
@@ -510,7 +520,7 @@
 				isError: true
 			};
 		} finally {
-			migrationSaving = false;
+			migrationPendingAction = null;
 		}
 	}
 </script>
@@ -673,14 +683,15 @@
 						<code>Update</code> to followers.
 					</p>
 					<div class="mt-4">
-						<button
+						<ActionButton
 							type="button"
-							disabled={syncingProfile}
+							pending={syncingProfile}
+							pendingLabel="Syncing…"
 							onclick={syncMastodonProfile}
 							class="fs-btn-ghost min-h-10 w-full sm:w-auto"
 						>
-							{syncingProfile ? 'Syncing…' : `Sync from ${data.account.instanceDomain}`}
-						</button>
+							Sync from {data.account.instanceDomain}
+						</ActionButton>
 					</div>
 					{#if syncStatus}
 						<p
@@ -738,18 +749,15 @@
 						/>
 					</div>
 
-					<button
+					<ActionButton
 						type="button"
-						disabled={generatingToken}
+						pending={generatingToken}
+						pendingLabel="Generating…"
 						onclick={handleTokenButtonClick}
 						class="fs-btn-primary min-h-11 w-full shrink-0 text-[0.875rem] sm:w-auto"
 					>
-						{generatingToken
-							? 'Generating…'
-							: data.account.hasScrobbleToken
-								? 'Rotate scrobble token'
-								: 'Generate scrobble token'}
-					</button>
+						{data.account.hasScrobbleToken ? 'Rotate scrobble token' : 'Generate scrobble token'}
+					</ActionButton>
 				</div>
 
 				{#if tokenStatus}
@@ -861,11 +869,9 @@
 			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 lg:grid-cols-12"
 		>
 			<div class="min-w-0 lg:col-span-6">
-				<img
+				<CollagePreview
 					src={collageImageUrl}
 					alt={`${collageSize}x${collageSize} top albums collage for ${data.account.handle}`}
-					class="w-full rounded-xl border border-[var(--fs-line)]"
-					loading="lazy"
 				/>
 			</div>
 			<div class="min-w-0 space-y-6 lg:col-span-6">
@@ -922,14 +928,15 @@
 					</div>
 
 					<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
-						<button
+						<ActionButton
 							type="button"
-							disabled={postingCollage}
+							pending={postingCollage}
+							pendingLabel="Publishing…"
 							onclick={postCollage}
 							class="fs-btn-primary min-h-10 w-full text-[0.875rem] sm:w-auto"
 						>
-							{postingCollage ? 'Publishing…' : 'Post collage to Fediverse'}
-						</button>
+							Post collage to Fediverse
+						</ActionButton>
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
 						<a
 							href={collageImageUrl}
@@ -983,14 +990,15 @@
 									<option value={5}>5x5</option>
 								</select>
 							</label>
-							<button
+							<ActionButton
 								type="button"
-								disabled={digestSaving}
+								pending={digestSaving}
+								pendingLabel="Saving…"
 								onclick={saveWeeklyDigest}
 								class="fs-btn-ghost min-h-10"
 							>
 								Save schedule
-							</button>
+							</ActionButton>
 						</div>
 					</div>
 					{#if digestStatus}
@@ -1245,30 +1253,36 @@
 						</label>
 					</div>
 					<div class="flex flex-wrap items-center gap-2.5 pt-1">
-						<button
+						<ActionButton
 							type="submit"
-							disabled={atSaving}
+							pending={atPendingAction === 'save'}
+							pendingLabel="Saving…"
+							disabled={atBusy}
 							class="fs-btn-primary min-h-10 text-[0.875rem]"
 						>
 							Save bridge
-						</button>
+						</ActionButton>
 						{#if data.atprotoMirror}
-							<button
+							<ActionButton
 								type="button"
-								disabled={atSaving}
+								pending={atPendingAction === 'sync'}
+								pendingLabel="Syncing…"
+								disabled={atBusy}
 								onclick={syncAtProtoNow}
 								class="fs-btn-ghost min-h-10"
 							>
 								Sync now
-							</button>
-							<button
+							</ActionButton>
+							<ActionButton
 								type="button"
-								disabled={atSaving}
+								pending={atPendingAction === 'disconnect'}
+								pendingLabel="Disconnecting…"
+								disabled={atBusy}
 								onclick={confirmDisconnectAtProto}
 								class="fs-btn-danger-ghost min-h-10 px-3 text-[0.8125rem]"
 							>
 								Disconnect
-							</button>
+							</ActionButton>
 						{/if}
 					</div>
 				</form>
@@ -1308,14 +1322,16 @@
 						bind:value={akaInput}
 						placeholder="https://old.scrobble.example/users/you"
 						class="fs-input mt-1.5 w-full"></textarea>
-					<button
+					<ActionButton
 						type="button"
-						disabled={migrationSaving}
+						pending={migrationPendingAction === 'aka'}
+						pendingLabel="Saving…"
+						disabled={migrationBusy}
 						onclick={saveAlsoKnownAs}
 						class="fs-btn-ghost mt-2.5 min-h-9"
 					>
 						Save aliases
-					</button>
+					</ActionButton>
 				</div>
 
 				<div class="border-t border-[var(--fs-line)] pt-5">
@@ -1330,24 +1346,28 @@
 							placeholder="https://new.scrobble.example/users/you"
 							class="fs-input flex-1"
 						/>
-						<button
+						<ActionButton
 							type="button"
-							disabled={migrationSaving || !moveTargetInput.trim()}
+							pending={migrationPendingAction === 'move'}
+							pendingLabel="Moving…"
+							disabled={migrationBusy || !moveTargetInput.trim()}
 							onclick={confirmAccountMove}
 							class="fs-btn-ghost shrink-0 text-[var(--fs-gold)]"
 						>
 							Move
-						</button>
+						</ActionButton>
 					</div>
 					{#if data.account.movedToUri}
-						<button
+						<ActionButton
 							type="button"
-							disabled={migrationSaving}
+							pending={migrationPendingAction === 'cancel'}
+							pendingLabel="Canceling…"
+							disabled={migrationBusy}
 							onclick={cancelMove}
 							class="fs-btn-danger-ghost mt-2.5"
 						>
 							Cancel move redirect
-						</button>
+						</ActionButton>
 					{/if}
 					{#if migrationStatus}
 						<p
