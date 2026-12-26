@@ -6,7 +6,7 @@ import { actors, localAccounts, scrobbles } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
-import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
+import { getProfileStats, updateScrobbleMetadata, type StatsPeriod } from '#lib/server/scrobble';
 import { getViewerFollowStatus } from '#lib/server/social';
 import {
 	computeTasteCompatibility,
@@ -370,12 +370,84 @@ export async function _toggleLoveAction(args: {
 	};
 }
 
+export async function _editScrobbleAction(args: {
+	identifier: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	const auth = await verifyProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'editScrobble' as const, error: auth.error });
+	}
+
+	const formData = await args.request.formData();
+	const scrobbleId = formStr(formData, 'scrobbleId');
+	const trackName = formStr(formData, 'trackName');
+	const artistName = formStr(formData, 'artistName');
+	const albumName = formStr(formData, 'albumName');
+
+	if (!scrobbleId) {
+		return fail(400, {
+			action: 'editScrobble' as const,
+			error: 'Missing scrobble ID.',
+			scrobbleId,
+			trackName,
+			artistName,
+			albumName
+		});
+	}
+
+	const result = updateScrobbleMetadata(auth.actorId, scrobbleId, {
+		trackName,
+		artistName,
+		albumName
+	});
+
+	if (result.status === 'invalid') {
+		return fail(400, {
+			action: 'editScrobble' as const,
+			error: result.error,
+			scrobbleId,
+			trackName,
+			artistName,
+			albumName
+		});
+	}
+
+	if (result.status === 'not_found') {
+		return fail(404, {
+			action: 'editScrobble' as const,
+			error: 'Scrobble not found.',
+			scrobbleId
+		});
+	}
+
+	if (result.status === 'forbidden') {
+		return fail(403, {
+			action: 'editScrobble' as const,
+			error: 'You can only edit your own scrobbles.',
+			scrobbleId
+		});
+	}
+
+	return {
+		action: 'editScrobble' as const,
+		ok: true as const,
+		scrobbleId: result.scrobble.id,
+		trackName: result.scrobble.trackName,
+		artistName: result.scrobble.artistName,
+		albumName: result.scrobble.albumName
+	};
+}
+
 export const load: PageServerLoad = ({ params, url, locals }) =>
 	_loadProfilePageData({ identifier: params.identifier, url, locals });
 
 export const actions: Actions = {
 	deleteScrobble: ({ params, request, locals }) =>
 		_deleteScrobbleAction({ identifier: params.identifier, request, locals }),
+	editScrobble: ({ params, request, locals }) =>
+		_editScrobbleAction({ identifier: params.identifier, request, locals }),
 	toggleLove: ({ params, request, locals }) =>
 		_toggleLoveAction({ identifier: params.identifier, request, locals })
 };
