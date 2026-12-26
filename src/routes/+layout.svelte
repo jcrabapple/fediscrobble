@@ -4,11 +4,15 @@
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import { announcer } from '#lib/announcer.svelte';
+	import MotionToggle from '#lib/components/MotionToggle.svelte';
+	import { initMotionPreference } from '#lib/motion.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
 	let scrolled = $state(false);
+
+	$effect(() => initMotionPreference());
 
 	let pathname = $derived(page.url.pathname);
 	let lowerPathname = $derived(pathname.toLowerCase());
@@ -51,14 +55,16 @@
 			? 'border-b border-[var(--fs-line)] bg-[#0b0e13]/92 backdrop-blur-md'
 			: 'border-b border-transparent bg-transparent'}"
 	>
-		<div class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-			<a href={resolve('/')} class="group flex shrink-0 items-center gap-2.5">
+		<div
+			class="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3.5 sm:gap-4 sm:px-6"
+		>
+			<a href={resolve('/')} class="group flex shrink-0 items-center gap-1.5 sm:gap-2.5">
 				<img
 					src={favicon}
 					alt=""
-					class="h-8 w-8 transition-transform duration-200 group-hover:rotate-45"
+					class="h-7 w-7 transition-transform duration-200 group-hover:rotate-45 sm:h-8 sm:w-8"
 				/>
-				<span class="text-xl font-bold tracking-tight text-[var(--fs-ink)]">
+				<span class="text-lg font-bold tracking-tight text-[var(--fs-ink)] sm:text-xl">
 					Fedi<span class="text-[var(--fs-accent)]">Scrobble</span>
 				</span>
 			</a>
@@ -103,7 +109,8 @@
 				</a>
 			</nav>
 
-			<div class="flex shrink-0 items-center gap-2.5">
+			<div class="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+				<MotionToggle />
 				{#if data.viewer}
 					<a
 						href={resolve('/users/[identifier]', { identifier: data.viewer.username })}
@@ -129,7 +136,7 @@
 						<button type="submit" class="fs-btn-ghost">Sign out</button>
 					</form>
 				{:else if pathname !== '/'}
-					<a href={resolve('/')} class="fs-btn-primary">Sign in</a>
+					<a href={resolve('/')} class="fs-btn-primary max-sm:px-3! max-sm:text-xs!">Sign in</a>
 				{/if}
 			</div>
 		</div>
