@@ -764,6 +764,7 @@
 				{/if}
 
 				{#if generatedToken}
+					{@const plexWebhookUrl = `${data.publicOrigin}/api/webhooks/plex?token=${generatedToken}`}
 					<div class="mt-4 rounded-xl border border-[var(--fs-accent)]/35 bg-[#090c11] p-4">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<span class="fs-meta font-medium text-[var(--fs-muted)]">
@@ -780,19 +781,24 @@
 						<code class="fs-meta mt-2 block font-mono break-all text-[var(--fs-accent)]">
 							{generatedToken}
 						</code>
-						<div class="fs-meta mt-3 grid gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
-							<p class="min-w-0">
+						<div class="fs-meta mt-3 grid grid-cols-1 gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
+							<p class="min-w-0 break-all">
 								ListenBrainz API URL:
-								<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
-									{data.publicOrigin}
-								</code>
+								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
 							</p>
-							<p class="min-w-0 truncate">
-								Plex webhook:
-								<code class="font-mono text-[var(--fs-ink)]">
-									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
-								</code>
-							</p>
+							<div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+								<p class="min-w-0 break-all">
+									Plex webhook:
+									<code class="font-mono text-[var(--fs-ink)]">{plexWebhookUrl}</code>
+								</p>
+								<CopyButton
+									text={plexWebhookUrl}
+									label="Copy webhook URL"
+									copiedLabel="Copied webhook URL!"
+									successAnnouncement="Copied Plex webhook URL"
+									class="fs-btn-ghost min-h-8 shrink-0 px-3 py-1 text-xs"
+								/>
+							</div>
 						</div>
 					</div>
 				{/if}
