@@ -1,25 +1,14 @@
-import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import {
-	getLbFollowing,
-	LB_CORS_HEADERS,
-	lbCorsPreflight,
-	resolveLbTargetAndVisibilities
-} from '#lib/server/listenbrainz';
+import { getLbFollowing, lbCorsPreflight, lbJson, requireLbUser } from '#lib/server/listenbrainz';
 
 export const trailingSlash = 'ignore';
 
 export const OPTIONS: RequestHandler = () => lbCorsPreflight();
 
 export const GET: RequestHandler = async ({ params, request, url }) => {
-	const target = await resolveLbTargetAndVisibilities(params.username, request, url);
-	if (!target) {
-		return json(
-			{ code: 404, error: `Cannot find user: ${params.username}` },
-			{ status: 404, headers: LB_CORS_HEADERS }
-		);
-	}
+	const target = await requireLbUser(params.username, request, url);
+	if (target instanceof Response) return target;
 
 	const data = await getLbFollowing(target.actor.id, target.username);
-	return json(data, { headers: LB_CORS_HEADERS });
+	return lbJson(data);
 };

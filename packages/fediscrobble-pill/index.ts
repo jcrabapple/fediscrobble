@@ -820,7 +820,6 @@ export function registerFediScrobblePillElement(
 					href="${escapeHtml(safeHref)}"
 					target="_blank"
 					rel="noopener noreferrer"
-					aria-label="${!ts && track.live ? 'Listening now to' : 'Listening to'} ${escapeHtml(label)}"
 					title="${escapeHtml(track.album ? `${label} (${track.album})` : label)}"
 				>
 					${coverHtml}

@@ -292,6 +292,12 @@
 							<option value="followers">Followers only (private · approval required)</option>
 						</select>
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a
+							href={`${resolve('/users/[identifier]', { identifier: data.user.username })}?log=1`}
+							class="fs-btn-primary shrink-0"
+						>
+							Log a spin
+						</a>
 						<a href={`${resolve('/settings')}?tab=privacy`} class="fs-btn-ghost shrink-0">
 							Settings
 						</a>
@@ -334,7 +340,7 @@
 								href="https://github.com/jcrabapple/fediscrobble-android"
 								target="_blank"
 								rel="noopener noreferrer"
-								class="font-medium text-[var(--fs-accent)] hover:underline"
+								class="fs-link"
 							>
 								FediScrobble Android app
 							</a>
@@ -424,7 +430,7 @@
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-link"
 						>
 							FediScrobble Android app
 						</a>
