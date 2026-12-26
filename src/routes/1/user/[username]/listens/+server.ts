@@ -1,10 +1,10 @@
-import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	getLbUserListens,
-	LB_CORS_HEADERS,
 	lbCorsPreflight,
-	resolveLbTargetAndVisibilities
+	lbJson,
+	parseLbPagination,
+	requireLbUser
 } from '#lib/server/listenbrainz';
 
 export const trailingSlash = 'ignore';
@@ -18,16 +18,10 @@ function parseOptionalEpoch(raw: string | null): number | null {
 }
 
 export const GET: RequestHandler = async ({ params, request, url }) => {
-	const target = await resolveLbTargetAndVisibilities(params.username, request, url);
-	if (!target) {
-		return json(
-			{ code: 404, error: `Cannot find user: ${params.username}` },
-			{ status: 404, headers: LB_CORS_HEADERS }
-		);
-	}
+	const target = await requireLbUser(params.username, request, url);
+	if (target instanceof Response) return target;
 
-	const countRaw = Number.parseInt(url.searchParams.get('count') ?? '25', 10);
-	const count = Number.isFinite(countRaw) && countRaw > 0 ? countRaw : 25;
+	const { count } = parseLbPagination(url);
 	const maxTs = parseOptionalEpoch(url.searchParams.get('max_ts'));
 	const minTs = parseOptionalEpoch(url.searchParams.get('min_ts'));
 
@@ -39,5 +33,5 @@ export const GET: RequestHandler = async ({ params, request, url }) => {
 		minTs
 	});
 
-	return json(data, { headers: LB_CORS_HEADERS });
+	return lbJson(data);
 };
