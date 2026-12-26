@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { getNextDeleteFocusId } from './delete-focus';
@@ -31,6 +32,54 @@
 	let deletingKey = $state<string | null>(null);
 	let confirmDeleteId = $state<string | null>(null);
 	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
+
+	let manualScrobbleOpen = $state(false);
+	let dismissedAutoOpen = $state(false);
+	let manualScrobbleTriggerEl = $state<HTMLElement | null>(null);
+
+	let manualFormError = $derived(
+		form && form.action === 'addScrobble' && 'error' in form && typeof form.error === 'string'
+			? form.error
+			: null
+	);
+	let manualFormDuplicate = $derived(
+		Boolean(form && form.action === 'addScrobble' && 'duplicate' in form && form.duplicate)
+	);
+	let manualFormValues = $derived(
+		form && form.action === 'addScrobble' && 'values' in form && form.values ? form.values : null
+	);
+	let isManualScrobbleOpen = $derived(
+		data.isOwner &&
+			(manualScrobbleOpen ||
+				(!dismissedAutoOpen &&
+					(page.url.searchParams.get('log') === '1' || Boolean(manualFormError))))
+	);
+
+	function openManualScrobble(trigger?: HTMLElement | null) {
+		manualScrobbleTriggerEl = trigger ?? null;
+		dismissedAutoOpen = false;
+		manualScrobbleOpen = true;
+		spinActionStatus = null;
+	}
+
+	function closeManualScrobble() {
+		manualScrobbleOpen = false;
+		dismissedAutoOpen = true;
+		if (typeof window !== 'undefined' && page.url.searchParams.has('log')) {
+			const nextUrl = new URL(page.url.href);
+			nextUrl.searchParams.delete('log');
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void replaceState(nextUrl.pathname + nextUrl.search + nextUrl.hash, page.state);
+		}
+	}
+
+	async function handleManualScrobbleRecorded(payload: { trackName: string; artistName: string }) {
+		closeManualScrobble();
+		const msg = `Logged ${payload.trackName} by ${payload.artistName}.`;
+		spinActionStatus = { text: msg, isError: false };
+		announcePolite(msg);
+		await invalidateAll();
+	}
 
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
 	const deleteButtonEls = new Map<string, HTMLButtonElement>();
@@ -94,6 +143,8 @@
 			shareStatus = null;
 			spinActionStatus = null;
 			confirmDeleteId = null;
+			manualScrobbleOpen = false;
+			dismissedAutoOpen = false;
 			featError = null;
 			rotMsg = null;
 			followError = null;
@@ -143,7 +194,7 @@
 		return parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
 	}
 
-	function buildActionHref(actionName: 'toggleLove' | 'deleteScrobble'): string {
+	function buildActionHref(actionName: 'addScrobble' | 'toggleLove' | 'deleteScrobble'): string {
 		const parts: string[] = [];
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
 			parts.push(`period=${encodeURIComponent(data.period)}`);
@@ -952,14 +1003,23 @@
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 			<h2 bind:this={recentSpinsHeadingEl} tabindex="-1" class="fs-h2">Recent spins</h2>
 			{#if data.isOwner}
-				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-					<input
-						type="checkbox"
-						bind:checked={alsoPostMastodon}
-						class="accent-[var(--fs-accent)]"
-					/>
-					Cross-post shared spins to {data.profile.instanceDomain}
-				</label>
+				<div class="flex flex-wrap items-center gap-3">
+					<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+						<input
+							type="checkbox"
+							bind:checked={alsoPostMastodon}
+							class="accent-[var(--fs-accent)]"
+						/>
+						Cross-post shared spins to {data.profile.instanceDomain}
+					</label>
+					<button
+						type="button"
+						onclick={(e) => openManualScrobble(e.currentTarget)}
+						class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+					>
+						Log a spin
+					</button>
+				</div>
 			{/if}
 		</div>
 
@@ -972,7 +1032,7 @@
 			>
 				{spinActionStatus.text}
 			</div>
-		{:else if form && 'error' in form && form.error}
+		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble'}
 			<div
 				role="alert"
 				class="fs-meta mb-4 rounded-xl border border-[var(--fs-danger)]/50 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-danger)]"
@@ -1074,7 +1134,18 @@
 					</a>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 				{:else}
-					No spins recorded yet.
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<p>No spins recorded yet.</p>
+						{#if data.isOwner}
+							<button
+								type="button"
+								onclick={(e) => openManualScrobble(e.currentTarget)}
+								class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+							>
+								Log a spin
+							</button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		{:else}
@@ -1479,3 +1550,17 @@
 		</div>
 	</section>
 </main>
+
+{#if data.isOwner}
+	<ManualScrobbleModal
+		open={isManualScrobbleOpen}
+		actionHref={buildActionHref('addScrobble')}
+		defaultVisibility={data.defaultVisibility ?? 'public'}
+		triggerEl={manualScrobbleTriggerEl}
+		serverError={manualFormError}
+		serverDuplicate={manualFormDuplicate}
+		serverValues={manualFormValues}
+		onclose={closeManualScrobble}
+		onrecorded={handleManualScrobbleRecorded}
+	/>
+{/if}

@@ -1,5 +1,6 @@
 import type { Actions, PageServerLoad } from './$types';
 import {
+	_addScrobbleAction,
 	_deleteScrobbleAction,
 	_loadProfilePageData,
 	_toggleLoveAction
@@ -9,6 +10,8 @@ export const load: PageServerLoad = ({ params, url, locals }) =>
 	_loadProfilePageData({ identifier: params.identifier, url, locals });
 
 export const actions: Actions = {
+	addScrobble: ({ params, request, locals }) =>
+		_addScrobbleAction({ identifier: params.identifier, request, locals }),
 	deleteScrobble: ({ params, request, locals }) =>
 		_deleteScrobbleAction({ identifier: params.identifier, request, locals }),
 	toggleLove: ({ params, request, locals }) =>

@@ -6,7 +6,12 @@ import { actors, localAccounts, scrobbles } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
-import { getProfileStats, type StatsPeriod } from '#lib/server/scrobble';
+import {
+	getProfileStats,
+	recordScrobble,
+	type ScrobbleVisibility,
+	type StatsPeriod
+} from '#lib/server/scrobble';
 import { getViewerFollowStatus } from '#lib/server/social';
 import {
 	computeTasteCompatibility,
@@ -20,7 +25,101 @@ function formStr(formData: FormData, key: string): string {
 }
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const LOCAL_DATETIME_RE =
+	/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+const ISO_DATETIME_WITH_TZ_RE =
+	/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|z|[+-]\d{2}:?\d{2})$/;
 const MAX_UNIX_TIMESTAMP_SEC = 32_503_680_000; // Year 3000 UTC
+const MAX_SCROBBLE_FIELD_LEN = 300;
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function parseVisibility(raw: string | null | undefined): ScrobbleVisibility | null {
+	if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
+		return raw;
+	}
+	return null;
+}
+
+function isValidCalendarDateTime(
+	year: number,
+	month: number,
+	day: number,
+	hour: number,
+	minute: number,
+	second: number
+): boolean {
+	if (
+		year < 1970 ||
+		year > 2100 ||
+		month < 1 ||
+		month > 12 ||
+		day < 1 ||
+		day > 31 ||
+		hour < 0 ||
+		hour > 23 ||
+		minute < 0 ||
+		minute > 59 ||
+		second < 0 ||
+		second > 59
+	) {
+		return false;
+	}
+	const probe = new Date(Date.UTC(year, month - 1, day));
+	return (
+		probe.getUTCFullYear() === year &&
+		probe.getUTCMonth() === month - 1 &&
+		probe.getUTCDate() === day
+	);
+}
+
+function parseManualListenedAt(raw: string, tzOffsetRaw: string): Date | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+
+	const tzMatch = ISO_DATETIME_WITH_TZ_RE.exec(trimmed);
+	if (tzMatch) {
+		const year = Number.parseInt(tzMatch[1], 10);
+		const month = Number.parseInt(tzMatch[2], 10);
+		const day = Number.parseInt(tzMatch[3], 10);
+		const hour = Number.parseInt(tzMatch[4], 10);
+		const minute = Number.parseInt(tzMatch[5], 10);
+		const second = tzMatch[6] ? Number.parseInt(tzMatch[6], 10) : 0;
+		if (!isValidCalendarDateTime(year, month, day, hour, minute, second)) {
+			return null;
+		}
+		const parsed = new Date(trimmed);
+		return Number.isNaN(parsed.getTime()) || parsed.getTime() < 0 ? null : parsed;
+	}
+
+	const localMatch = LOCAL_DATETIME_RE.exec(trimmed);
+	if (localMatch) {
+		const year = Number.parseInt(localMatch[1], 10);
+		const month = Number.parseInt(localMatch[2], 10);
+		const day = Number.parseInt(localMatch[3], 10);
+		const hour = Number.parseInt(localMatch[4], 10);
+		const minute = Number.parseInt(localMatch[5], 10);
+		const second = localMatch[6] ? Number.parseInt(localMatch[6], 10) : 0;
+		const ms = localMatch[7] ? Number.parseInt(localMatch[7].padEnd(3, '0'), 10) : 0;
+		if (!isValidCalendarDateTime(year, month, day, hour, minute, second)) {
+			return null;
+		}
+
+		const trimmedOffset = tzOffsetRaw.trim();
+		if (/^-?\d+$/.test(trimmedOffset)) {
+			const offsetMinutes = Number.parseInt(trimmedOffset, 10);
+			if (Number.isSafeInteger(offsetMinutes) && offsetMinutes >= -840 && offsetMinutes <= 840) {
+				const utcMs =
+					Date.UTC(year, month - 1, day, hour, minute, second, ms) + offsetMinutes * 60_000;
+				return utcMs >= 0 ? new Date(utcMs) : null;
+			}
+		}
+
+		const parsed = new Date(year, month - 1, day, hour, minute, second, ms);
+		return Number.isNaN(parsed.getTime()) || parsed.getTime() < 0 ? null : parsed;
+	}
+
+	return null;
+}
 
 function parseCursorParam(raw: string | null): number | null {
 	if (!raw) return null;
@@ -239,6 +338,9 @@ export async function _loadProfilePageData(args: {
 		viewerFollow,
 		period,
 		isOwner,
+		defaultVisibility: isOwner
+			? (parseVisibility(locals.user?.account.defaultVisibility) ?? 'public')
+			: null,
 		filters: {
 			q: query,
 			from: fromParsed?.inputValue ?? '',
@@ -370,10 +472,159 @@ export async function _toggleLoveAction(args: {
 	};
 }
 
+export async function _addScrobbleAction(args: {
+	identifier: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	const auth = await verifyProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'addScrobble' as const, error: auth.error });
+	}
+
+	const formData = await args.request.formData();
+	const artistName = formStr(formData, 'artistName');
+	const trackName = formStr(formData, 'trackName');
+	const albumName = formStr(formData, 'albumName');
+	const rawTimestampMode = formStr(formData, 'timestampMode');
+	const timestampMode = rawTimestampMode || 'now';
+	const listenedAtRaw = formStr(formData, 'listenedAt');
+	const tzOffsetRaw = formStr(formData, 'tzOffsetMinutes');
+	const rawVisibility = formStr(formData, 'visibility');
+	const defaultVisibility: ScrobbleVisibility =
+		parseVisibility(args.locals.user?.account.defaultVisibility) ?? 'public';
+
+	const values = {
+		artistName,
+		trackName,
+		albumName,
+		timestampMode: timestampMode === 'custom' ? ('custom' as const) : ('now' as const),
+		listenedAt: listenedAtRaw,
+		visibility: parseVisibility(rawVisibility) ?? defaultVisibility
+	};
+
+	if (!artistName) {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: 'Artist name is required.',
+			values
+		});
+	}
+
+	if (!trackName) {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: 'Track name is required.',
+			values
+		});
+	}
+
+	if (artistName.length > MAX_SCROBBLE_FIELD_LEN) {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: `Artist name must be ${MAX_SCROBBLE_FIELD_LEN} characters or fewer.`,
+			values
+		});
+	}
+
+	if (trackName.length > MAX_SCROBBLE_FIELD_LEN) {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: `Track name must be ${MAX_SCROBBLE_FIELD_LEN} characters or fewer.`,
+			values
+		});
+	}
+
+	if (albumName.length > MAX_SCROBBLE_FIELD_LEN) {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: `Album name must be ${MAX_SCROBBLE_FIELD_LEN} characters or fewer.`,
+			values
+		});
+	}
+
+	if (timestampMode !== 'now' && timestampMode !== 'custom') {
+		return fail(400, {
+			action: 'addScrobble' as const,
+			error: 'Invalid timestamp mode.',
+			values
+		});
+	}
+
+	let visibility: ScrobbleVisibility = defaultVisibility;
+	if (rawVisibility) {
+		const parsedVis = parseVisibility(rawVisibility);
+		if (!parsedVis) {
+			return fail(400, {
+				action: 'addScrobble' as const,
+				error: 'Invalid visibility option.',
+				values
+			});
+		}
+		visibility = parsedVis;
+	}
+
+	let listenedAt = new Date();
+	if (timestampMode === 'custom') {
+		if (!listenedAtRaw) {
+			return fail(400, {
+				action: 'addScrobble' as const,
+				error: 'Please choose a date and time for your spin.',
+				values
+			});
+		}
+		const parsedDate = parseManualListenedAt(listenedAtRaw, tzOffsetRaw);
+		if (!parsedDate) {
+			return fail(400, {
+				action: 'addScrobble' as const,
+				error: 'Please enter a valid date and time.',
+				values
+			});
+		}
+		if (parsedDate.getTime() > Date.now() + MAX_FUTURE_SKEW_MS) {
+			return fail(400, {
+				action: 'addScrobble' as const,
+				error: 'Timestamp cannot be more than 5 minutes in the future.',
+				values
+			});
+		}
+		listenedAt = parsedDate;
+	}
+
+	const result = await recordScrobble(auth.actorId, {
+		artistName,
+		trackName,
+		albumName: albumName || undefined,
+		listenedAt,
+		source: 'manual',
+		visibility
+	});
+
+	if (result.status === 'duplicate') {
+		return fail(409, {
+			action: 'addScrobble' as const,
+			duplicate: true as const,
+			error: 'This track was already logged within the last 2 minutes.',
+			values
+		});
+	}
+
+	return {
+		action: 'addScrobble' as const,
+		ok: true as const,
+		scrobbleId: result.scrobbleId,
+		artistName,
+		trackName,
+		albumName
+	};
+}
+
 export const load: PageServerLoad = ({ params, url, locals }) =>
 	_loadProfilePageData({ identifier: params.identifier, url, locals });
 
 export const actions: Actions = {
+	addScrobble: ({ params, request, locals }) =>
+		_addScrobbleAction({ identifier: params.identifier, request, locals }),
 	deleteScrobble: ({ params, request, locals }) =>
 		_deleteScrobbleAction({ identifier: params.identifier, request, locals }),
 	toggleLove: ({ params, request, locals }) =>
