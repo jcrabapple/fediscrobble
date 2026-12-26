@@ -673,6 +673,35 @@ describe('Recent Spins search, date range, and jump-to-oldest filters', () => {
 		expect(jumped.stats.recentScrobbles[0].trackName).toBe('1000 gecs intro');
 		expect(jumped.stats.recentScrobbles[1].trackName).toBe('100% Endurance');
 	});
+
+	it('parses 90d, 180d, and 1y period params with 7d fallback and returns topTracks', async () => {
+		for (const period of ['7d', '30d', '90d', '180d', '1y', 'all'] as const) {
+			const page = await _loadProfilePageData({
+				identifier: 'filtertester',
+				url: new URL(`https://fediscrobble.app/users/filtertester?period=${period}`),
+				locals: filterOwnerLocals
+			});
+			expect(page.period).toBe(period);
+			expect(Array.isArray(page.stats.topTracks)).toBe(true);
+		}
+
+		const fallback = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?period=invalid'),
+			locals: filterOwnerLocals
+		});
+		expect(fallback.period).toBe('7d');
+
+		const allTime = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?period=all'),
+			locals: filterOwnerLocals
+		});
+		expect(allTime.stats.topTracks.length).toBeGreaterThan(0);
+		expect(allTime.stats.topTracks[0]).toHaveProperty('trackName');
+		expect(allTime.stats.topTracks[0]).toHaveProperty('artistName');
+		expect(allTime.stats.topTracks[0]).toHaveProperty('playCount');
+	});
 });
 
 describe('Inline single-scrobble editScrobble form action', () => {

@@ -1,7 +1,11 @@
-import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { LB_CORS_HEADERS, lbCorsPreflight, recordLbFeedback } from '#lib/server/listenbrainz';
-import { extractAuthToken, findAccountByScrobbleToken } from '#lib/server/scrobble';
+import {
+	authenticateLbPost,
+	lbCorsPreflight,
+	lbError,
+	lbJson,
+	recordLbFeedback
+} from '#lib/server/listenbrainz';
 
 export const trailingSlash = 'ignore';
 
@@ -23,31 +27,9 @@ interface RecordingFeedbackBody {
 }
 
 export const POST: RequestHandler = async ({ request, url }) => {
-	const token = extractAuthToken(request, url);
-	if (!token) {
-		return json(
-			{ code: 401, error: 'Missing authorization token.' },
-			{ status: 401, headers: LB_CORS_HEADERS }
-		);
-	}
-
-	const caller = await findAccountByScrobbleToken(token);
-	if (!caller) {
-		return json(
-			{ code: 401, error: 'Invalid authorization token.' },
-			{ status: 401, headers: LB_CORS_HEADERS }
-		);
-	}
-
-	let body: RecordingFeedbackBody;
-	try {
-		body = (await request.json()) as RecordingFeedbackBody;
-	} catch {
-		return json(
-			{ code: 400, error: 'Invalid JSON body.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
-	}
+	const auth = await authenticateLbPost<RecordingFeedbackBody>(request, url);
+	if (auth instanceof Response) return auth;
+	const { caller, body } = auth;
 
 	const recordingMbid =
 		typeof body.recording_mbid === 'string' && body.recording_mbid.trim()
@@ -60,17 +42,11 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const score = body.score;
 
 	if (!recordingMbid && !recordingMsid) {
-		return json(
-			{ code: 400, error: 'recording_mbid or recording_msid is required.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, 'recording_mbid or recording_msid is required.');
 	}
 
 	if (score !== -1 && score !== 0 && score !== 1) {
-		return json(
-			{ code: 400, error: 'score must be -1, 0, or 1.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, 'score must be -1, 0, or 1.');
 	}
 
 	await recordLbFeedback({
@@ -81,5 +57,5 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		trackMetadata: body.track_metadata ?? null
 	});
 
-	return json({ status: 'ok' }, { headers: LB_CORS_HEADERS });
+	return lbJson({ status: 'ok' });
 };

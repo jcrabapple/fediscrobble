@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { json } from '@sveltejs/kit';
 import { and, asc, desc, eq, gte, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import {
@@ -25,6 +26,94 @@ export const LB_CORS_HEADERS: Record<string, string> = {
 
 export function lbCorsPreflight(): Response {
 	return new Response(null, { status: 204, headers: LB_CORS_HEADERS });
+}
+
+export function lbJson(data: unknown, status = 200): Response {
+	return json(data, { status, headers: LB_CORS_HEADERS });
+}
+
+export function lbError(status: number, error: string): Response {
+	return lbJson({ code: status, error }, status);
+}
+
+export type LbAuthenticatedCaller = NonNullable<
+	Awaited<ReturnType<typeof findAccountByScrobbleToken>>
+>;
+
+export async function authenticateLbPost<T = Record<string, unknown>>(
+	request: Request,
+	url: URL
+): Promise<{ caller: LbAuthenticatedCaller; body: T } | Response> {
+	const token = extractAuthToken(request, url);
+	if (!token) {
+		return lbError(401, 'Missing authorization token.');
+	}
+
+	const caller = await findAccountByScrobbleToken(token);
+	if (!caller) {
+		return lbError(401, 'Invalid authorization token.');
+	}
+
+	let body: T;
+	try {
+		body = (await request.json()) as T;
+	} catch {
+		return lbError(400, 'Invalid JSON body.');
+	}
+
+	return { caller, body };
+}
+
+export function parseLbPagination(
+	url: URL,
+	defaults: { count?: number; offset?: number } = {}
+): { count: number; offset: number } {
+	const defaultCount = defaults.count ?? 25;
+	const defaultOffset = defaults.offset ?? 0;
+	const countRaw = Number.parseInt(url.searchParams.get('count') ?? String(defaultCount), 10);
+	const offsetRaw = Number.parseInt(url.searchParams.get('offset') ?? String(defaultOffset), 10);
+	return {
+		count: Number.isFinite(countRaw) && countRaw > 0 ? countRaw : defaultCount,
+		offset: Number.isFinite(offsetRaw) && offsetRaw >= 0 ? offsetRaw : defaultOffset
+	};
+}
+
+function buildTrackMetadata(params: {
+	artistName: string;
+	trackName: string;
+	albumName: string;
+	durationMs?: number | null;
+	recordingMbid?: string | null;
+	recordingMsid: string;
+	releaseMbid?: string | null;
+	submissionClient?: string | null;
+}) {
+	const releaseName = params.albumName.trim() || null;
+	const recordingMbid = params.recordingMbid ?? null;
+	const releaseMbid = params.releaseMbid ?? null;
+
+	return {
+		artist_name: params.artistName,
+		release_name: releaseName,
+		track_name: params.trackName,
+		additional_info: {
+			duration_ms: params.durationMs ?? null,
+			artist_mbids: null,
+			recording_mbid: recordingMbid,
+			recording_msid: params.recordingMsid,
+			release_mbid: releaseMbid,
+			submission_client: params.submissionClient || 'FediScrobble',
+			submission_client_version: null
+		},
+		mbid_mapping:
+			releaseMbid || recordingMbid
+				? {
+						artist_mbids: null,
+						recording_mbid: recordingMbid,
+						release_mbid: releaseMbid
+					}
+				: null
+	};
 }
 
 export function makeSyntheticMsid(artistName: string, trackName: string): string {
@@ -145,6 +234,22 @@ export async function resolveLbTargetAndVisibilities(
 	};
 }
 
+export type LbResolvedTarget = NonNullable<
+	Awaited<ReturnType<typeof resolveLbTargetAndVisibilities>>
+>;
+
+export async function requireLbUser(
+	username: string,
+	request: Request,
+	url: URL
+): Promise<LbResolvedTarget | Response> {
+	const target = await resolveLbTargetAndVisibilities(username, request, url);
+	if (!target) {
+		return lbError(404, `Cannot find user: ${username}`);
+	}
+	return target;
+}
+
 export async function getLbUserListens(params: {
 	actorId: string;
 	visibilities: Array<'public' | 'unlisted' | 'followers'>;
@@ -206,37 +311,22 @@ export async function getLbUserListens(params: {
 
 	const listens = rows.map((row) => {
 		const tsSec = Math.floor(row.listenedAt.getTime() / 1000);
-		const releaseName = row.albumName.trim() || null;
-		const releaseMbid = row.releaseMbid ?? null;
-		const recordingMbid = row.recordingMbid ?? null;
 
 		return {
 			inserted_at: tsSec,
 			listened_at: tsSec,
 			recording_msid: row.id,
 			playing_now: null,
-			track_metadata: {
-				artist_name: row.artistName,
-				release_name: releaseName,
-				track_name: row.trackName,
-				additional_info: {
-					duration_ms: row.durationMs ?? null,
-					artist_mbids: null,
-					recording_mbid: recordingMbid,
-					recording_msid: row.id,
-					release_mbid: releaseMbid,
-					submission_client: row.source || 'FediScrobble',
-					submission_client_version: null
-				},
-				mbid_mapping:
-					releaseMbid || recordingMbid
-						? {
-								artist_mbids: null,
-								recording_mbid: recordingMbid,
-								release_mbid: releaseMbid
-							}
-						: null
-			}
+			track_metadata: buildTrackMetadata({
+				artistName: row.artistName,
+				trackName: row.trackName,
+				albumName: row.albumName,
+				durationMs: row.durationMs,
+				recordingMbid: row.recordingMbid,
+				recordingMsid: row.id,
+				releaseMbid: row.releaseMbid,
+				submissionClient: row.source
+			})
 		};
 	});
 
@@ -314,27 +404,13 @@ export async function getLbPlayingNow(params: {
 					listened_at: null,
 					recording_msid: syntheticMsid,
 					playing_now: true,
-					track_metadata: {
-						artist_name: current.artistName,
-						release_name: current.albumName.trim() || null,
-						track_name: current.trackName,
-						additional_info: {
-							duration_ms: null,
-							artist_mbids: null,
-							recording_mbid: null,
-							recording_msid: syntheticMsid,
-							release_mbid: releaseMbid,
-							submission_client: 'FediScrobble',
-							submission_client_version: null
-						},
-						mbid_mapping: releaseMbid
-							? {
-									artist_mbids: null,
-									recording_mbid: null,
-									release_mbid: releaseMbid
-								}
-							: null
-					}
+					track_metadata: buildTrackMetadata({
+						artistName: current.artistName,
+						trackName: current.trackName,
+						albumName: current.albumName,
+						recordingMsid: syntheticMsid,
+						releaseMbid
+					})
 				}
 			]
 		}
@@ -1044,8 +1120,6 @@ export async function getLbUserFeedback(params: {
 	]);
 
 	const feedback = rows.map((row) => {
-		const releaseName = row.albumName.trim() || null;
-		const releaseMbid = row.releaseMbid ?? null;
 		const recordingMbid = row.recordingMbid ?? null;
 
 		return {
@@ -1055,28 +1129,15 @@ export async function getLbUserFeedback(params: {
 			recording_msid: row.recordingMsid,
 			score: row.score,
 			track_metadata: includeMetadata
-				? {
-						artist_name: row.artistName,
-						release_name: releaseName,
-						track_name: row.trackName,
-						additional_info: {
-							duration_ms: row.durationMs ?? null,
-							artist_mbids: null,
-							recording_mbid: recordingMbid,
-							recording_msid: row.recordingMsid,
-							release_mbid: releaseMbid,
-							submission_client: 'FediScrobble',
-							submission_client_version: null
-						},
-						mbid_mapping:
-							releaseMbid || recordingMbid
-								? {
-										artist_mbids: null,
-										recording_mbid: recordingMbid,
-										release_mbid: releaseMbid
-									}
-								: null
-					}
+				? buildTrackMetadata({
+						artistName: row.artistName,
+						trackName: row.trackName,
+						albumName: row.albumName,
+						durationMs: row.durationMs,
+						recordingMbid,
+						recordingMsid: row.recordingMsid,
+						releaseMbid: row.releaseMbid
+					})
 				: null
 		};
 	});

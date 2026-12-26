@@ -11,6 +11,7 @@
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { STATS_PERIODS } from '#lib/stats-period';
 	import { getNextDeleteFocusId } from './delete-focus';
 	import type { ActionData, PageData } from './$types';
 
@@ -238,6 +239,7 @@
 	);
 
 	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
+	let maxTopTrackPlays = $derived(Math.max(1, data.stats.topTracks[0]?.playCount ?? 1));
 
 	let oldestDateStr = $derived(
 		data.stats.recentPagination.oldestListenAt
@@ -558,7 +560,7 @@
 		{#if data.profile.movedToUri && /^https?:\/\//i.test(data.profile.movedToUri)}
 			<div class="fs-meta mb-5 border-b border-[var(--fs-line)] pb-4 text-[var(--fs-gold)]">
 				This listener migrated via ActivityPub <code>Move</code> to
-				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="underline">
+				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="fs-link">
 					{data.profile.movedToUri}
 				</a>.
 			</div>
@@ -591,7 +593,7 @@
 								href={data.profile.mastodonActorUri}
 								target="_blank"
 								rel="me noopener noreferrer"
-								class="fs-meta text-[var(--fs-muted)] underline decoration-[var(--fs-control-border)] underline-offset-4 hover:text-[var(--fs-ink)]"
+								class="fs-meta fs-link"
 							>
 								Fediverse profile on {data.profile.instanceDomain}
 							</a>
@@ -879,14 +881,14 @@
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--fs-line)]">
 			<h2 class="fs-h2 pb-3">Listening charts</h2>
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<nav aria-label="Chart time period" class="flex items-center gap-1">
-				{#each [['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']] as [p, label] (p)}
+			<nav aria-label="Chart time period" class="flex flex-wrap items-center gap-1">
+				{#each STATS_PERIODS as p (p.value)}
 					<a
-						href={`${profileBasePath}?period=${p}`}
-						aria-current={data.period === p ? 'page' : undefined}
+						href={`${profileBasePath}?period=${p.value}`}
+						aria-current={data.period === p.value ? 'page' : undefined}
 						class="fs-tab"
 					>
-						{label}
+						{p.label}
 					</a>
 				{/each}
 			</nav>
@@ -959,6 +961,44 @@
 					</ol>
 				{/if}
 			</div>
+		</div>
+
+		<div class="mt-10">
+			<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top tracks</h3>
+			{#if data.stats.topTracks.length === 0}
+				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+					No track spins recorded in this period yet.
+				</div>
+			{:else}
+				<ol class="fs-panel grid grid-cols-1 gap-x-8 gap-y-4 p-4 md:grid-cols-2">
+					{#each data.stats.topTracks as track, i (track.normalizedTrackKey)}
+						{@const pct = Math.max(8, Math.round((track.playCount / maxTopTrackPlays) * 100))}
+						<li class="min-w-0">
+							<div class="flex items-baseline justify-between gap-3">
+								<div class="min-w-0">
+									<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+										<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+											{i + 1}.
+										</span>{track.trackName}
+									</p>
+									<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+										{track.artistName}
+									</p>
+								</div>
+								<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+									{track.playCount}
+								</span>
+							</div>
+							<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+								<div
+									class="h-full rounded-full bg-[var(--fs-warm)]/80"
+									style={`width: ${pct}%`}
+								></div>
+							</div>
+						</li>
+					{/each}
+				</ol>
+			{/if}
 		</div>
 	</section>
 

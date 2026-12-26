@@ -19,6 +19,7 @@
 	--fs-muted: #9aa7bd;
 
 	--fs-accent: #2ee5b5;
+	--fs-focus-ring: var(--fs-accent);
 	--fs-accent-hover: #57f0c7;
 	--fs-accent-ink: #051c16;
 	--fs-warm: #ff8a5b;
@@ -106,6 +107,25 @@ body {
 
 .fs-tabular {
 	font-variant-numeric: tabular-nums;
+}
+
+/* Inline text links (persistent resting underline satisfies WCAG 2.2 SC 1.4.1 / G182) */
+.fs-link {
+	color: var(--fs-accent);
+	font-weight: 500;
+	text-decoration-line: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.18em;
+	text-decoration-skip-ink: auto;
+	transition:
+		color 150ms var(--fs-ease),
+		text-decoration-thickness 150ms var(--fs-ease);
+}
+
+.fs-link:hover,
+.fs-link:focus-visible {
+	color: var(--fs-accent-hover);
+	text-decoration-thickness: 2px;
 }
 
 /* Surfaces & tactile sleeves */
@@ -471,9 +491,9 @@ select.fs-input {
 	animation-delay: 0.42s;
 }
 
-/* Keyboard focus ring (>= 3:1 contrast against dark canvas) */
+/* Keyboard focus ring (>= 3:1 contrast against dark canvas; override --fs-focus-ring on light surfaces) */
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-	outline: 2px solid var(--fs-accent);
+	outline: 2px solid var(--fs-focus-ring);
 	outline-offset: 3px;
 	scroll-margin-top: var(--fs-header-offset);
 }
@@ -513,5 +533,11 @@ select.fs-input {
 	.fs-tab[aria-current='page']::after,
 	.fs-nav-link[aria-current='page']::after {
 		border-block-end-color: Highlight;
+	}
+
+	.fs-link {
+		color: LinkText;
+		text-decoration-line: underline;
+		text-decoration-color: LinkText;
 	}
 }

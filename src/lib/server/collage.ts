@@ -5,7 +5,14 @@ import { renderAsync } from '@resvg/resvg-js';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, releases, scrobbles } from './db/schema';
-import type { ScrobbleVisibility, StatsPeriod } from './scrobble';
+import {
+	getStatsPeriodAltLabel,
+	getStatsPeriodSince,
+	getStatsPeriodTitleLabel,
+	parseStatsPeriod,
+	type ScrobbleVisibility,
+	type StatsPeriod
+} from './scrobble';
 import { safePublicFetch } from './url';
 
 const require = createRequire(import.meta.url);
@@ -145,8 +152,7 @@ export function buildCollageAltText(
 	size: CollageGridSize,
 	period: StatsPeriod
 ): string {
-	const periodLabel =
-		period === '7d' ? 'past 7 days' : period === '30d' ? 'past 30 days' : 'all time';
+	const periodLabel = getStatsPeriodAltLabel(period);
 	if (albums.length === 0) {
 		return `${size}x${size} album collage (${periodLabel}) for ${handle}: no album plays recorded yet.`;
 	}
@@ -172,12 +178,7 @@ export async function getTopAlbumsForCollage(
 			? ['public', 'unlisted', 'followers']
 			: ['public', 'unlisted'];
 
-	const since =
-		period === '7d'
-			? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-			: period === '30d'
-				? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-				: null;
+	const since = getStatsPeriodSince(period);
 
 	const baseClause = and(
 		eq(scrobbles.actorId, actorId),
@@ -275,8 +276,7 @@ export async function generateAlbumCollage(options: {
 	publicOnly?: boolean;
 }): Promise<CollageResult> {
 	const size: CollageGridSize = options.size === 4 || options.size === 5 ? options.size : 3;
-	const period: StatsPeriod =
-		options.period === '30d' || options.period === 'all' ? options.period : '7d';
+	const period: StatsPeriod = parseStatsPeriod(options.period);
 	const showLabels = options.showLabels ?? true;
 	const publicOnly = Boolean(options.publicOnly);
 	const includeFollowersOnly = !publicOnly && Boolean(options.includeFollowersOnly);
@@ -343,8 +343,7 @@ async function renderCollageImage(params: {
 	);
 
 	const totalSlots = size * size;
-	const periodLabel =
-		period === '7d' ? 'Past 7 Days' : period === '30d' ? 'Past 30 Days' : 'All Time';
+	const periodLabel = getStatsPeriodTitleLabel(period);
 
 	const rows: unknown[] = [];
 	for (let r = 0; r < size; r++) {
