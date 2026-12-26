@@ -4,11 +4,15 @@
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import { announcer } from '#lib/announcer.svelte';
+	import MotionToggle from '#lib/components/MotionToggle.svelte';
+	import { initMotionPreference } from '#lib/motion.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
 	let scrolled = $state(false);
+
+	$effect(() => initMotionPreference());
 
 	let pathname = $derived(page.url.pathname);
 	let lowerPathname = $derived(pathname.toLowerCase());
@@ -104,6 +108,7 @@
 			</nav>
 
 			<div class="flex shrink-0 items-center gap-2.5">
+				<MotionToggle />
 				{#if data.viewer}
 					<a
 						href={resolve('/users/[identifier]', { identifier: data.viewer.username })}

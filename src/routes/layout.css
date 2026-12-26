@@ -471,6 +471,23 @@ select.fs-input {
 	animation-delay: 0.42s;
 }
 
+:root[data-motion='reduced'] .fs-vinyl-spin {
+	animation-play-state: paused;
+}
+
+:root[data-motion='reduced'] .fs-eq-bar {
+	animation: none;
+	transform: scaleY(0.45);
+}
+
+:root[data-motion='reduced'] .fs-eq-bar:nth-child(2) {
+	transform: scaleY(0.9);
+}
+
+:root[data-motion='reduced'] .fs-eq-bar:nth-child(3) {
+	transform: scaleY(0.62);
+}
+
 /* Keyboard focus ring (>= 3:1 contrast against dark canvas) */
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
 	outline: 2px solid var(--fs-accent);
@@ -483,13 +500,26 @@ select.fs-input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	*:not(.fs-scroll-fade),
-	*::before,
-	*::after {
+	:root:not([data-motion='full']) *:not(.fs-scroll-fade),
+	:root:not([data-motion='full']) *::before,
+	:root:not([data-motion='full']) *::after {
 		animation-duration: 0.01ms !important;
 		animation-iteration-count: 1 !important;
 		transition-duration: 0.01ms !important;
 		scroll-behavior: auto !important;
+	}
+
+	:root:not([data-motion='full']) .fs-eq-bar {
+		animation: none;
+		transform: scaleY(0.45);
+	}
+
+	:root:not([data-motion='full']) .fs-eq-bar:nth-child(2) {
+		transform: scaleY(0.9);
+	}
+
+	:root:not([data-motion='full']) .fs-eq-bar:nth-child(3) {
+		transform: scaleY(0.62);
 	}
 }
 
