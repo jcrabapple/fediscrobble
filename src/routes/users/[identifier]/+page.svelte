@@ -421,7 +421,7 @@
 		{#if data.profile.movedToUri && /^https?:\/\//i.test(data.profile.movedToUri)}
 			<div class="fs-meta mb-5 border-b border-[var(--fs-line)] pb-4 text-[var(--fs-gold)]">
 				This listener migrated via ActivityPub <code>Move</code> to
-				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="underline">
+				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="fs-link">
 					{data.profile.movedToUri}
 				</a>.
 			</div>
@@ -454,7 +454,7 @@
 								href={data.profile.mastodonActorUri}
 								target="_blank"
 								rel="me noopener noreferrer"
-								class="fs-meta text-[var(--fs-muted)] underline decoration-[var(--fs-control-border)] underline-offset-4 hover:text-[var(--fs-ink)]"
+								class="fs-meta fs-link"
 							>
 								Fediverse profile on {data.profile.instanceDomain}
 							</a>

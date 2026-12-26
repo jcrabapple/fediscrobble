@@ -126,3 +126,48 @@ describe('layout.css destructive ghost button contrast', () => {
 		expect(contrastRatio(accent, bg)).toBeGreaterThanOrEqual(3.0);
 	});
 });
+
+describe('layout.css inline link styling (.fs-link)', () => {
+	it('defines persistent resting underline, hover/focus-visible styles, and forced-colors rules', () => {
+		const restingBlock = layoutCss.match(/\.fs-link\s*\{([\s\S]*?)\}/);
+		expect(restingBlock?.[1]).toContain('color: var(--fs-accent);');
+		expect(restingBlock?.[1]).toContain('text-decoration-line: underline;');
+		expect(restingBlock?.[1]).toContain('text-decoration-thickness: 1px;');
+		expect(restingBlock?.[1]).toContain('text-underline-offset: 0.18em;');
+		expect(restingBlock?.[1]).toContain('text-decoration-skip-ink: auto;');
+
+		const interactiveBlock = layoutCss.match(
+			/\.fs-link:hover,\s*\.fs-link:focus-visible\s*\{([\s\S]*?)\}/
+		);
+		expect(interactiveBlock?.[1]).toContain('color: var(--fs-accent-hover);');
+		expect(interactiveBlock?.[1]).toContain('text-decoration-thickness: 2px;');
+
+		const focusBlock = layoutCss.match(/:where\([^)]*\):focus-visible\s*\{([\s\S]*?)\}/);
+		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-accent);');
+
+		const forcedColorsBlock = layoutCss.match(
+			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
+		);
+		expect(forcedColorsBlock?.[1]).toContain('.fs-link');
+		expect(forcedColorsBlock?.[1]).toContain('color: LinkText;');
+		expect(forcedColorsBlock?.[1]).toContain('text-decoration-line: underline;');
+	});
+
+	it('applies .fs-link to inline links on home, settings, and user profile routes', () => {
+		const routesDir = dirname(fileURLToPath(import.meta.url));
+		const homePage = readFileSync(resolve(routesDir, '+page.svelte'), 'utf8');
+		const settingsPage = readFileSync(resolve(routesDir, 'settings/+page.svelte'), 'utf8');
+		const userPage = readFileSync(resolve(routesDir, 'users/[identifier]/+page.svelte'), 'utf8');
+
+		expect(homePage.match(/class="fs-link"/g)).toHaveLength(2);
+		expect(settingsPage.match(/class="fs-link"/g)).toHaveLength(4);
+		expect(userPage).toContain('class="fs-link"');
+		expect(userPage).toContain('class="fs-meta fs-link"');
+
+		// None of the Android app or Listening room inline links rely on hover:underline alone
+		expect(homePage).not.toMatch(/fediscrobble-android[\s\S]{0,160}hover:underline/);
+		expect(settingsPage).not.toMatch(/fediscrobble-android[\s\S]{0,160}hover:underline/);
+		expect(settingsPage).not.toMatch(/resolve\('\/friends'\)[\s\S]{0,80}hover:underline/);
+		expect(settingsPage).not.toMatch(/resolve\('\/developers'\)[\s\S]{0,80}hover:underline/);
+	});
+});
