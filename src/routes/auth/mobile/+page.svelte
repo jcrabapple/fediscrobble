@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import ActionButton from '#lib/components/ActionButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import { buildMobileActionHref, buildMobileAuthQueryString } from '#lib/mobile-auth';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
+	let approving = $state(false);
 	let signingIn = $state(false);
 	let errorDismissed = $state(false);
 	let handleInput = $state<HTMLInputElement | null>(null);
@@ -77,7 +79,21 @@
 					</div>
 				</div>
 
-				<form method="POST" action={approveAction} class="mt-5 flex flex-col gap-3">
+				<form
+					method="POST"
+					action={approveAction}
+					use:enhance={() => {
+						approving = true;
+						errorDismissed = false;
+						return async ({ result, update }) => {
+							if (result.type !== 'redirect') {
+								approving = false;
+							}
+							await update({ reset: false });
+						};
+					}}
+					class="mt-5 flex flex-col gap-3"
+				>
 					<input type="hidden" name="code_challenge" value={data.params.codeChallenge} />
 					<input
 						type="hidden"
@@ -86,9 +102,14 @@
 					/>
 					<input type="hidden" name="state" value={data.params.state} />
 					<input type="hidden" name="redirect_uri" value={data.params.redirectUri} />
-					<button type="submit" class="fs-btn-primary w-full">
+					<ActionButton
+						type="submit"
+						pending={approving}
+						pendingLabel="Continuing…"
+						class="fs-btn-primary w-full"
+					>
 						Continue as @{data.signedInUser.username}
-					</button>
+					</ActionButton>
 				</form>
 			</div>
 
@@ -151,14 +172,14 @@
 					/>
 				</FormField>
 
-				<button
+				<ActionButton
 					type="submit"
-					disabled={signingIn}
-					aria-busy={signingIn}
+					pending={signingIn}
+					pendingLabel="Connecting…"
 					class="fs-btn-primary w-full"
 				>
-					{signingIn ? 'Connecting…' : 'Sign in with Fediverse'}
-				</button>
+					Sign in with Fediverse
+				</ActionButton>
 			</form>
 		{/if}
 	</section>

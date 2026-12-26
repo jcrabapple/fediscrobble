@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import type { PageData } from './$types';
@@ -23,7 +24,10 @@
 
 	let followerMsg = $state<string | null>(null);
 	let followerIsError = $state(false);
-	let busyFollowId = $state<string | null>(null);
+	let busyFollowAction = $state<{
+		id: string;
+		kind: 'approve' | 'decline' | 'remove';
+	} | null>(null);
 	let busyUnfollowId = $state<string | null>(null);
 	let busyRelayId = $state<string | null>(null);
 
@@ -131,7 +135,8 @@
 	}
 
 	async function approveFollower(followId: string) {
-		busyFollowId = followId;
+		if (busyFollowAction?.id === followId) return;
+		busyFollowAction = { id: followId, kind: 'approve' };
 		followerMsg = null;
 		followerIsError = false;
 		try {
@@ -151,12 +156,17 @@
 			followerIsError = true;
 			followerMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
-			busyFollowId = null;
+			busyFollowAction = null;
 		}
 	}
 
-	async function rejectOrRemoveFollower(followId: string, label: string) {
-		busyFollowId = followId;
+	async function rejectOrRemoveFollower(
+		followId: string,
+		label: string,
+		kind: 'decline' | 'remove'
+	) {
+		if (busyFollowAction?.id === followId) return;
+		busyFollowAction = { id: followId, kind };
 		followerMsg = null;
 		followerIsError = false;
 		try {
@@ -176,7 +186,7 @@
 			followerIsError = true;
 			followerMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
-			busyFollowId = null;
+			busyFollowAction = null;
 		}
 	}
 
@@ -533,22 +543,28 @@
 										</div>
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
-										<button
+										<ActionButton
 											type="button"
-											disabled={busyFollowId === req.followId}
+											pending={busyFollowAction?.id === req.followId &&
+												busyFollowAction.kind === 'approve'}
+											pendingLabel="Approving…"
+											disabled={busyFollowAction?.id === req.followId}
 											onclick={() => approveFollower(req.followId)}
 											class="fs-btn-primary min-h-8 px-2.5 py-1 text-xs"
 										>
 											Approve
-										</button>
-										<button
+										</ActionButton>
+										<ActionButton
 											type="button"
-											disabled={busyFollowId === req.followId}
-											onclick={() => rejectOrRemoveFollower(req.followId, 'Decline')}
+											pending={busyFollowAction?.id === req.followId &&
+												busyFollowAction.kind === 'decline'}
+											pendingLabel="Declining…"
+											disabled={busyFollowAction?.id === req.followId}
+											onclick={() => rejectOrRemoveFollower(req.followId, 'Decline', 'decline')}
 											class="fs-btn-danger-ghost shrink-0"
 										>
 											Decline
-										</button>
+										</ActionButton>
 									</div>
 								</li>
 							{/each}
@@ -599,20 +615,23 @@
 											<p class="fs-meta truncate text-[var(--fs-muted)]">{follower.handle}</p>
 										</div>
 									</div>
-									<button
+									<ActionButton
 										type="button"
-										disabled={busyFollowId === follower.followId}
+										pending={busyFollowAction?.id === follower.followId &&
+											busyFollowAction.kind === 'remove'}
+										pendingLabel="Removing…"
+										disabled={busyFollowAction?.id === follower.followId}
 										onclick={() =>
 											openConfirm(
 												`Remove ${follower.displayName || follower.handle}?`,
 												'They will lose access to your followers-only scrobbles and likes.',
 												'Remove follower',
-												() => rejectOrRemoveFollower(follower.followId, 'Remove follower')
+												() => rejectOrRemoveFollower(follower.followId, 'Remove follower', 'remove')
 											)}
 										class="fs-btn-danger-ghost shrink-0"
 									>
 										Remove
-									</button>
+									</ActionButton>
 								</li>
 							{/each}
 						</ul>
@@ -639,9 +658,14 @@
 							class="fs-input w-full"
 						/>
 					</FormField>
-					<button type="submit" disabled={followLoading} class="fs-btn-primary shrink-0">
+					<ActionButton
+						type="submit"
+						pending={followLoading}
+						pendingLabel="Following…"
+						class="fs-btn-primary shrink-0"
+					>
 						Follow
-					</button>
+					</ActionButton>
 				</form>
 				{#if followMsg}
 					<p
@@ -696,9 +720,10 @@
 										</p>
 									</div>
 								</div>
-								<button
+								<ActionButton
 									type="button"
-									disabled={busyUnfollowId === f.followId}
+									pending={busyUnfollowId === f.followId}
+									pendingLabel="Unfollowing…"
 									onclick={() =>
 										openConfirm(
 											`Unfollow ${f.displayName || f.handle}?`,
@@ -709,7 +734,7 @@
 									class="fs-btn-danger-ghost shrink-0"
 								>
 									Unfollow
-								</button>
+								</ActionButton>
 							</li>
 						{/each}
 					</ul>
@@ -734,9 +759,14 @@
 							class="fs-input w-full"
 						/>
 					</FormField>
-					<button type="submit" disabled={atprotoLoading} class="fs-btn-ghost shrink-0">
+					<ActionButton
+						type="submit"
+						pending={atprotoLoading}
+						pendingLabel="Pulling…"
+						class="fs-btn-ghost shrink-0"
+					>
 						Pull plays
-					</button>
+					</ActionButton>
 				</form>
 				{#if atprotoMsg}
 					<p
@@ -767,9 +797,14 @@
 								class="fs-input w-full"
 							/>
 						</FormField>
-						<button type="submit" disabled={relayLoading} class="fs-btn-ghost shrink-0">
+						<ActionButton
+							type="submit"
+							pending={relayLoading}
+							pendingLabel="Subscribing…"
+							class="fs-btn-ghost shrink-0"
+						>
 							Subscribe
-						</button>
+						</ActionButton>
 					</form>
 					{#if relayMsg}
 						<p
@@ -787,9 +822,10 @@
 							{#each data.feed.relays as r (r.id)}
 								<li class="fs-meta flex items-center justify-between gap-2 py-3 last:pb-0">
 									<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
-									<button
+									<ActionButton
 										type="button"
-										disabled={busyRelayId === r.id}
+										pending={busyRelayId === r.id}
+										pendingLabel="Removing…"
 										onclick={() =>
 											openConfirm(
 												'Unsubscribe from relay?',
@@ -800,7 +836,7 @@
 										class="fs-btn-danger-ghost shrink-0"
 									>
 										Remove
-									</button>
+									</ActionButton>
 								</li>
 							{/each}
 						</ul>
