@@ -645,14 +645,10 @@
 								>
 									{#if data.account.defaultVisibility === 'followers'}
 										Locked on while your default scope is Followers only. Review requests in your
-										<a href={resolve('/friends')} class="text-[var(--fs-accent)] underline">
-											Listening room
-										</a>.
+										<a href={resolve('/friends')} class="fs-link"> Listening room </a>.
 									{:else}
 										Approve or decline pending requests in your
-										<a href={resolve('/friends')} class="text-[var(--fs-accent)] hover:underline">
-											Listening room
-										</a>.
+										<a href={resolve('/friends')} class="fs-link"> Listening room </a>.
 									{/if}
 								</p>
 							</div>
@@ -715,7 +711,7 @@
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-link"
 						>
 							FediScrobble Android app
 						</a>
@@ -1094,10 +1090,7 @@
 					</ul>
 					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
 						Building a Fediverse client?
-						<a
-							href={resolve('/developers')}
-							class="font-medium text-[var(--fs-accent)] hover:underline"
-						>
+						<a href={resolve('/developers')} class="fs-link">
 							View the client SDK &amp; integration guide →
 						</a>
 					</p>

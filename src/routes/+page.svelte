@@ -340,7 +340,7 @@
 								href="https://github.com/jcrabapple/fediscrobble-android"
 								target="_blank"
 								rel="noopener noreferrer"
-								class="font-medium text-[var(--fs-accent)] hover:underline"
+								class="fs-link"
 							>
 								FediScrobble Android app
 							</a>
@@ -430,7 +430,7 @@
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-link"
 						>
 							FediScrobble Android app
 						</a>
