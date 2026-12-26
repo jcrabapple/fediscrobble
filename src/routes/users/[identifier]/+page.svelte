@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { getNextDeleteFocusId } from './delete-focus';
@@ -17,7 +20,8 @@
 	let featType = $state<'album' | 'track' | 'artist'>('album');
 	let featTitle = $state('');
 	let featSubtitle = $state('');
-	let featSaving = $state(false);
+	let featAction = $state<'save' | 'clear' | null>(null);
+	let featSaving = $derived(featAction !== null);
 	let featError = $state<string | null>(null);
 
 	let sharingKey = $state<string | null>(null);
@@ -34,6 +38,54 @@
 	let editAlbum = $state('');
 	let editError = $state<string | null>(null);
 	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
+
+	let manualScrobbleOpen = $state(false);
+	let dismissedAutoOpen = $state(false);
+	let manualScrobbleTriggerEl = $state<HTMLElement | null>(null);
+
+	let manualFormError = $derived(
+		form && form.action === 'addScrobble' && 'error' in form && typeof form.error === 'string'
+			? form.error
+			: null
+	);
+	let manualFormDuplicate = $derived(
+		Boolean(form && form.action === 'addScrobble' && 'duplicate' in form && form.duplicate)
+	);
+	let manualFormValues = $derived(
+		form && form.action === 'addScrobble' && 'values' in form && form.values ? form.values : null
+	);
+	let isManualScrobbleOpen = $derived(
+		data.isOwner &&
+			(manualScrobbleOpen ||
+				(!dismissedAutoOpen &&
+					(page.url.searchParams.get('log') === '1' || Boolean(manualFormError))))
+	);
+
+	function openManualScrobble(trigger?: HTMLElement | null) {
+		manualScrobbleTriggerEl = trigger ?? null;
+		dismissedAutoOpen = false;
+		manualScrobbleOpen = true;
+		spinActionStatus = null;
+	}
+
+	function closeManualScrobble() {
+		manualScrobbleOpen = false;
+		dismissedAutoOpen = true;
+		if (typeof window !== 'undefined' && page.url.searchParams.has('log')) {
+			const nextUrl = new URL(page.url.href);
+			nextUrl.searchParams.delete('log');
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void replaceState(nextUrl.pathname + nextUrl.search + nextUrl.hash, page.state);
+		}
+	}
+
+	async function handleManualScrobbleRecorded(payload: { trackName: string; artistName: string }) {
+		closeManualScrobble();
+		const msg = `Logged ${payload.trackName} by ${payload.artistName}.`;
+		spinActionStatus = { text: msg, isError: false };
+		announcePolite(msg);
+		await invalidateAll();
+	}
 
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
 	const deleteButtonEls = new Map<string, HTMLButtonElement>();
@@ -147,6 +199,7 @@
 	let rotAlbum = $state('');
 	let rotNote = $state('');
 	let rotSaving = $state(false);
+	let removingRotationId = $state<string | null>(null);
 	let rotMsg = $state<{ text: string; isError: boolean } | null>(null);
 
 	let followBusy = $state(false);
@@ -163,6 +216,8 @@
 			editingId = null;
 			savingEditId = null;
 			editError = null;
+			manualScrobbleOpen = false;
+			dismissedAutoOpen = false;
 			featError = null;
 			rotMsg = null;
 			followError = null;
@@ -212,7 +267,9 @@
 		return parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
 	}
 
-	function buildActionHref(actionName: 'toggleLove' | 'deleteScrobble' | 'editScrobble'): string {
+	function buildActionHref(
+		actionName: 'addScrobble' | 'toggleLove' | 'deleteScrobble' | 'editScrobble'
+	): string {
 		const parts: string[] = [];
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
 			parts.push(`period=${encodeURIComponent(data.period)}`);
@@ -264,7 +321,8 @@
 	}
 
 	async function saveFeatured(clear = false) {
-		featSaving = true;
+		if (featAction !== null) return;
+		featAction = clear ? 'clear' : 'save';
 		featError = null;
 		try {
 			const res = await fetch('/api/settings/featured', {
@@ -289,7 +347,7 @@
 		} catch (err) {
 			featError = err instanceof Error ? err.message : 'Network error';
 		} finally {
-			featSaving = false;
+			featAction = null;
 		}
 	}
 
@@ -425,6 +483,8 @@
 	}
 
 	async function removeFromRotation(id: string) {
+		if (removingRotationId === id) return;
+		removingRotationId = id;
 		rotMsg = null;
 		const item = data.rotation.find((entry) => entry.id === id);
 		try {
@@ -449,6 +509,10 @@
 			const msg = err instanceof Error ? err.message : 'Network error';
 			rotMsg = { text: msg, isError: true };
 			announceAssertive(msg);
+		} finally {
+			if (removingRotationId === id) {
+				removingRotationId = null;
+			}
 		}
 	}
 </script>
@@ -643,23 +707,27 @@
 					<p role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">{featError}</p>
 				{/if}
 				<div class="mt-3 flex flex-wrap gap-2.5">
-					<button
+					<ActionButton
 						type="button"
+						pending={featAction === 'save'}
+						pendingLabel="Saving…"
 						disabled={featSaving || !featTitle.trim()}
 						onclick={() => saveFeatured(false)}
 						class="fs-btn-primary"
 					>
 						Save featured pick
-					</button>
+					</ActionButton>
 					{#if data.featured}
-						<button
+						<ActionButton
 							type="button"
+							pending={featAction === 'clear'}
+							pendingLabel="Clearing…"
 							disabled={featSaving}
 							onclick={() => saveFeatured(true)}
 							class="fs-btn-ghost text-[var(--fs-danger)]"
 						>
 							Clear pick
-						</button>
+						</ActionButton>
 					{/if}
 					<button
 						type="button"
@@ -717,14 +785,15 @@
 							/>
 							Also post to {data.profile.instanceDomain}
 						</label>
-						<button
+						<ActionButton
 							type="button"
-							disabled={sharingKey === 'now'}
+							pending={sharingKey === 'now'}
+							pendingLabel="Sharing…"
 							onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
 							class="fs-btn-primary shrink-0"
 						>
-							{sharingKey === 'now' ? 'Sharing…' : 'Share spin'}
-						</button>
+							Share spin
+						</ActionButton>
 					</div>
 				{/if}
 			</div>
@@ -924,13 +993,15 @@
 								<p class="fs-meta mt-1 break-words text-[var(--fs-muted)]">{item.note}</p>
 							{/if}
 							{#if data.isOwner}
-								<button
+								<ActionButton
 									type="button"
+									pending={removingRotationId === item.id}
+									pendingLabel="Removing…"
 									onclick={() => removeFromRotation(item.id)}
-									class="fs-meta mt-1.5 min-h-8 self-start px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
+									class="fs-meta mt-1.5 min-h-8 self-start px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)] disabled:cursor-not-allowed disabled:opacity-55"
 								>
 									Remove
-								</button>
+								</ActionButton>
 							{/if}
 						</div>
 					{/each}
@@ -979,9 +1050,14 @@
 							class="fs-input w-full"
 						/>
 					</FormField>
-					<button type="submit" disabled={rotSaving} class="fs-btn-primary sm:col-span-2">
+					<ActionButton
+						type="submit"
+						pending={rotSaving}
+						pendingLabel="Adding…"
+						class="fs-btn-primary sm:col-span-2"
+					>
 						Add record
-					</button>
+					</ActionButton>
 				</form>
 			{/if}
 
@@ -1002,14 +1078,23 @@
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 			<h2 bind:this={recentSpinsHeadingEl} tabindex="-1" class="fs-h2">Recent spins</h2>
 			{#if data.isOwner}
-				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-					<input
-						type="checkbox"
-						bind:checked={alsoPostMastodon}
-						class="accent-[var(--fs-accent)]"
-					/>
-					Cross-post shared spins to {data.profile.instanceDomain}
-				</label>
+				<div class="flex flex-wrap items-center gap-3">
+					<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+						<input
+							type="checkbox"
+							bind:checked={alsoPostMastodon}
+							class="accent-[var(--fs-accent)]"
+						/>
+						Cross-post shared spins to {data.profile.instanceDomain}
+					</label>
+					<button
+						type="button"
+						onclick={(e) => openManualScrobble(e.currentTarget)}
+						class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+					>
+						Log a spin
+					</button>
+				</div>
 			{/if}
 		</div>
 
@@ -1022,7 +1107,7 @@
 			>
 				{spinActionStatus.text}
 			</div>
-		{:else if form && 'error' in form && form.error && !(form.action === 'editScrobble' && editingId)}
+		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble' && !(form.action === 'editScrobble' && editingId)}
 			<div
 				role="alert"
 				class="fs-meta mb-4 rounded-xl border border-[var(--fs-danger)]/50 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-danger)]"
@@ -1124,7 +1209,18 @@
 					</a>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 				{:else}
-					No spins recorded yet.
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<p>No spins recorded yet.</p>
+						{#if data.isOwner}
+							<button
+								type="button"
+								onclick={(e) => openManualScrobble(e.currentTarget)}
+								class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+							>
+								Log a spin
+							</button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		{:else}
@@ -1157,7 +1253,6 @@
 									</p>
 								</div>
 							</div>
-
 							<div
 								class="flex flex-wrap items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
 							>
@@ -1201,19 +1296,20 @@
 										>
 											<input type="hidden" name="scrobbleId" value={item.id} />
 											<input type="hidden" name="score" value={item.isLoved ? '0' : '1'} />
-											<ToggleButton
+											<ActionButton
 												type="submit"
-												label="Love"
-												contextLabel={`${item.trackName} by ${item.artistName}`}
-												pressed={item.isLoved}
-												disabled={lovingKey === item.id ||
-													deletingKey === item.id ||
-													savingEditId === item.id}
-												busy={lovingKey === item.id}
+												pending={lovingKey === item.id}
+												pendingLabel="Saving…"
+												disabled={deletingKey === item.id || savingEditId === item.id}
+												aria-pressed={item.isLoved}
+												aria-label={`Love ${item.trackName} by ${item.artistName}`}
 												class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 											>
-												{#snippet icon()}{item.isLoved ? '♥' : '♡'}{/snippet}
-											</ToggleButton>
+												<span class="inline-flex shrink-0 items-center" aria-hidden="true">
+													{item.isLoved ? '♥' : '♡'}
+												</span>
+												<span>Love</span>
+											</ActionButton>
 										</form>
 
 										<button
@@ -1235,16 +1331,16 @@
 											Edit
 										</button>
 
-										<button
+										<ActionButton
 											type="button"
-											disabled={sharingKey === item.id ||
-												deletingKey === item.id ||
-												savingEditId === item.id}
+											pending={sharingKey === item.id}
+											pendingLabel="Sharing…"
+											disabled={deletingKey === item.id || savingEditId === item.id}
 											onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
 											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 										>
-											{sharingKey === item.id ? 'Sharing…' : 'Share spin'}
-										</button>
+											Share spin
+										</ActionButton>
 
 										{#if confirmDeleteId === item.id}
 											<form
@@ -1302,13 +1398,14 @@
 												}}
 											>
 												<input type="hidden" name="scrobbleId" value={item.id} />
-												<button
+												<ActionButton
 													type="submit"
-													disabled={deletingKey === item.id}
+													pending={deletingKey === item.id}
+													pendingLabel="Deleting…"
 													class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-2.5 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
 												>
-													{deletingKey === item.id ? 'Deleting…' : 'Confirm delete'}
-												</button>
+													Confirm delete
+												</ActionButton>
 												<button
 													bind:this={cancelDeleteBtn}
 													type="button"
@@ -1662,11 +1759,9 @@
 
 		<div class="fs-panel grid grid-cols-1 gap-8 p-6 lg:grid-cols-12">
 			<div class="min-w-0 lg:col-span-6">
-				<img
+				<CollagePreview
 					src={collageImageUrl}
 					alt={`${collageSize}x${collageSize} top albums collage for ${data.profile.handle}`}
-					class="w-full rounded-xl border border-[var(--fs-line)]"
-					loading="lazy"
 				/>
 			</div>
 			<div class="min-w-0 space-y-5 lg:col-span-6">
@@ -1717,3 +1812,17 @@
 		</div>
 	</section>
 </main>
+
+{#if data.isOwner}
+	<ManualScrobbleModal
+		open={isManualScrobbleOpen}
+		actionHref={buildActionHref('addScrobble')}
+		defaultVisibility={data.defaultVisibility ?? 'public'}
+		triggerEl={manualScrobbleTriggerEl}
+		serverError={manualFormError}
+		serverDuplicate={manualFormDuplicate}
+		serverValues={manualFormValues}
+		onclose={closeManualScrobble}
+		onrecorded={handleManualScrobbleRecorded}
+	/>
+{/if}
