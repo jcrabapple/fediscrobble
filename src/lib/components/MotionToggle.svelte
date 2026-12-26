@@ -7,8 +7,10 @@
 		class?: string;
 	}
 
-	let { class: className = 'fs-btn-ghost gap-1.5 px-2.5 py-1.5 text-xs whitespace-nowrap' }: Props =
-		$props();
+	let {
+		class:
+			className = 'fs-btn-ghost gap-1 px-2 py-1.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-2.5'
+	}: Props = $props();
 
 	function handleToggle() {
 		const isReduced = toggleMotion();
