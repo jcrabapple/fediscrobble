@@ -1,7 +1,11 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { desc, eq } from 'drizzle-orm';
-import { consumeAuthErrorFlash, prepareMastodonOAuthLogin } from '#lib/server/auth';
+import {
+	consumeAuthErrorFlash,
+	isInstanceAdmin,
+	prepareMastodonOAuthLogin
+} from '#lib/server/auth';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
@@ -9,7 +13,7 @@ import { getGlobalDiscovery } from '#lib/server/social';
 
 export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	const authError = consumeAuthErrorFlash(cookies);
-	const [recentUsers, discovery] = await Promise.all([
+	const [recentUsers, discovery, isAdmin] = await Promise.all([
 		db
 			.select({
 				username: localAccounts.username,
@@ -21,7 +25,14 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 			.innerJoin(actors, eq(localAccounts.actorId, actors.id))
 			.orderBy(desc(localAccounts.createdAt))
 			.limit(12),
-		getGlobalDiscovery()
+		getGlobalDiscovery(),
+		locals.user
+			? isInstanceAdmin(
+					locals.user.actor.id,
+					locals.user.account.username,
+					locals.user.actor.handle
+				)
+			: Promise.resolve(false)
 	]);
 
 	return {
@@ -34,7 +45,8 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 					instanceDomain: locals.user.account.instanceDomain,
 					defaultVisibility: locals.user.account.defaultVisibility,
 					requireFollowApproval: locals.user.account.requireFollowApproval,
-					hasScrobbleToken: Boolean(locals.user.account.scrobbleTokenHash)
+					hasScrobbleToken: Boolean(locals.user.account.scrobbleTokenHash),
+					isAdmin
 				}
 			: null,
 		publicOrigin: getPublicOrigin(url.origin),

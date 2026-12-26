@@ -263,7 +263,7 @@
 			};
 			if (!res.ok) {
 				atprotoIsError = true;
-				atprotoMsg = body.message || `ATProto pull failed (${res.status})`;
+				atprotoMsg = body.message || `Bluesky / teal.fm sync failed (${res.status})`;
 				return;
 			}
 			atprotoMsg = `Pulled ${body.imported ?? 0} plays from ${body.friendHandle} into your room.`;
@@ -744,14 +744,13 @@
 			<section class="fs-panel p-5">
 				<h2 class="fs-h2">Follow a Bluesky or teal.fm friend</h2>
 				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Pull public <code>fm.teal.feed.play</code> records from any ATProto handle straight into your
-					listening room.
+					Pull public plays from any Bluesky or teal.fm account straight into your listening room.
 				</p>
 				<form
 					onsubmit={pullAtProtoFriend}
 					class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end"
 				>
-					<FormField id="atproto-friend-input" label="ATProto or Bluesky handle" class="flex-1">
+					<FormField id="atproto-friend-input" label="Bluesky or teal.fm handle" class="flex-1">
 						<input
 							id="atproto-friend-input"
 							type="text"
@@ -781,14 +780,15 @@
 				{/if}
 			</section>
 
-			<section class="fs-panel p-5">
-				<h2 class="fs-h2">Music relays</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Syndicate public ActivityPub <code>Listen</code> activities into the club feed and weekly charts.
-				</p>
-				{#if data.user.isAdmin}
+			{#if data.user.isAdmin}
+				<section class="fs-panel p-5">
+					<h2 class="fs-h2">Music relays</h2>
+					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+						Subscribe this server to a Music Relay to bring public listens from other servers into
+						the club feed and weekly charts.
+					</p>
 					<form onsubmit={submitRelay} class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end">
-						<FormField id="relay-url-input" label="Music relay actor URL" class="flex-1">
+						<FormField id="relay-url-input" label="Music relay URL" class="flex-1">
 							<input
 								id="relay-url-input"
 								type="url"
@@ -806,28 +806,22 @@
 							Subscribe
 						</ActionButton>
 					</form>
-				{:else}
-					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
-						Instance administrators manage active relay subscriptions for this node.
-					</p>
-				{/if}
-				{#if relayMsg}
-					<p
-						role={relayIsError ? 'alert' : 'status'}
-						class="fs-meta mt-2.5 {relayIsError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{relayMsg}
-					</p>
-				{/if}
+					{#if relayMsg}
+						<p
+							role={relayIsError ? 'alert' : 'status'}
+							class="fs-meta mt-2.5 {relayIsError
+								? 'text-[var(--fs-danger)]'
+								: 'text-[var(--fs-accent)]'}"
+						>
+							{relayMsg}
+						</p>
+					{/if}
 
-				{#if data.feed.relays.length > 0}
-					<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
-						{#each data.feed.relays as r (r.id)}
-							<li class="fs-meta flex items-center justify-between gap-2 py-3 last:pb-0">
-								<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
-								{#if data.user.isAdmin}
+					{#if data.feed.relays.length > 0}
+						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
+							{#each data.feed.relays as r (r.id)}
+								<li class="fs-meta flex items-center justify-between gap-2 py-3 last:pb-0">
+									<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
 									<ActionButton
 										type="button"
 										pending={busyRelayId === r.id}
@@ -843,12 +837,12 @@
 									>
 										Remove
 									</ActionButton>
-								{/if}
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</section>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</section>
+			{/if}
 		</aside>
 	</div>
 </main>

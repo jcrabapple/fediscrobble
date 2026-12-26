@@ -563,8 +563,24 @@
 
 			{#if liveFeed.length === 0}
 				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
-					No public spins yet. Connect a player or subscribe to a Music Relay to get the turntable
-					moving.
+					{#if data.user?.isAdmin}
+						No public spins yet. Connect a music player in
+						<a href={resolve('/settings')} class="text-[var(--fs-accent)] hover:underline">
+							Settings
+						</a>, or subscribe this server to a Music Relay in
+						<a href={resolve('/friends')} class="text-[var(--fs-accent)] hover:underline">
+							Friends
+						</a>
+						to get the turntable moving.
+					{:else if data.user}
+						No public spins yet. Connect a music player in
+						<a href={resolve('/settings')} class="text-[var(--fs-accent)] hover:underline">
+							Settings
+						</a>
+						to start scrobbling and get the turntable moving.
+					{:else}
+						No public spins yet. Sign in and connect a music player to get the turntable moving.
+					{/if}
 				</div>
 			{:else}
 				<ul class="fs-panel divide-y divide-[var(--fs-line)]">

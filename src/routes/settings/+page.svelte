@@ -279,10 +279,10 @@
 			}
 			collageStatus = {
 				text: body.mastodonUrl
-					? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to Fediverse and ${data.account.instanceDomain}.`
+					? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers and ${data.account.instanceDomain}.`
 					: collagePostMastodon
-						? `Published ${collageSize}x${collageSize} collage to ActivityPub followers (Mastodon cross-post failed — try signing out and back in to grant write:media).`
-						: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to ActivityPub followers.`,
+						? `Published ${collageSize}x${collageSize} collage to your followers (cross-posting to ${data.account.instanceDomain} failed — try signing out and back in to grant permission to upload images).`
+						: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers.`,
 				isError: false
 			};
 		} catch (err) {
@@ -357,7 +357,7 @@
 			}
 			atAppPassword = '';
 			atStatus = {
-				text: `Connected ATProto bridge for ${body.mirror?.handle ?? atHandle}.`,
+				text: `Connected Bluesky / teal.fm bridge for ${body.mirror?.handle ?? atHandle}.`,
 				isError: false
 			};
 			await invalidateAll();
@@ -380,7 +380,7 @@
 				return;
 			}
 			atStatus = {
-				text: `Synced ATProto plays: ${body.imported ?? 0} imported (${body.duplicates ?? 0} already present).`,
+				text: `Synced Bluesky / teal.fm plays: ${body.imported ?? 0} imported (${body.duplicates ?? 0} already present).`,
 				isError: false
 			};
 			await invalidateAll();
@@ -393,8 +393,8 @@
 
 	function confirmDisconnectAtProto() {
 		openConfirm({
-			title: 'Disconnect ATProto bridge?',
-			body: 'This removes your saved ATProto handle and encrypted App Password from FediScrobble. Already-imported plays stay in your history.',
+			title: 'Disconnect Bluesky / teal.fm bridge?',
+			body: 'This removes your saved Bluesky handle and encrypted App Password from FediScrobble. Already-imported plays stay in your history.',
 			confirmLabel: 'Disconnect bridge',
 			onConfirm: async () => {
 				if (atPendingAction !== null) return;
@@ -408,7 +408,7 @@
 					}
 					atHandle = '';
 					atAppPassword = '';
-					atStatus = { text: 'Disconnected ATProto bridge.', isError: false };
+					atStatus = { text: 'Disconnected Bluesky / teal.fm bridge.', isError: false };
 					await invalidateAll();
 				} catch (err) {
 					atStatus = {
@@ -442,7 +442,7 @@
 				return;
 			}
 			migrationStatus = {
-				text: 'Saved alsoKnownAs aliases on your ActivityPub actor.',
+				text: 'Saved account aliases for migration.',
 				isError: false
 			};
 			await invalidateAll();
@@ -460,9 +460,9 @@
 		const target = moveTargetInput.trim();
 		if (!target) return;
 		openConfirm({
-			title: 'Broadcast ActivityPub Move?',
-			body: `This sends an irreversible Move activity to all remote followers telling their servers to unfollow you here and follow ${target}. Make sure the target account lists your current actor URI in its alsoKnownAs first.`,
-			confirmLabel: 'Broadcast Move',
+			title: 'Move followers to new account?',
+			body: `This sends an irreversible move notice to all remote followers telling their servers to unfollow you here and follow ${target}. Make sure your new account already lists this profile as an alias first.`,
+			confirmLabel: 'Move followers',
 			onConfirm: async () => {
 				if (migrationPendingAction !== null) return;
 				migrationPendingAction = 'move';
@@ -482,7 +482,7 @@
 						return;
 					}
 					migrationStatus = {
-						text: `Broadcasted ActivityPub Move to ${body.movedToUri}.`,
+						text: `Started moving followers to ${body.movedToUri}.`,
 						isError: false
 					};
 					moveTargetInput = '';
@@ -513,7 +513,7 @@
 				migrationStatus = { text: `Cancel failed (${res.status})`, isError: true };
 				return;
 			}
-			migrationStatus = { text: 'Cleared movedTo redirect.', isError: false };
+			migrationStatus = { text: 'Cleared account move redirect.', isError: false };
 			await invalidateAll();
 		} catch (err) {
 			migrationStatus = {
@@ -675,9 +675,8 @@
 					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Signed in via <strong class="text-[var(--fs-ink)]">
 							{data.account.instanceDomain}
-						</strong>. Refresh your display name and avatar from Mastodon and broadcast an
-						ActivityPub
-						<code>Update</code> to followers.
+						</strong>. Refresh your display name and avatar from Mastodon and share the update with
+						your followers.
 					</p>
 					<div class="mt-4">
 						<ActionButton
@@ -1031,9 +1030,23 @@
 				<h2 class="fs-h2">Enable listening pills on supported clients</h2>
 				<p class="fs-meta mt-1 max-w-[65ch] [text-wrap:pretty] text-[var(--fs-muted)]">
 					Add this link to one of your Mastodon profile metadata fields. Your FediScrobble page
-					includes a matching <code>rel=&quot;me&quot;</code> back-link for verification, and supported
-					clients automatically display your live &amp; post-time listening pills.
+					includes a verified profile link back to Mastodon, so supported clients automatically
+					display your live &amp; post-time listening pills.
 				</p>
+				<details
+					class="fs-meta mt-3 max-w-xl rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
+				>
+					<summary
+						class="cursor-pointer font-medium text-[var(--fs-ink)] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)]"
+					>
+						Technical details
+					</summary>
+					<p class="mt-2 [text-wrap:pretty]">
+						Your FediScrobble profile page emits a matching
+						<code class="font-mono text-[var(--fs-ink)]">rel=&quot;me&quot;</code> back-link to your Mastodon
+						profile URL for automatic link verification.
+					</p>
+				</details>
 				<div
 					class="mt-4 flex max-w-xl items-center justify-between gap-2.5 rounded-xl border border-[var(--fs-line)] bg-[#090c11] px-3.5 py-2.5"
 				>
@@ -1196,24 +1209,23 @@
 			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 md:grid-cols-2"
 		>
 			<div class="min-w-0">
-				<h2 class="fs-h2">ATProto &amp; teal.fm bridge</h2>
+				<h2 class="fs-h2">Bluesky &amp; teal.fm bridge</h2>
 				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
-					Two-way sync between <code>fm.teal.feed.play</code> /
-					<code>fm.teal.alpha.feed.play</code> records on your Bluesky PDS and FediScrobble. Only
+					Two-way sync between your Bluesky / teal.fm listening history and FediScrobble. Only
 					<strong class="text-[var(--fs-ink)]">public</strong> plays are ever mirrored outbound.
 				</p>
 
 				<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3.5">
 					<div>
 						<label for="atproto-handle" class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]">
-							ATProto handle or DID
+							Bluesky handle
 						</label>
 						<input
 							id="atproto-handle"
 							type="text"
 							bind:value={atHandle}
 							required
-							placeholder="you.bsky.social or did:plc:..."
+							placeholder="you.bsky.social"
 							class="fs-input w-full"
 						/>
 					</div>
@@ -1222,7 +1234,7 @@
 							for="atproto-app-password"
 							class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]"
 						>
-							ATProto App Password
+							Bluesky App Password
 						</label>
 						<input
 							id="atproto-app-password"
@@ -1302,19 +1314,39 @@
 						{atStatus.text}
 					</p>
 				{/if}
+
+				<details
+					class="fs-meta mt-4 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
+				>
+					<summary
+						class="cursor-pointer font-medium text-[var(--fs-ink)] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)]"
+					>
+						Technical details
+					</summary>
+					<div class="mt-2 space-y-1.5 [text-wrap:pretty]">
+						<p>
+							Reads and writes <code class="font-mono text-[var(--fs-ink)]">fm.teal.feed.play</code>
+							and <code class="font-mono text-[var(--fs-ink)]">fm.teal.alpha.feed.play</code> records
+							on your ATProto PDS.
+						</p>
+						<p>
+							The handle field also accepts a DID such as
+							<code class="font-mono text-[var(--fs-ink)]">did:plc:...</code>.
+						</p>
+					</div>
+				</details>
 			</div>
 
 			<div
 				class="space-y-5 border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-8"
 			>
 				<div>
-					<h2 class="fs-h2">ActivityPub migration &amp; legacy scrobblers</h2>
+					<h2 class="fs-h2">Account migration</h2>
 					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
-						Configure <code>alsoKnownAs</code> actor aliases or broadcast an ActivityPub
-						<code>Move</code> to transfer followers to another instance.
+						Link an older profile as an alias or transfer your followers to a new Fediverse account.
 					</p>
 					<label for="aka-uris" class="fs-meta mt-3 block font-medium text-[var(--fs-ink)]">
-						Actor aliases (one URI per line)
+						Previous account links (one URL per line)
 					</label>
 					<textarea
 						id="aka-uris"
@@ -1336,7 +1368,7 @@
 
 				<div class="border-t border-[var(--fs-line)] pt-5">
 					<label for="move-target" class="fs-meta block font-medium text-[var(--fs-ink)]">
-						Move followers to new actor URI
+						New account URL
 					</label>
 					<div class="mt-1.5 flex gap-2">
 						<input
@@ -1381,12 +1413,31 @@
 					{/if}
 				</div>
 
-				<p class="fs-meta border-t border-[var(--fs-line)] pt-4 text-[var(--fs-muted)]">
-					Legacy Audioscrobbler 2.0 endpoint:
-					<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
-						{data.publicOrigin}/2.0/
-					</code>
-				</p>
+				<details
+					class="fs-meta rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
+				>
+					<summary
+						class="cursor-pointer font-medium text-[var(--fs-ink)] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)]"
+					>
+						Technical details
+					</summary>
+					<div class="mt-2 space-y-2 [text-wrap:pretty]">
+						<p>
+							Previous account links populate
+							<code class="font-mono text-[var(--fs-ink)]">alsoKnownAs</code> on your actor
+							document. Moving followers broadcasts an
+							<code class="font-mono text-[var(--fs-ink)]">ActivityPub Move</code> activity and sets
+							<code class="font-mono text-[var(--fs-ink)]">movedTo</code> until canceled.
+						</p>
+						<p>
+							Legacy <code class="font-mono text-[var(--fs-ink)]">Audioscrobbler 2.0</code>
+							endpoint:
+							<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
+								{data.publicOrigin}/2.0/
+							</code>
+						</p>
+					</div>
+				</details>
 			</div>
 		</div>
 	</div>
