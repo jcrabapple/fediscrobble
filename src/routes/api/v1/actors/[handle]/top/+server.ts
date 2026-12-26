@@ -10,7 +10,7 @@ import {
 	resolvePublicActor,
 	resolvePublicProfileWebUrl
 } from '#lib/server/public-api';
-import type { StatsPeriod } from '#lib/server/scrobble';
+import { getStatsPeriodSince, parseStatsPeriod } from '#lib/server/scrobble';
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
@@ -20,17 +20,11 @@ export const GET: RequestHandler = async ({ params, url }) => {
 		return json({ error: 'Actor not found' }, { status: 404, headers: CORS_HEADERS });
 	}
 
-	const rawPeriod = url.searchParams.get('period');
-	const period: StatsPeriod = rawPeriod === '30d' || rawPeriod === 'all' ? rawPeriod : '7d';
+	const period = parseStatsPeriod(url.searchParams.get('period'));
 	const rawLimit = Number.parseInt(url.searchParams.get('limit') || '10', 10);
 	const limit = Number.isFinite(rawLimit) ? Math.min(25, Math.max(1, rawLimit)) : 10;
 
-	const since =
-		period === '7d'
-			? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-			: period === '30d'
-				? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-				: null;
+	const since = getStatsPeriodSince(period);
 
 	const baseClause = and(
 		eq(scrobbles.actorId, resolved.actor.id),

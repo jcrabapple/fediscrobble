@@ -6,6 +6,7 @@ import { buildCollageAltText, generateAlbumCollage } from './collage';
 import { getIsoWeekKey, runWeeklyDigestPass, updateWeeklyDigestPrefs } from './scheduler';
 import { recordScrobble } from './scrobble';
 import { GET as getCollagePng } from '../../routes/api/v1/actors/[handle]/collage.png/+server';
+import { POST as postCollage } from '../../routes/api/collage/post/+server';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -111,9 +112,91 @@ describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
 		expect(bytes.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
 	});
 
-	it('formats alt text cleanly when empty', () => {
-		const alt = buildCollageAltText('@nobody@example.com', [], 3, '30d');
-		expect(alt).toContain('no album plays recorded yet');
+	it('formats alt text cleanly when empty across all six periods', () => {
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '7d')).toContain('past 7 days');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '30d')).toContain('past 30 days');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '90d')).toContain('past 90 days');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '180d')).toContain('past 180 days');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '1y')).toContain('past year');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, 'all')).toContain('all time');
+		expect(buildCollageAltText('@nobody@example.com', [], 3, '30d')).toContain(
+			'no album plays recorded yet'
+		);
+	});
+
+	it('supports 90d, 180d, and 1y periods on collage.png and POST /api/collage/post with 7d fallback', async () => {
+		const dayMs = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+		await recordScrobble(collageActorId, {
+			artistName: 'Quarterly Band',
+			trackName: 'Q1 Song',
+			albumName: 'Quarterly LP',
+			listenedAt: new Date(now - 60 * dayMs),
+			visibility: 'public',
+			skipFederation: true
+		});
+		await recordScrobble(collageActorId, {
+			artistName: 'Yearly Band',
+			trackName: 'Y1 Song',
+			albumName: 'Yearly LP',
+			listenedAt: new Date(now - 250 * dayMs),
+			visibility: 'public',
+			skipFederation: true
+		});
+
+		const png90d = await getCollagePng({
+			params: { handle: 'collageuser' },
+			url: new URL(
+				'https://fediscrobble.app/api/v1/actors/collageuser/collage.png?size=3&period=90d'
+			)
+		} as Parameters<typeof getCollagePng>[0]);
+		expect(png90d.status).toBe(200);
+		expect(png90d.headers.get('x-alt-text')).toContain('past 90 days');
+		expect(png90d.headers.get('x-alt-text')).toContain('Quarterly LP');
+		expect(png90d.headers.get('x-alt-text')).not.toContain('Yearly LP');
+
+		const png1y = await getCollagePng({
+			params: { handle: 'collageuser' },
+			url: new URL(
+				'https://fediscrobble.app/api/v1/actors/collageuser/collage.png?size=3&period=1y'
+			)
+		} as Parameters<typeof getCollagePng>[0]);
+		expect(png1y.status).toBe(200);
+		expect(png1y.headers.get('x-alt-text')).toContain('past year');
+		expect(png1y.headers.get('x-alt-text')).toContain('Yearly LP');
+
+		const pngInvalid = await getCollagePng({
+			params: { handle: 'collageuser' },
+			url: new URL(
+				'https://fediscrobble.app/api/v1/actors/collageuser/collage.png?size=3&period=invalid'
+			)
+		} as Parameters<typeof getCollagePng>[0]);
+		expect(pngInvalid.status).toBe(200);
+		expect(pngInvalid.headers.get('x-alt-text')).toContain('past 7 days');
+		expect(pngInvalid.headers.get('x-alt-text')).not.toContain('Quarterly LP');
+
+		const postRes = await postCollage({
+			locals: {
+				user: {
+					actor: { id: collageActorId },
+					account: {
+						username: 'collageuser',
+						instanceDomain: 'dmv.community',
+						accessToken: ''
+					}
+				}
+			},
+			request: new Request('https://fediscrobble.app/api/collage/post', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ size: 3, period: '180d', showLabels: true })
+			})
+		} as Parameters<typeof postCollage>[0]);
+		expect(postRes.status).toBe(200);
+		const postBody = (await postRes.json()) as { altText: string; albumCount: number };
+		expect(postBody.altText).toContain('past 180 days');
+		expect(postBody.altText).toContain('Quarterly LP');
+		expect(postBody.altText).not.toContain('Yearly LP');
 	});
 
 	it('runs scheduled weekly digest once per ISO week for opt-in accounts', async () => {
