@@ -8,6 +8,7 @@
 	import FormField from '#lib/components/FormField.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { formatScrobbleSource } from '#lib/format-source';
 	import { getNextDeleteFocusId } from './delete-focus';
 	import type { ActionData, PageData } from './$types';
 
@@ -241,7 +242,7 @@
 			shareStatus = {
 				text: body.mastodonUrl
 					? `Shared spin to Fediverse and ${data.profile.instanceDomain}.`
-					: 'Shared spin to ActivityPub followers.',
+					: 'Shared spin with your followers.',
 				isError: false
 			};
 		} catch (err) {
@@ -420,7 +421,7 @@
 	<section class="fs-panel-warm p-6 sm:p-8">
 		{#if data.profile.movedToUri && /^https?:\/\//i.test(data.profile.movedToUri)}
 			<div class="fs-meta mb-5 border-b border-[var(--fs-line)] pb-4 text-[var(--fs-gold)]">
-				This listener migrated via ActivityPub <code>Move</code> to
+				This listener moved their account to
 				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="underline">
 					{data.profile.movedToUri}
 				</a>.
@@ -1084,7 +1085,9 @@
 							<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
 								<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
 								<p>
-									{item.source}{item.visibility !== 'public' ? ` · ${item.visibility}` : ''}
+									{formatScrobbleSource(item.source)}{item.visibility !== 'public'
+										? ` · ${item.visibility}`
+										: ''}
 								</p>
 							</div>
 							{#if data.isOwner}
