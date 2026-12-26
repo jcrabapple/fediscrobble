@@ -19,6 +19,7 @@
 	--fs-muted: #9aa7bd;
 
 	--fs-accent: #2ee5b5;
+	--fs-focus-ring: var(--fs-accent);
 	--fs-accent-hover: #57f0c7;
 	--fs-accent-ink: #051c16;
 	--fs-warm: #ff8a5b;
@@ -471,9 +472,9 @@ select.fs-input {
 	animation-delay: 0.42s;
 }
 
-/* Keyboard focus ring (>= 3:1 contrast against dark canvas) */
+/* Keyboard focus ring (>= 3:1 contrast against dark canvas; override --fs-focus-ring on light surfaces) */
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-	outline: 2px solid var(--fs-accent);
+	outline: 2px solid var(--fs-focus-ring);
 	outline-offset: 3px;
 	scroll-margin-top: var(--fs-header-offset);
 }
