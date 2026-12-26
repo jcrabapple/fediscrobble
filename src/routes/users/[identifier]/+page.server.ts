@@ -8,9 +8,9 @@ import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
 import {
 	getProfileStats,
+	parseStatsPeriod,
 	recordScrobble,
-	type ScrobbleVisibility,
-	type StatsPeriod
+	type ScrobbleVisibility
 } from '#lib/server/scrobble';
 import { getViewerFollowStatus } from '#lib/server/social';
 import {
@@ -256,8 +256,7 @@ export async function _loadProfilePageData(args: {
 		error(404, 'Listener not found');
 	}
 
-	const rawPeriod = url.searchParams.get('period');
-	const period: StatsPeriod = rawPeriod === '30d' || rawPeriod === 'all' ? rawPeriod : '7d';
+	const period = parseStatsPeriod(url.searchParams.get('period'));
 	const rawMaxTs = parseCursorParam(url.searchParams.get('max_ts'));
 	const jumpDateMaxTs =
 		rawMaxTs === null ? parseJumpDateToMaxTs(url.searchParams.get('jump_date')) : null;

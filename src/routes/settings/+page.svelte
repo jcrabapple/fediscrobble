@@ -9,6 +9,7 @@
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
+	import { STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -43,7 +44,7 @@
 
 	// Collage & Digest
 	let collageSize = $state<3 | 4 | 5>(3);
-	let collagePeriod = $state<'7d' | '30d' | 'all'>('7d');
+	let collagePeriod = $state<StatsPeriod>('7d');
 	let collageLabels = $state(true);
 	let collagePostMastodon = $state(false);
 	let postingCollage = $state(false);
@@ -902,9 +903,9 @@
 						<label class="fs-meta flex flex-col gap-1.5 text-[var(--fs-muted)]">
 							<span class="font-medium text-[var(--fs-ink)]">Period</span>
 							<select bind:value={collagePeriod} class="fs-input fs-meta w-full py-1.5">
-								<option value="7d">7 days</option>
-								<option value="30d">30 days</option>
-								<option value="all">All time</option>
+								{#each STATS_PERIODS as p (p.value)}
+									<option value={p.value}>{p.label}</option>
+								{/each}
 							</select>
 						</label>
 					</div>

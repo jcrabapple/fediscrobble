@@ -34,6 +34,7 @@ import {
 import { SqliteKvStore, SqliteMessageQueue } from '@fedify/sqlite';
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { getAllowedInstances, sanitizeAvatarUrl } from './auth';
+import { getStatsPeriodCaptionLabel, type StatsPeriod } from '#lib/stats-period';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db, fedifySqlite } from './db';
 import {
@@ -1944,7 +1945,7 @@ export async function publishCollageToFediverse(params: {
 	instanceDomain: string;
 	accessToken: string;
 	size: 3 | 4 | 5;
-	period: '7d' | '30d' | 'all';
+	period: StatsPeriod;
 	png: Buffer;
 	altText: string;
 	caption?: string;
@@ -1966,8 +1967,7 @@ export async function publishCollageToFediverse(params: {
 		});
 	}
 
-	const periodText =
-		params.period === '7d' ? 'this week' : params.period === '30d' ? 'this month' : 'all time';
+	const periodText = getStatsPeriodCaptionLabel(params.period);
 	const defaultCaption = `My ${params.size}x${params.size} top albums (${periodText}) on FediScrobble`;
 	const heading = params.caption?.trim() || defaultCaption;
 	const plainStatus = `${heading}\n${profileUrl}`;

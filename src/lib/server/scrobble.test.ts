@@ -581,4 +581,104 @@ describe('chunked batch scrobble ingestion', () => {
 		expect(batchResult.recorded).toBe(600);
 		expect(liveWriteCompletedBeforeBatchFinished).toBe(true);
 	});
+
+	it('aggregates topTracks by normalizedTrackKey and scopes stats across 7d, 30d, 90d, 180d, 1y, and all', async () => {
+		const [periodActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/periodtester',
+				handle: '@periodtester@fediscrobble.app',
+				displayName: 'Period Tester',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		const dayMs = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+
+		// 2 plays in last 7d (same track with different casing/suffix -> merged by normalizedTrackKey)
+		await recordScrobble(periodActor.id, {
+			artistName: 'Alvvays',
+			trackName: 'Pharmacist',
+			albumName: 'Blue Rev',
+			listenedAt: new Date(now - 2 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+		await recordScrobble(periodActor.id, {
+			artistName: 'Alvvays',
+			trackName: 'Pharmacist (Remastered)',
+			albumName: 'Blue Rev',
+			listenedAt: new Date(now - 1 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 1 play 60 days ago (inside 90d, outside 30d)
+		await recordScrobble(periodActor.id, {
+			artistName: 'Japanese Breakfast',
+			trackName: 'Be Sweet',
+			albumName: 'Jubilee',
+			listenedAt: new Date(now - 60 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 1 play 120 days ago (inside 180d, outside 90d)
+		await recordScrobble(periodActor.id, {
+			artistName: 'Mitski',
+			trackName: 'Your Best American Girl',
+			albumName: 'Puberty 2',
+			listenedAt: new Date(now - 120 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 1 play 250 days ago (inside 1y, outside 180d)
+		await recordScrobble(periodActor.id, {
+			artistName: 'Beach House',
+			trackName: 'Space Song',
+			albumName: 'Depression Cherry',
+			listenedAt: new Date(now - 250 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 1 play 400 days ago (only in all)
+		await recordScrobble(periodActor.id, {
+			artistName: 'Slowdive',
+			trackName: 'Alison',
+			albumName: 'Souvlaki',
+			listenedAt: new Date(now - 400 * dayMs),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const stats7d = await getProfileStats(periodActor.id, '7d');
+		expect(stats7d.topTracks).toHaveLength(1);
+		expect(stats7d.topTracks[0]?.trackName).toContain('Pharmacist');
+		expect(stats7d.topTracks[0]?.artistName).toBe('Alvvays');
+		expect(stats7d.topTracks[0]?.playCount).toBe(2);
+
+		const stats30d = await getProfileStats(periodActor.id, '30d');
+		expect(stats30d.topTracks.map((t) => t.artistName)).toEqual(['Alvvays']);
+
+		const stats90d = await getProfileStats(periodActor.id, '90d');
+		expect(stats90d.topTracks[0]?.artistName).toBe('Alvvays');
+		expect(new Set(stats90d.topTracks.map((t) => t.artistName))).toEqual(
+			new Set(['Alvvays', 'Japanese Breakfast'])
+		);
+
+		const stats180d = await getProfileStats(periodActor.id, '180d');
+		expect(stats180d.topTracks[0]?.artistName).toBe('Alvvays');
+		expect(new Set(stats180d.topTracks.map((t) => t.artistName))).toEqual(
+			new Set(['Alvvays', 'Japanese Breakfast', 'Mitski'])
+		);
+
+		const stats1y = await getProfileStats(periodActor.id, '1y');
+		expect(stats1y.topTracks[0]?.artistName).toBe('Alvvays');
+		expect(new Set(stats1y.topTracks.map((t) => t.artistName))).toEqual(
+			new Set(['Alvvays', 'Japanese Breakfast', 'Mitski', 'Beach House'])
+		);
+
+		const statsAll = await getProfileStats(periodActor.id, 'all');
+		expect(statsAll.topTracks).toHaveLength(5);
+		expect(statsAll.topTracks.map((t) => t.artistName)).toContain('Slowdive');
+	});
 });

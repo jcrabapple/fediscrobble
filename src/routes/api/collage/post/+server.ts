@@ -2,7 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { generateAlbumCollage, type CollageGridSize } from '#lib/server/collage';
 import { publishCollageToFediverse } from '#lib/server/federation';
-import type { StatsPeriod } from '#lib/server/scrobble';
+import { parseStatsPeriod } from '#lib/server/scrobble';
 
 export const POST: RequestHandler = async ({ locals, request }) => {
 	if (!locals.user) {
@@ -18,7 +18,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	} | null;
 
 	const size: CollageGridSize = body?.size === 4 || body?.size === 5 ? body.size : 3;
-	const period: StatsPeriod = body?.period === '30d' || body?.period === 'all' ? body.period : '7d';
+	const period = parseStatsPeriod(body?.period);
 	const showLabels = body?.showLabels ?? true;
 
 	const collage = await generateAlbumCollage({
