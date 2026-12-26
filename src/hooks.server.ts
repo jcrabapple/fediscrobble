@@ -193,4 +193,14 @@ const sessionHandle: HookHandle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-export const handle = sequence(preFedifyHandle, fedifyHook(federation), sessionHandle);
+const rawFedifyHandle = fedifyHook(federation);
+
+const guardedFedifyHandle: HookHandle = async ({ event, resolve }) => {
+	// ActivityPub actor endpoints at /users/[identifier] are read-only; POSTs here are SvelteKit form actions
+	if (event.request.method === 'POST' && /^\/users\/[^/]+\/?$/.test(event.url.pathname)) {
+		return resolve(event);
+	}
+	return rawFedifyHandle({ event, resolve });
+};
+
+export const handle = sequence(preFedifyHandle, guardedFedifyHandle, sessionHandle);

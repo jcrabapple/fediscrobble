@@ -11,6 +11,15 @@ import { GET as getStatsMetric } from '../../routes/1/stats/user/[username]/[met
 import { POST as deleteListen } from '../../routes/1/delete-listen/+server';
 import { POST as postFeedback } from '../../routes/1/feedback/recording-feedback/+server';
 import { GET as getFeedback } from '../../routes/1/feedback/user/[username]/get-feedback/+server';
+import { GET as validateToken } from '../../routes/1/validate-token/+server';
+import {
+	authenticateLbPost,
+	LB_CORS_HEADERS,
+	lbError,
+	lbJson,
+	parseLbPagination,
+	requireLbUser
+} from './listenbrainz';
 import { recordScrobble } from './scrobble';
 
 const OWNER_TOKEN = 'fs_pano_owner_token_123';
@@ -619,5 +628,215 @@ describe('ListenBrainz v1 Pano Scrobbler read, stats, feedback, and delete APIs'
 			url: new URL('https://fediscrobble.app/1/submit-listens')
 		} as Parameters<typeof submitListens>[0]);
 		expect(zeroRes.status).toBe(400);
+	});
+});
+
+describe('ListenBrainz shared HTTP helpers', () => {
+	it('lbJson and lbError attach LB_CORS_HEADERS and format responses', async () => {
+		const okRes = lbJson({ status: 'ok' });
+		expect(okRes.status).toBe(200);
+		for (const [k, v] of Object.entries(LB_CORS_HEADERS)) {
+			expect(okRes.headers.get(k)).toBe(v);
+		}
+		expect(await okRes.json()).toEqual({ status: 'ok' });
+
+		const customRes = lbJson({ valid: false }, 401);
+		expect(customRes.status).toBe(401);
+		expect(await customRes.json()).toEqual({ valid: false });
+
+		const errRes = lbError(404, 'Not found.');
+		expect(errRes.status).toBe(404);
+		for (const [k, v] of Object.entries(LB_CORS_HEADERS)) {
+			expect(errRes.headers.get(k)).toBe(v);
+		}
+		expect(await errRes.json()).toEqual({ code: 404, error: 'Not found.' });
+	});
+
+	it('authenticateLbPost handles missing token, invalid token, invalid JSON, and valid requests', async () => {
+		const url = new URL('https://fediscrobble.app/1/delete-listen');
+
+		const missingRes = await authenticateLbPost(new Request(url, { method: 'POST' }), url);
+		expect(missingRes).toBeInstanceOf(Response);
+		if (missingRes instanceof Response) {
+			expect(missingRes.status).toBe(401);
+			expect(missingRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+			expect(await missingRes.json()).toEqual({
+				code: 401,
+				error: 'Missing authorization token.'
+			});
+		}
+
+		const invalidTokRes = await authenticateLbPost(
+			new Request(url, {
+				method: 'POST',
+				headers: { Authorization: 'token nope_invalid' },
+				body: '{}'
+			}),
+			url
+		);
+		expect(invalidTokRes).toBeInstanceOf(Response);
+		if (invalidTokRes instanceof Response) {
+			expect(invalidTokRes.status).toBe(401);
+			expect(await invalidTokRes.json()).toEqual({
+				code: 401,
+				error: 'Invalid authorization token.'
+			});
+		}
+
+		const invalidJsonRes = await authenticateLbPost(
+			new Request(url, {
+				method: 'POST',
+				headers: { Authorization: `token ${OWNER_TOKEN}` },
+				body: '{not-json'
+			}),
+			url
+		);
+		expect(invalidJsonRes).toBeInstanceOf(Response);
+		if (invalidJsonRes instanceof Response) {
+			expect(invalidJsonRes.status).toBe(400);
+			expect(await invalidJsonRes.json()).toEqual({
+				code: 400,
+				error: 'Invalid JSON body.'
+			});
+		}
+
+		const validRes = await authenticateLbPost<{ recording_msid: string }>(
+			new Request(url, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `token ${OWNER_TOKEN}`
+				},
+				body: JSON.stringify({ recording_msid: 'abc-123' })
+			}),
+			url
+		);
+		expect(validRes).not.toBeInstanceOf(Response);
+		if (!(validRes instanceof Response)) {
+			expect(validRes.caller.actor.id).toBe(ownerActorId);
+			expect(validRes.body).toEqual({ recording_msid: 'abc-123' });
+		}
+	});
+
+	it('requireLbUser resolves known users and returns 404 for unknown users', async () => {
+		const missingUrl = new URL('https://fediscrobble.app/1/user/no_such_user/listens');
+		const missingRes = await requireLbUser('no_such_user', new Request(missingUrl), missingUrl);
+		expect(missingRes).toBeInstanceOf(Response);
+		if (missingRes instanceof Response) {
+			expect(missingRes.status).toBe(404);
+			expect(missingRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+			expect(await missingRes.json()).toEqual({
+				code: 404,
+				error: 'Cannot find user: no_such_user'
+			});
+		}
+
+		const okUrl = new URL('https://fediscrobble.app/1/user/panolistener/listens');
+		const anonTarget = await requireLbUser('panolistener', new Request(okUrl), okUrl);
+		expect(anonTarget).not.toBeInstanceOf(Response);
+		if (!(anonTarget instanceof Response)) {
+			expect(anonTarget.username).toBe('panolistener');
+			expect(anonTarget.visibilities).toEqual(['public', 'unlisted']);
+		}
+
+		const ownerTarget = await requireLbUser(
+			'panolistener',
+			new Request(okUrl, { headers: { Authorization: `token ${OWNER_TOKEN}` } }),
+			okUrl
+		);
+		expect(ownerTarget).not.toBeInstanceOf(Response);
+		if (!(ownerTarget instanceof Response)) {
+			expect(ownerTarget.visibilities).toEqual(['public', 'unlisted', 'followers']);
+		}
+	});
+
+	it('parseLbPagination parses count and offset with defaults and fallbacks', () => {
+		expect(parseLbPagination(new URL('https://fediscrobble.app/1/test'))).toEqual({
+			count: 25,
+			offset: 0
+		});
+		expect(
+			parseLbPagination(new URL('https://fediscrobble.app/1/test'), { count: 50, offset: 10 })
+		).toEqual({
+			count: 50,
+			offset: 10
+		});
+		expect(parseLbPagination(new URL('https://fediscrobble.app/1/test?count=15&offset=5'))).toEqual(
+			{
+				count: 15,
+				offset: 5
+			}
+		);
+		expect(parseLbPagination(new URL('https://fediscrobble.app/1/test?count=0&offset=-3'))).toEqual(
+			{
+				count: 25,
+				offset: 0
+			}
+		);
+		expect(
+			parseLbPagination(new URL('https://fediscrobble.app/1/test?count=abc&offset=xyz'))
+		).toEqual({
+			count: 25,
+			offset: 0
+		});
+		expect(parseLbPagination(new URL('https://fediscrobble.app/1/test?count=-1&offset=0'))).toEqual(
+			{
+				count: 25,
+				offset: 0
+			}
+		);
+	});
+
+	it('validate-token preserves { code, message, valid } contract and stats checks metric before user lookup', async () => {
+		const url = new URL('https://fediscrobble.app/1/validate-token');
+
+		const missingRes = await validateToken({
+			request: new Request(url),
+			url
+		} as Parameters<typeof validateToken>[0]);
+		expect(missingRes.status).toBe(401);
+		expect(missingRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(await missingRes.json()).toEqual({
+			code: 401,
+			message: 'Missing authorization token.',
+			valid: false
+		});
+
+		const invalidRes = await validateToken({
+			request: new Request(url, { headers: { Authorization: 'token wrong' } }),
+			url
+		} as Parameters<typeof validateToken>[0]);
+		expect(invalidRes.status).toBe(401);
+		expect(await invalidRes.json()).toEqual({
+			code: 401,
+			message: 'Token invalid.',
+			valid: false
+		});
+
+		const validRes = await validateToken({
+			request: new Request(url, { headers: { Authorization: `token ${OWNER_TOKEN}` } }),
+			url
+		} as Parameters<typeof validateToken>[0]);
+		expect(validRes.status).toBe(200);
+		expect(validRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(await validRes.json()).toEqual({
+			code: 200,
+			message: 'Token valid.',
+			valid: true,
+			user_name: 'panolistener'
+		});
+
+		// Invalid metric must fail with 404 before user lookup even for unknown user
+		const badMetricUrl = new URL('https://fediscrobble.app/1/stats/user/nobody/invalid-metric');
+		const badMetricRes = await getStatsMetric({
+			params: { username: 'nobody', metric: 'invalid-metric' },
+			request: new Request(badMetricUrl),
+			url: badMetricUrl
+		} as Parameters<typeof getStatsMetric>[0]);
+		expect(badMetricRes.status).toBe(404);
+		expect(await badMetricRes.json()).toEqual({
+			code: 404,
+			error: 'Unsupported stats endpoint: invalid-metric'
+		});
 	});
 });

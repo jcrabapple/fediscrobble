@@ -1,16 +1,18 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { formatScrobbleSource } from '#lib/format-source';
+	import { STATS_PERIODS } from '#lib/stats-period';
 	import { getNextDeleteFocusId } from './delete-focus';
 	import type { ActionData, PageData } from './$types';
 
@@ -31,11 +33,69 @@
 	let lovingKey = $state<string | null>(null);
 	let deletingKey = $state<string | null>(null);
 	let confirmDeleteId = $state<string | null>(null);
+	let editingId = $state<string | null>(null);
+	let savingEditId = $state<string | null>(null);
+	let editTrack = $state('');
+	let editArtist = $state('');
+	let editAlbum = $state('');
+	let editError = $state<string | null>(null);
 	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
+
+	let manualScrobbleOpen = $state(false);
+	let dismissedAutoOpen = $state(false);
+	let manualScrobbleTriggerEl = $state<HTMLElement | null>(null);
+
+	let manualFormError = $derived(
+		form && form.action === 'addScrobble' && 'error' in form && typeof form.error === 'string'
+			? form.error
+			: null
+	);
+	let manualFormDuplicate = $derived(
+		Boolean(form && form.action === 'addScrobble' && 'duplicate' in form && form.duplicate)
+	);
+	let manualFormValues = $derived(
+		form && form.action === 'addScrobble' && 'values' in form && form.values ? form.values : null
+	);
+	let isManualScrobbleOpen = $derived(
+		data.isOwner &&
+			(manualScrobbleOpen ||
+				(!dismissedAutoOpen &&
+					(page.url.searchParams.get('log') === '1' || Boolean(manualFormError))))
+	);
+
+	function openManualScrobble(trigger?: HTMLElement | null) {
+		manualScrobbleTriggerEl = trigger ?? null;
+		dismissedAutoOpen = false;
+		manualScrobbleOpen = true;
+		spinActionStatus = null;
+	}
+
+	function closeManualScrobble() {
+		manualScrobbleOpen = false;
+		dismissedAutoOpen = true;
+		if (typeof window !== 'undefined' && page.url.searchParams.has('log')) {
+			const nextUrl = new URL(page.url.href);
+			nextUrl.searchParams.delete('log');
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			void replaceState(nextUrl.pathname + nextUrl.search + nextUrl.hash, page.state);
+		}
+	}
+
+	async function handleManualScrobbleRecorded(payload: { trackName: string; artistName: string }) {
+		closeManualScrobble();
+		const msg = `Logged ${payload.trackName} by ${payload.artistName}.`;
+		spinActionStatus = { text: msg, isError: false };
+		announcePolite(msg);
+		await invalidateAll();
+	}
 
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
 	const deleteButtonEls = new Map<string, HTMLButtonElement>();
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
+	const editButtonEls = new Map<string, HTMLButtonElement>();
 	let cancelDeleteBtn = $state<HTMLButtonElement | null>(null);
+	let editTrackInputEl = $state<HTMLInputElement | null>(null);
+	let editArtistInputEl = $state<HTMLInputElement | null>(null);
 	let recentSpinsHeadingEl = $state<HTMLHeadingElement | null>(null);
 
 	function registerDeleteButton(node: HTMLButtonElement, id: string) {
@@ -59,7 +119,30 @@
 		};
 	}
 
+	function registerEditButton(node: HTMLButtonElement, id: string) {
+		let currentId = id;
+		editButtonEls.set(currentId, node);
+		return {
+			update(nextId: string) {
+				if (nextId !== currentId) {
+					if (editButtonEls.get(currentId) === node) {
+						editButtonEls.delete(currentId);
+					}
+					currentId = nextId;
+					editButtonEls.set(currentId, node);
+				}
+			},
+			destroy() {
+				if (editButtonEls.get(currentId) === node) {
+					editButtonEls.delete(currentId);
+				}
+			}
+		};
+	}
+
 	async function openDeleteConfirm(id: string) {
+		editingId = null;
+		editError = null;
 		confirmDeleteId = id;
 		spinActionStatus = null;
 		await tick();
@@ -72,6 +155,43 @@
 		confirmDeleteId = null;
 		await tick();
 		deleteButtonEls.get(id)?.focus();
+	}
+
+	async function openEdit(item: {
+		id: string;
+		trackName: string;
+		artistName: string;
+		albumName: string;
+	}) {
+		if (editingId === item.id) {
+			await cancelEdit(item.id);
+			return;
+		}
+		confirmDeleteId = null;
+		editingId = item.id;
+		editTrack = item.trackName;
+		editArtist = item.artistName;
+		editAlbum = item.albumName;
+		editError = null;
+		spinActionStatus = null;
+		await tick();
+		if (editingId === item.id) {
+			editTrackInputEl?.focus();
+		}
+	}
+
+	async function cancelEdit(id: string) {
+		editingId = null;
+		editError = null;
+		await tick();
+		editButtonEls.get(id)?.focus();
+	}
+
+	function handleEditKeydown(e: KeyboardEvent, id: string) {
+		if (e.key === 'Escape' && savingEditId !== id) {
+			e.preventDefault();
+			void cancelEdit(id);
+		}
 	}
 
 	let collageSize = $state<3 | 4 | 5>(3);
@@ -95,6 +215,11 @@
 			shareStatus = null;
 			spinActionStatus = null;
 			confirmDeleteId = null;
+			editingId = null;
+			savingEditId = null;
+			editError = null;
+			manualScrobbleOpen = false;
+			dismissedAutoOpen = false;
 			featError = null;
 			rotMsg = null;
 			followError = null;
@@ -115,6 +240,7 @@
 	);
 
 	let maxTopArtistPlays = $derived(Math.max(1, data.stats.topArtists[0]?.playCount ?? 1));
+	let maxTopTrackPlays = $derived(Math.max(1, data.stats.topTracks[0]?.playCount ?? 1));
 
 	let oldestDateStr = $derived(
 		data.stats.recentPagination.oldestListenAt
@@ -144,7 +270,9 @@
 		return parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
 	}
 
-	function buildActionHref(actionName: 'toggleLove' | 'deleteScrobble'): string {
+	function buildActionHref(
+		actionName: 'addScrobble' | 'toggleLove' | 'deleteScrobble' | 'editScrobble'
+	): string {
 		const parts: string[] = [];
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
 			parts.push(`period=${encodeURIComponent(data.period)}`);
@@ -433,7 +561,7 @@
 		{#if data.profile.movedToUri && /^https?:\/\//i.test(data.profile.movedToUri)}
 			<div class="fs-meta mb-5 border-b border-[var(--fs-line)] pb-4 text-[var(--fs-gold)]">
 				This listener moved their account to
-				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="underline">
+				<a href={data.profile.movedToUri} rel="external noopener noreferrer" class="fs-link">
 					{data.profile.movedToUri}
 				</a>.
 			</div>
@@ -466,7 +594,7 @@
 								href={data.profile.mastodonActorUri}
 								target="_blank"
 								rel="me noopener noreferrer"
-								class="fs-meta text-[var(--fs-muted)] underline decoration-[var(--fs-control-border)] underline-offset-4 hover:text-[var(--fs-ink)]"
+								class="fs-meta fs-link"
 							>
 								Fediverse profile on {data.profile.instanceDomain}
 							</a>
@@ -754,14 +882,14 @@
 		<div class="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--fs-line)]">
 			<h2 class="fs-h2 pb-3">Listening charts</h2>
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<nav aria-label="Chart time period" class="flex items-center gap-1">
-				{#each [['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']] as [p, label] (p)}
+			<nav aria-label="Chart time period" class="flex flex-wrap items-center gap-1">
+				{#each STATS_PERIODS as p (p.value)}
 					<a
-						href={`${profileBasePath}?period=${p}`}
-						aria-current={data.period === p ? 'page' : undefined}
+						href={`${profileBasePath}?period=${p.value}`}
+						aria-current={data.period === p.value ? 'page' : undefined}
 						class="fs-tab"
 					>
-						{label}
+						{p.label}
 					</a>
 				{/each}
 			</nav>
@@ -834,6 +962,44 @@
 					</ol>
 				{/if}
 			</div>
+		</div>
+
+		<div class="mt-10">
+			<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top tracks</h3>
+			{#if data.stats.topTracks.length === 0}
+				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
+					No track spins recorded in this period yet.
+				</div>
+			{:else}
+				<ol class="fs-panel grid grid-cols-1 gap-x-8 gap-y-4 p-4 md:grid-cols-2">
+					{#each data.stats.topTracks as track, i (track.normalizedTrackKey)}
+						{@const pct = Math.max(8, Math.round((track.playCount / maxTopTrackPlays) * 100))}
+						<li class="min-w-0">
+							<div class="flex items-baseline justify-between gap-3">
+								<div class="min-w-0">
+									<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
+										<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+											{i + 1}.
+										</span>{track.trackName}
+									</p>
+									<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+										{track.artistName}
+									</p>
+								</div>
+								<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+									{track.playCount}
+								</span>
+							</div>
+							<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+								<div
+									class="h-full rounded-full bg-[var(--fs-warm)]/80"
+									style={`width: ${pct}%`}
+								></div>
+							</div>
+						</li>
+					{/each}
+				</ol>
+			{/if}
 		</div>
 	</section>
 
@@ -953,14 +1119,23 @@
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 			<h2 bind:this={recentSpinsHeadingEl} tabindex="-1" class="fs-h2">Recent spins</h2>
 			{#if data.isOwner}
-				<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-					<input
-						type="checkbox"
-						bind:checked={alsoPostMastodon}
-						class="accent-[var(--fs-accent)]"
-					/>
-					Cross-post shared spins to {data.profile.instanceDomain}
-				</label>
+				<div class="flex flex-wrap items-center gap-3">
+					<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+						<input
+							type="checkbox"
+							bind:checked={alsoPostMastodon}
+							class="accent-[var(--fs-accent)]"
+						/>
+						Cross-post shared spins to {data.profile.instanceDomain}
+					</label>
+					<button
+						type="button"
+						onclick={(e) => openManualScrobble(e.currentTarget)}
+						class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+					>
+						Log a spin
+					</button>
+				</div>
 			{/if}
 		</div>
 
@@ -973,7 +1148,7 @@
 			>
 				{spinActionStatus.text}
 			</div>
-		{:else if form && 'error' in form && form.error}
+		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble' && !(form.action === 'editScrobble' && editingId)}
 			<div
 				role="alert"
 				class="fs-meta mb-4 rounded-xl border border-[var(--fs-danger)]/50 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-danger)]"
@@ -1075,198 +1250,396 @@
 					</a>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 				{:else}
-					No spins recorded yet.
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<p>No spins recorded yet.</p>
+						{#if data.isOwner}
+							<button
+								type="button"
+								onclick={(e) => openManualScrobble(e.currentTarget)}
+								class="fs-btn-primary shrink-0 !py-1.5 !text-sm"
+							>
+								Log a spin
+							</button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		{:else}
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.stats.recentScrobbles as item (item.id)}
 					<li
-						class="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+						class="px-4 py-3.5 transition-colors {editingId === item.id
+							? 'bg-[var(--fs-surface-raised)]/40'
+							: ''}"
 					>
-						<div class="flex min-w-0 items-center gap-3.5">
-							<AlbumArt
-								src={item.coverUrl}
-								alt=""
-								seed={`${item.artistName}:${item.albumName || item.trackName}`}
-								sizeClass="h-11 w-11"
-							/>
-							<div class="min-w-0 flex-1">
-								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">{item.trackName}</p>
-								<p class="fs-meta truncate text-[var(--fs-muted)]">
-									{item.artistName}
-									{#if item.albumName}
-										<span> · {item.albumName}</span>
-									{/if}
-								</p>
-							</div>
-						</div>
-
 						<div
-							class="flex flex-wrap items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
+							class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
 						>
-							<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
-								<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
-								<p>
-									{formatScrobbleSource(item.source)}{item.visibility !== 'public'
-										? ` · ${item.visibility}`
-										: ''}
-								</p>
+							<div class="flex min-w-0 items-center gap-3.5">
+								<AlbumArt
+									src={item.coverUrl}
+									alt=""
+									seed={`${item.artistName}:${item.albumName || item.trackName}`}
+									sizeClass="h-11 w-11"
+								/>
+								<div class="min-w-0 flex-1">
+									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+										{item.trackName}
+									</p>
+									<p class="fs-meta truncate text-[var(--fs-muted)]">
+										{item.artistName}
+										{#if item.albumName}
+											<span> · {item.albumName}</span>
+										{/if}
+									</p>
+								</div>
 							</div>
-							{#if data.isOwner}
-								<div class="flex flex-wrap items-center gap-1.5 sm:order-1">
-									<form
-										method="POST"
-										action={buildActionHref('toggleLove')}
-										use:enhance={() => {
-											lovingKey = item.id;
-											spinActionStatus = null;
-											return async ({ result, update }) => {
-												try {
-													await update({ reset: false });
-													if (result.type === 'success') {
-														const loved = Boolean(
-															(result.data as { loved?: boolean } | undefined)?.loved
-														);
-														const msg = loved
-															? `Loved ${item.trackName} by ${item.artistName}.`
-															: `Removed ${item.trackName} by ${item.artistName} from loved tracks.`;
-														announcePolite(msg);
-													} else if (result.type === 'failure') {
-														const msg =
-															(result.data as { error?: string } | undefined)?.error ??
-															'Could not update loved track.';
-														spinActionStatus = { text: msg, isError: true };
-														announceAssertive(msg);
-													}
-												} finally {
-													lovingKey = null;
-												}
-											};
-										}}
-									>
-										<input type="hidden" name="scrobbleId" value={item.id} />
-										<input type="hidden" name="score" value={item.isLoved ? '0' : '1'} />
-										<ActionButton
-											type="submit"
-											pending={lovingKey === item.id}
-											pendingLabel="Saving…"
-											disabled={deletingKey === item.id}
-											aria-pressed={item.isLoved}
-											aria-label={`Love ${item.trackName} by ${item.artistName}`}
-											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
-										>
-											<span class="inline-flex shrink-0 items-center" aria-hidden="true">
-												{item.isLoved ? '♥' : '♡'}
-											</span>
-											<span>Love</span>
-										</ActionButton>
-									</form>
-
-									<ActionButton
-										type="button"
-										pending={sharingKey === item.id}
-										pendingLabel="Sharing…"
-										disabled={deletingKey === item.id}
-										onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
-										class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
-									>
-										Share spin
-									</ActionButton>
-
-									{#if confirmDeleteId === item.id}
+							<div
+								class="flex flex-wrap items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
+							>
+								<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
+									<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
+									<p>
+										{formatScrobbleSource(item.source)}{item.visibility !== 'public'
+											? ` · ${item.visibility}`
+											: ''}
+									</p>
+								</div>
+								{#if data.isOwner}
+									<div class="flex flex-wrap items-center gap-1.5 sm:order-1">
 										<form
 											method="POST"
-											action={buildActionHref('deleteScrobble')}
-											class="inline-flex items-center gap-1.5"
+											action={buildActionHref('toggleLove')}
 											use:enhance={() => {
-												const deletedId = item.id;
-												const deletedIndex = data.stats.recentScrobbles.findIndex(
-													(scrobble) => scrobble.id === deletedId
-												);
-												deletingKey = deletedId;
+												lovingKey = item.id;
 												spinActionStatus = null;
 												return async ({ result, update }) => {
-													let focusMode: 'deleted' | 'failed' | null = null;
 													try {
 														await update({ reset: false });
 														if (result.type === 'success') {
-															confirmDeleteId = null;
-															const msg = `Deleted ${item.trackName} by ${item.artistName} from listening history.`;
-															spinActionStatus = { text: msg, isError: false };
+															const loved = Boolean(
+																(result.data as { loved?: boolean } | undefined)?.loved
+															);
+															const msg = loved
+																? `Loved ${item.trackName} by ${item.artistName}.`
+																: `Removed ${item.trackName} by ${item.artistName} from loved tracks.`;
 															announcePolite(msg);
-															focusMode = 'deleted';
 														} else if (result.type === 'failure') {
 															const msg =
 																(result.data as { error?: string } | undefined)?.error ??
-																'Could not delete scrobble.';
+																'Could not update loved track.';
 															spinActionStatus = { text: msg, isError: true };
 															announceAssertive(msg);
-															focusMode = 'failed';
 														}
 													} finally {
-														deletingKey = null;
-													}
-
-													if (focusMode === 'deleted') {
-														await tick();
-														const nextId = getNextDeleteFocusId(
-															data.stats.recentScrobbles,
-															deletedIndex
-														);
-														const nextBtn = nextId ? deleteButtonEls.get(nextId) : undefined;
-														if (nextBtn) {
-															nextBtn.focus();
-														} else {
-															recentSpinsHeadingEl?.focus();
-														}
-													} else if (focusMode === 'failed') {
-														await tick();
-														if (confirmDeleteId === deletedId) {
-															cancelDeleteBtn?.focus();
-														}
+														lovingKey = null;
 													}
 												};
 											}}
 										>
 											<input type="hidden" name="scrobbleId" value={item.id} />
+											<input type="hidden" name="score" value={item.isLoved ? '0' : '1'} />
 											<ActionButton
 												type="submit"
-												pending={deletingKey === item.id}
-												pendingLabel="Deleting…"
-												class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-2.5 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+												pending={lovingKey === item.id}
+												pendingLabel="Saving…"
+												disabled={deletingKey === item.id || savingEditId === item.id}
+												aria-pressed={item.isLoved}
+												aria-label={`Love ${item.trackName} by ${item.artistName}`}
+												class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 											>
-												Confirm delete
+												<span class="inline-flex shrink-0 items-center" aria-hidden="true">
+													{item.isLoved ? '♥' : '♡'}
+												</span>
+												<span>Love</span>
 											</ActionButton>
-											<button
-												bind:this={cancelDeleteBtn}
-												type="button"
-												disabled={deletingKey === item.id}
-												onclick={() => {
-													void cancelDeleteConfirm(item.id);
+										</form>
+
+										<button
+											use:registerEditButton={item.id}
+											type="button"
+											disabled={deletingKey === item.id || savingEditId === item.id}
+											aria-expanded={editingId === item.id}
+											aria-controls={editingId === item.id
+												? `edit-scrobble-panel-${item.id}`
+												: undefined}
+											aria-label={`Edit ${item.trackName} by ${item.artistName}`}
+											onclick={() => {
+												void openEdit(item);
+											}}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs {editingId === item.id
+												? '!border-[var(--fs-accent)]/65 !bg-[var(--fs-accent)]/14 !text-[var(--fs-accent)]'
+												: ''}"
+										>
+											Edit
+										</button>
+
+										<ActionButton
+											type="button"
+											pending={sharingKey === item.id}
+											pendingLabel="Sharing…"
+											disabled={deletingKey === item.id || savingEditId === item.id}
+											onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
+										>
+											Share spin
+										</ActionButton>
+
+										{#if confirmDeleteId === item.id}
+											<form
+												method="POST"
+												action={buildActionHref('deleteScrobble')}
+												class="inline-flex items-center gap-1.5"
+												use:enhance={() => {
+													const deletedId = item.id;
+													const deletedIndex = data.stats.recentScrobbles.findIndex(
+														(scrobble) => scrobble.id === deletedId
+													);
+													deletingKey = deletedId;
+													spinActionStatus = null;
+													return async ({ result, update }) => {
+														let focusMode: 'deleted' | 'failed' | null = null;
+														try {
+															await update({ reset: false });
+															if (result.type === 'success') {
+																confirmDeleteId = null;
+																const msg = `Deleted ${item.trackName} by ${item.artistName} from listening history.`;
+																spinActionStatus = { text: msg, isError: false };
+																announcePolite(msg);
+																focusMode = 'deleted';
+															} else if (result.type === 'failure') {
+																const msg =
+																	(result.data as { error?: string } | undefined)?.error ??
+																	'Could not delete scrobble.';
+																spinActionStatus = { text: msg, isError: true };
+																announceAssertive(msg);
+																focusMode = 'failed';
+															}
+														} finally {
+															deletingKey = null;
+														}
+
+														if (focusMode === 'deleted') {
+															await tick();
+															const nextId = getNextDeleteFocusId(
+																data.stats.recentScrobbles,
+																deletedIndex
+															);
+															const nextBtn = nextId ? deleteButtonEls.get(nextId) : undefined;
+															if (nextBtn) {
+																nextBtn.focus();
+															} else {
+																recentSpinsHeadingEl?.focus();
+															}
+														} else if (focusMode === 'failed') {
+															await tick();
+															if (confirmDeleteId === deletedId) {
+																cancelDeleteBtn?.focus();
+															}
+														}
+													};
 												}}
-												class="fs-btn-ghost shrink-0 !px-2 !py-1 !text-xs"
+											>
+												<input type="hidden" name="scrobbleId" value={item.id} />
+												<ActionButton
+													type="submit"
+													pending={deletingKey === item.id}
+													pendingLabel="Deleting…"
+													class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-2.5 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+												>
+													Confirm delete
+												</ActionButton>
+												<button
+													bind:this={cancelDeleteBtn}
+													type="button"
+													disabled={deletingKey === item.id}
+													onclick={() => {
+														void cancelDeleteConfirm(item.id);
+													}}
+													class="fs-btn-ghost shrink-0 !px-2 !py-1 !text-xs"
+												>
+													Cancel
+												</button>
+											</form>
+										{:else}
+											<button
+												use:registerDeleteButton={item.id}
+												type="button"
+												disabled={deletingKey === item.id || savingEditId === item.id}
+												onclick={() => {
+													void openDeleteConfirm(item.id);
+												}}
+												aria-label={`Delete ${item.trackName} by ${item.artistName}`}
+												class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs hover:!border-[var(--fs-danger)]/60 hover:!text-[var(--fs-danger)]"
+											>
+												Delete
+											</button>
+										{/if}
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						{#if data.isOwner && editingId === item.id}
+							<div
+								id={`edit-scrobble-panel-${item.id}`}
+								class="mt-3.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-4"
+							>
+								<form
+									method="POST"
+									action={buildActionHref('editScrobble')}
+									novalidate
+									use:enhance={() => {
+										const editedId = item.id;
+										savingEditId = editedId;
+										editError = null;
+										spinActionStatus = null;
+										return async ({ result, update }) => {
+											let focusTarget: 'edit-btn' | 'track' | 'artist' | null = null;
+											try {
+												await update({ reset: false });
+												if (result.type === 'success') {
+													const updatedTrack =
+														(result.data as { trackName?: string } | undefined)?.trackName ??
+														editTrack.trim();
+													const updatedArtist =
+														(result.data as { artistName?: string } | undefined)?.artistName ??
+														editArtist.trim();
+													editingId = null;
+													editError = null;
+													const msg = `Updated ${updatedTrack} by ${updatedArtist}.`;
+													spinActionStatus = { text: msg, isError: false };
+													announcePolite(msg);
+													focusTarget = 'edit-btn';
+												} else if (result.type === 'failure') {
+													const msg =
+														(result.data as { error?: string } | undefined)?.error ??
+														'Could not save scrobble changes.';
+													editError = msg;
+													announceAssertive(msg);
+													focusTarget = !editTrack.trim()
+														? 'track'
+														: !editArtist.trim()
+															? 'artist'
+															: 'track';
+												} else if (result.type === 'error') {
+													const msg = 'Could not save scrobble changes.';
+													editError = msg;
+													announceAssertive(msg);
+													focusTarget = 'track';
+												}
+											} finally {
+												savingEditId = null;
+											}
+
+											if (focusTarget === 'edit-btn') {
+												await tick();
+												const editBtn = editButtonEls.get(editedId);
+												if (editBtn) {
+													editBtn.focus();
+												} else {
+													recentSpinsHeadingEl?.focus();
+												}
+											} else if (focusTarget === 'artist') {
+												await tick();
+												if (editingId === editedId) {
+													editArtistInputEl?.focus();
+												}
+											} else if (focusTarget === 'track') {
+												await tick();
+												if (editingId === editedId) {
+													editTrackInputEl?.focus();
+												}
+											}
+										};
+									}}
+								>
+									<input type="hidden" name="scrobbleId" value={item.id} />
+									<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+										<FormField id={`edit-track-${item.id}`} label="Track">
+											<input
+												bind:this={editTrackInputEl}
+												id={`edit-track-${item.id}`}
+												name="trackName"
+												type="text"
+												maxlength="300"
+												aria-required="true"
+												aria-invalid={editError && !editTrack.trim() ? 'true' : undefined}
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editTrack}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full"
+											/>
+										</FormField>
+										<FormField id={`edit-artist-${item.id}`} label="Artist">
+											<input
+												bind:this={editArtistInputEl}
+												id={`edit-artist-${item.id}`}
+												name="artistName"
+												type="text"
+												maxlength="300"
+												aria-required="true"
+												aria-invalid={editError && !editArtist.trim() ? 'true' : undefined}
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editArtist}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full"
+											/>
+										</FormField>
+										<FormField id={`edit-album-${item.id}`} label="Album">
+											<input
+												id={`edit-album-${item.id}`}
+												name="albumName"
+												type="text"
+												maxlength="300"
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editAlbum}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full"
+											/>
+										</FormField>
+									</div>
+									{#if editError}
+										<p
+											id={`edit-error-${item.id}`}
+											role="alert"
+											class="fs-meta mt-3 text-[var(--fs-danger)]"
+										>
+											{editError}
+										</p>
+									{/if}
+									<div
+										class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+									>
+										<p class="fs-meta text-[var(--fs-muted)]">
+											Original listen timestamp is preserved
+										</p>
+										<div class="flex items-center justify-end gap-2.5">
+											<button
+												type="button"
+												disabled={savingEditId === item.id}
+												onclick={() => {
+													void cancelEdit(item.id);
+												}}
+												class="fs-btn-ghost"
 											>
 												Cancel
 											</button>
-										</form>
-									{:else}
-										<button
-											use:registerDeleteButton={item.id}
-											type="button"
-											disabled={deletingKey === item.id}
-											onclick={() => {
-												void openDeleteConfirm(item.id);
-											}}
-											aria-label={`Delete ${item.trackName} by ${item.artistName}`}
-											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs hover:!border-[var(--fs-danger)]/60 hover:!text-[var(--fs-danger)]"
-										>
-											Delete
-										</button>
-									{/if}
-								</div>
-							{/if}
-						</div>
+											<button
+												type="submit"
+												disabled={savingEditId === item.id}
+												class="fs-btn-primary"
+											>
+												{savingEditId === item.id ? 'Saving…' : 'Save changes'}
+											</button>
+										</div>
+									</div>
+								</form>
+							</div>
+						{/if}
 					</li>
 				{/each}
 			</ul>
@@ -1482,3 +1855,17 @@
 		</div>
 	</section>
 </main>
+
+{#if data.isOwner}
+	<ManualScrobbleModal
+		open={isManualScrobbleOpen}
+		actionHref={buildActionHref('addScrobble')}
+		defaultVisibility={data.defaultVisibility ?? 'public'}
+		triggerEl={manualScrobbleTriggerEl}
+		serverError={manualFormError}
+		serverDuplicate={manualFormDuplicate}
+		serverValues={manualFormValues}
+		onclose={closeManualScrobble}
+		onrecorded={handleManualScrobbleRecorded}
+	/>
+{/if}

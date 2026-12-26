@@ -9,6 +9,7 @@
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
+	import { STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -43,7 +44,7 @@
 
 	// Collage & Digest
 	let collageSize = $state<3 | 4 | 5>(3);
-	let collagePeriod = $state<'7d' | '30d' | 'all'>('7d');
+	let collagePeriod = $state<StatsPeriod>('7d');
 	let collageLabels = $state(true);
 	let collagePostMastodon = $state(false);
 	let postingCollage = $state(false);
@@ -645,14 +646,10 @@
 								>
 									{#if data.account.defaultVisibility === 'followers'}
 										Locked on while your default scope is Followers only. Review requests in your
-										<a href={resolve('/friends')} class="text-[var(--fs-accent)] underline">
-											Listening room
-										</a>.
+										<a href={resolve('/friends')} class="fs-link"> Listening room </a>.
 									{:else}
 										Approve or decline pending requests in your
-										<a href={resolve('/friends')} class="text-[var(--fs-accent)] hover:underline">
-											Listening room
-										</a>.
+										<a href={resolve('/friends')} class="fs-link"> Listening room </a>.
 									{/if}
 								</p>
 							</div>
@@ -714,7 +711,7 @@
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-link"
 						>
 							FediScrobble Android app
 						</a>
@@ -771,6 +768,7 @@
 				{/if}
 
 				{#if generatedToken}
+					{@const plexWebhookUrl = `${data.publicOrigin}/api/webhooks/plex?token=${generatedToken}`}
 					<div class="mt-4 rounded-xl border border-[var(--fs-accent)]/35 bg-[#090c11] p-4">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<span class="fs-meta font-medium text-[var(--fs-muted)]">
@@ -787,19 +785,24 @@
 						<code class="fs-meta mt-2 block font-mono break-all text-[var(--fs-accent)]">
 							{generatedToken}
 						</code>
-						<div class="fs-meta mt-3 grid gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
-							<p class="min-w-0">
+						<div class="fs-meta mt-3 grid grid-cols-1 gap-2 text-[var(--fs-muted)] sm:grid-cols-2">
+							<p class="min-w-0 break-all">
 								ListenBrainz API URL:
-								<code class="font-mono [overflow-wrap:anywhere] text-[var(--fs-ink)]">
-									{data.publicOrigin}
-								</code>
+								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
 							</p>
-							<p class="min-w-0 truncate">
-								Plex webhook:
-								<code class="font-mono text-[var(--fs-ink)]">
-									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
-								</code>
-							</p>
+							<div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+								<p class="min-w-0 break-all">
+									Plex webhook:
+									<code class="font-mono text-[var(--fs-ink)]">{plexWebhookUrl}</code>
+								</p>
+								<CopyButton
+									text={plexWebhookUrl}
+									label="Copy webhook URL"
+									copiedLabel="Copied webhook URL!"
+									successAnnouncement="Copied Plex webhook URL"
+									class="fs-btn-ghost min-h-8 shrink-0 px-3 py-1 text-xs"
+								/>
+							</div>
 						</div>
 					</div>
 				{/if}
@@ -899,9 +902,9 @@
 						<label class="fs-meta flex flex-col gap-1.5 text-[var(--fs-muted)]">
 							<span class="font-medium text-[var(--fs-ink)]">Period</span>
 							<select bind:value={collagePeriod} class="fs-input fs-meta w-full py-1.5">
-								<option value="7d">7 days</option>
-								<option value="30d">30 days</option>
-								<option value="all">All time</option>
+								{#each STATS_PERIODS as p (p.value)}
+									<option value={p.value}>{p.label}</option>
+								{/each}
 							</select>
 						</label>
 					</div>
@@ -1107,10 +1110,7 @@
 					</ul>
 					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
 						Building a Fediverse client?
-						<a
-							href={resolve('/developers')}
-							class="font-medium text-[var(--fs-accent)] hover:underline"
-						>
+						<a href={resolve('/developers')} class="fs-link">
 							View the client SDK &amp; integration guide →
 						</a>
 					</p>

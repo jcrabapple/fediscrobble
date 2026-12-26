@@ -2,12 +2,17 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { isActionFailure } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
-import { actors, localAccounts, scrobbles, trackFeedback } from '#lib/server/db/schema';
+import { actors, localAccounts, releases, scrobbles, trackFeedback } from '#lib/server/db/schema';
 import { escapeLikePattern, getProfileStats, recordScrobble } from '#lib/server/scrobble';
-import { _loadProfilePageData, actions as usersProfileActions } from './+page.server';
+import {
+	_addScrobbleAction,
+	_loadProfilePageData,
+	actions as usersProfileActions
+} from './+page.server';
 import { actions as shortProfileActions } from '../../@[identifier]/+page.server';
 import { _loadLikesPageData, actions as usersLikesActions } from './likes/+page.server';
 import { actions as shortLikesActions } from '../../@[identifier]/likes/+page.server';
+import { GET as getActorTop } from '../../api/v1/actors/[handle]/top/+server';
 
 let ownerActorId: string;
 let otherActorId: string;
@@ -667,5 +672,606 @@ describe('Recent Spins search, date range, and jump-to-oldest filters', () => {
 		expect(jumped.stats.recentPagination.isCursorActive).toBe(true);
 		expect(jumped.stats.recentScrobbles[0].trackName).toBe('1000 gecs intro');
 		expect(jumped.stats.recentScrobbles[1].trackName).toBe('100% Endurance');
+	});
+
+	it('parses 90d, 180d, and 1y period params with 7d fallback and returns topTracks', async () => {
+		for (const period of ['7d', '30d', '90d', '180d', '1y', 'all'] as const) {
+			const page = await _loadProfilePageData({
+				identifier: 'filtertester',
+				url: new URL(`https://fediscrobble.app/users/filtertester?period=${period}`),
+				locals: filterOwnerLocals
+			});
+			expect(page.period).toBe(period);
+			expect(Array.isArray(page.stats.topTracks)).toBe(true);
+		}
+
+		const fallback = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?period=invalid'),
+			locals: filterOwnerLocals
+		});
+		expect(fallback.period).toBe('7d');
+
+		const allTime = await _loadProfilePageData({
+			identifier: 'filtertester',
+			url: new URL('https://fediscrobble.app/users/filtertester?period=all'),
+			locals: filterOwnerLocals
+		});
+		expect(allTime.stats.topTracks.length).toBeGreaterThan(0);
+		expect(allTime.stats.topTracks[0]).toHaveProperty('trackName');
+		expect(allTime.stats.topTracks[0]).toHaveProperty('artistName');
+		expect(allTime.stats.topTracks[0]).toHaveProperty('playCount');
+	});
+});
+
+describe('Inline single-scrobble editScrobble form action', () => {
+	let editActorId: string;
+	let editOwnerLocals: App.Locals;
+	let editScrobbleId: string;
+	let foreignScrobbleId: string;
+	const originalListenedAt = new Date('2026-12-22T16:30:00Z');
+
+	beforeAll(async () => {
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/editowner',
+				handle: '@editowner@fediscrobble.app',
+				displayName: 'Edit Owner',
+				isLocal: true
+			})
+			.returning();
+		editActorId = actor.id;
+
+		const [account] = await db
+			.insert(localAccounts)
+			.values({
+				actorId: editActorId,
+				username: 'editowner',
+				instanceDomain: 'mastodon.social',
+				mastodonActorUri: 'https://mastodon.social/@editowner',
+				accessToken: 'dummy-edit-owner'
+			})
+			.returning();
+
+		editOwnerLocals = {
+			user: { actor, account }
+		};
+
+		const rec = await recordScrobble(editActorId, {
+			artistName: 'Typo Artist',
+			trackName: 'Typo Track (2000 Remaster)',
+			albumName: 'Typo Album',
+			source: 'listenbrainz',
+			visibility: 'public',
+			listenedAt: originalListenedAt,
+			apActivityUri: 'https://fediscrobble.app/users/editowner/listens/orig-ap',
+			atprotoUri: 'at://did:plc:editowner/fm.teal.feed.play/orig-at',
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(rec.status).toBe('recorded');
+		editScrobbleId = rec.scrobbleId!;
+
+		const foreignRec = await recordScrobble(otherActorId, {
+			artistName: 'Other User Artist',
+			trackName: 'Other User Track',
+			albumName: 'Other User Album',
+			listenedAt: new Date('2026-12-22T17:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(foreignRec.status).toBe('recorded');
+		foreignScrobbleId = foreignRec.scrobbleId!;
+	});
+
+	it('enforces auth and ownership with 401 and 403 on both /users and /@ routes', async () => {
+		const unauth = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: editScrobbleId,
+				trackName: 'Hacked Track',
+				artistName: 'Hacked Artist',
+				albumName: ''
+			}),
+			locals: anonLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(unauth)).toBe(true);
+		if (isActionFailure(unauth)) expect(unauth.status).toBe(401);
+
+		const otherUserOnProfile = await shortProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest(
+				{
+					scrobbleId: editScrobbleId,
+					trackName: 'Hacked Track',
+					artistName: 'Hacked Artist',
+					albumName: ''
+				},
+				'https://fediscrobble.app/@editowner'
+			),
+			locals: otherLocals
+		} as Parameters<typeof shortProfileActions.editScrobble>[0]);
+		expect(isActionFailure(otherUserOnProfile)).toBe(true);
+		if (isActionFailure(otherUserOnProfile)) expect(otherUserOnProfile.status).toBe(403);
+
+		const ownerTargetingOtherScrobble = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: foreignScrobbleId,
+				trackName: 'Cross User Edit',
+				artistName: 'Cross User Artist',
+				albumName: ''
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(ownerTargetingOtherScrobble)).toBe(true);
+		if (isActionFailure(ownerTargetingOtherScrobble)) {
+			expect(ownerTargetingOtherScrobble.status).toBe(403);
+		}
+	});
+
+	it('returns 400 with actionable errors on empty track/artist or oversized fields without mutating DB', async () => {
+		const emptyTrack = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: editScrobbleId,
+				trackName: '   ',
+				artistName: 'Valid Artist',
+				albumName: 'Valid Album'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(emptyTrack)).toBe(true);
+		if (isActionFailure(emptyTrack)) {
+			expect(emptyTrack.status).toBe(400);
+			expect((emptyTrack.data as { error?: string } | undefined)?.error).toContain('Track');
+		}
+
+		const emptyArtist = await shortProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest(
+				{
+					scrobbleId: editScrobbleId,
+					trackName: 'Valid Track',
+					artistName: '',
+					albumName: 'Valid Album'
+				},
+				'https://fediscrobble.app/@editowner'
+			),
+			locals: editOwnerLocals
+		} as Parameters<typeof shortProfileActions.editScrobble>[0]);
+		expect(isActionFailure(emptyArtist)).toBe(true);
+		if (isActionFailure(emptyArtist)) {
+			expect(emptyArtist.status).toBe(400);
+			expect((emptyArtist.data as { error?: string } | undefined)?.error).toContain('Artist');
+		}
+
+		const tooLongAlbum = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: editScrobbleId,
+				trackName: 'Valid Track',
+				artistName: 'Valid Artist',
+				albumName: 'a'.repeat(301)
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(tooLongAlbum)).toBe(true);
+		if (isActionFailure(tooLongAlbum)) {
+			expect(tooLongAlbum.status).toBe(400);
+			expect((tooLongAlbum.data as { error?: string } | undefined)?.error).toContain('300');
+		}
+
+		const [unchanged] = await db.select().from(scrobbles).where(eq(scrobbles.id, editScrobbleId));
+		expect(unchanged.trackName).toBe('Typo Track (2000 Remaster)');
+		expect(unchanged.artistName).toBe('Typo Artist');
+		expect(unchanged.albumName).toBe('Typo Album');
+	});
+
+	it('updates metadata via /@ and /users routes, refreshes charts immediately, and clears releaseId when album is emptied', async () => {
+		const res = await shortProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest(
+				{
+					scrobbleId: editScrobbleId,
+					trackName: '  Everything In Its Right Place  ',
+					artistName: '  Radiohead  ',
+					albumName: '  Kid A  '
+				},
+				'https://fediscrobble.app/@editowner'
+			),
+			locals: editOwnerLocals
+		} as Parameters<typeof shortProfileActions.editScrobble>[0]);
+		expect(isActionFailure(res)).toBe(false);
+		expect(res).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: editScrobbleId,
+			trackName: 'Everything In Its Right Place',
+			artistName: 'Radiohead',
+			albumName: 'Kid A'
+		});
+
+		const [row] = await db.select().from(scrobbles).where(eq(scrobbles.id, editScrobbleId));
+		expect(row.listenedAt.getTime()).toBe(originalListenedAt.getTime());
+		expect(row.source).toBe('listenbrainz');
+		expect(row.visibility).toBe('public');
+		expect(row.apActivityUri).toBe('https://fediscrobble.app/users/editowner/listens/orig-ap');
+		expect(row.atprotoUri).toBe('at://did:plc:editowner/fm.teal.feed.play/orig-at');
+		expect(row.releaseId).toBeTruthy();
+
+		// Charts immediately reflect the edited artist, album, and track names
+		const profileAfter = await _loadProfilePageData({
+			identifier: 'editowner',
+			url: new URL('https://fediscrobble.app/users/editowner?period=all'),
+			locals: editOwnerLocals
+		});
+		expect(profileAfter.stats.topArtists[0]?.artistName).toBe('Radiohead');
+		expect(profileAfter.stats.topAlbums[0]?.albumName).toBe('Kid A');
+		expect(profileAfter.stats.recentScrobbles[0]?.trackName).toBe('Everything In Its Right Place');
+
+		const topRes = await getActorTop({
+			params: { handle: 'editowner' },
+			url: new URL('https://fediscrobble.app/api/v1/actors/editowner/top?period=all')
+		} as Parameters<typeof getActorTop>[0]);
+		expect(topRes.status).toBe(200);
+		const topBody = (await topRes.json()) as {
+			top_artists: Array<{ artist: string }>;
+			top_albums: Array<{ album: string }>;
+			top_tracks: Array<{ track: string; artist: string }>;
+		};
+		expect(topBody.top_artists[0]?.artist).toBe('Radiohead');
+		expect(topBody.top_albums[0]?.album).toBe('Kid A');
+		expect(topBody.top_tracks[0]).toMatchObject({
+			track: 'Everything In Its Right Place',
+			artist: 'Radiohead'
+		});
+
+		// Clearing album sets albumName = '' and releaseId = null
+		const clearRes = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: editScrobbleId,
+				trackName: 'Everything In Its Right Place',
+				artistName: 'Radiohead',
+				albumName: ''
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(clearRes)).toBe(false);
+
+		const [clearedRow] = await db.select().from(scrobbles).where(eq(scrobbles.id, editScrobbleId));
+		expect(clearedRow.albumName).toBe('');
+		expect(clearedRow.releaseId).toBeNull();
+		expect(clearedRow.listenedAt.getTime()).toBe(originalListenedAt.getTime());
+
+		const profileAfterClear = await _loadProfilePageData({
+			identifier: 'editowner',
+			url: new URL('https://fediscrobble.app/users/editowner?period=all'),
+			locals: editOwnerLocals
+		});
+		expect(profileAfterClear.stats.topAlbums).toHaveLength(0);
+	});
+});
+
+describe('Manual scrobble form action (_addScrobbleAction / addScrobble)', () => {
+	let manualActorId: string;
+	let manualOwnerLocals: App.Locals;
+
+	beforeAll(async () => {
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/vinyllistener',
+				handle: '@vinyllistener@fediscrobble.app',
+				displayName: 'Vinyl Listener',
+				isLocal: true
+			})
+			.returning();
+		manualActorId = actor.id;
+
+		const [account] = await db
+			.insert(localAccounts)
+			.values({
+				actorId: manualActorId,
+				username: 'vinyllistener',
+				instanceDomain: 'mastodon.social',
+				mastodonActorUri: 'https://mastodon.social/@vinyllistener',
+				accessToken: 'dummy-vinyl',
+				defaultVisibility: 'unlisted'
+			})
+			.returning();
+
+		manualOwnerLocals = {
+			user: { actor, account }
+		};
+	});
+
+	it('exposes owner defaultVisibility in _loadProfilePageData and hides it from visitors', async () => {
+		const ownerView = await _loadProfilePageData({
+			identifier: 'vinyllistener',
+			url: new URL('https://fediscrobble.app/users/vinyllistener'),
+			locals: manualOwnerLocals
+		});
+		expect(ownerView.isOwner).toBe(true);
+		expect(ownerView.defaultVisibility).toBe('unlisted');
+
+		const visitorView = await _loadProfilePageData({
+			identifier: 'vinyllistener',
+			url: new URL('https://fediscrobble.app/users/vinyllistener'),
+			locals: anonLocals
+		});
+		expect(visitorView.isOwner).toBe(false);
+		expect(visitorView.defaultVisibility).toBeNull();
+	});
+
+	it('rejects unauthenticated (401), non-owner (403), and unknown profile (404) submissions', async () => {
+		const unauth = await usersProfileActions.addScrobble({
+			params: { identifier: 'vinyllistener' },
+			request: makeFormRequest(
+				{ artistName: 'Miles Davis', trackName: 'So What' },
+				'https://fediscrobble.app/users/vinyllistener'
+			),
+			locals: anonLocals
+		} as Parameters<typeof usersProfileActions.addScrobble>[0]);
+		expect(isActionFailure(unauth)).toBe(true);
+		if (isActionFailure(unauth)) expect(unauth.status).toBe(401);
+
+		const nonOwner = await shortProfileActions.addScrobble({
+			params: { identifier: 'vinyllistener' },
+			request: makeFormRequest(
+				{ artistName: 'Miles Davis', trackName: 'So What' },
+				'https://fediscrobble.app/@vinyllistener'
+			),
+			locals: otherLocals
+		} as Parameters<typeof shortProfileActions.addScrobble>[0]);
+		expect(isActionFailure(nonOwner)).toBe(true);
+		if (isActionFailure(nonOwner)) expect(nonOwner.status).toBe(403);
+
+		const unknownProfile = await _addScrobbleAction({
+			identifier: 'doesnotexist',
+			request: makeFormRequest({ artistName: 'Miles Davis', trackName: 'So What' }),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(unknownProfile)).toBe(true);
+		if (isActionFailure(unknownProfile)) expect(unknownProfile.status).toBe(404);
+	});
+
+	it('validates required fields, 300-char caps, visibility, and timestamp bounds while preserving values', async () => {
+		const missingArtist = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: '   ',
+				trackName: 'Blue in Green',
+				albumName: 'Kind of Blue',
+				visibility: 'followers'
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(missingArtist)).toBe(true);
+		if (isActionFailure(missingArtist)) {
+			const data = missingArtist.data as unknown as { values?: Record<string, unknown> };
+			expect(missingArtist.status).toBe(400);
+			expect(data.values).toMatchObject({
+				trackName: 'Blue in Green',
+				albumName: 'Kind of Blue',
+				visibility: 'followers'
+			});
+		}
+
+		const missingTrack = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: ''
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(missingTrack)).toBe(true);
+		if (isActionFailure(missingTrack)) {
+			const data = missingTrack.data as unknown as { values?: Record<string, unknown> };
+			expect(missingTrack.status).toBe(400);
+			expect(data.values?.artistName).toBe('Miles Davis');
+		}
+
+		const tooLongAlbum = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: 'Freddie Freeloader',
+				albumName: 'A'.repeat(301)
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(tooLongAlbum)).toBe(true);
+		if (isActionFailure(tooLongAlbum)) expect(tooLongAlbum.status).toBe(400);
+
+		const invalidVisibility = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: 'Flamenco Sketches',
+				visibility: 'secret'
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(invalidVisibility)).toBe(true);
+		if (isActionFailure(invalidVisibility)) expect(invalidVisibility.status).toBe(400);
+
+		const missingCustomDate = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: 'All Blues',
+				timestampMode: 'custom',
+				listenedAt: ''
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(missingCustomDate)).toBe(true);
+		if (isActionFailure(missingCustomDate)) expect(missingCustomDate.status).toBe(400);
+
+		const invalidCalendarDate = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: 'All Blues',
+				timestampMode: 'custom',
+				listenedAt: '2026-02-30T12:00'
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(invalidCalendarDate)).toBe(true);
+		if (isActionFailure(invalidCalendarDate)) expect(invalidCalendarDate.status).toBe(400);
+
+		const farFuture = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+		const futureRes = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Miles Davis',
+				trackName: 'All Blues',
+				timestampMode: 'custom',
+				listenedAt: farFuture
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(futureRes)).toBe(true);
+		if (isActionFailure(futureRes)) {
+			const data = futureRes.data as unknown as {
+				error?: string;
+				values?: Record<string, unknown>;
+			};
+			expect(futureRes.status).toBe(400);
+			expect(data.error).toContain('5 minutes');
+			expect(data.values?.listenedAt).toBe(farFuture);
+		}
+	});
+
+	it('records manual spins with default visibility fallback, optional album, and custom timestamps', async () => {
+		// 1. Default visibility fallback ('unlisted') and no album via /users route
+		const resDefault = await usersProfileActions.addScrobble({
+			params: { identifier: 'vinyllistener' },
+			request: makeFormRequest(
+				{
+					artistName: 'John Coltrane',
+					trackName: 'Naima',
+					timestampMode: 'now'
+				},
+				'https://fediscrobble.app/users/vinyllistener'
+			),
+			locals: manualOwnerLocals
+		} as Parameters<typeof usersProfileActions.addScrobble>[0]);
+		expect(isActionFailure(resDefault)).toBe(false);
+		expect(resDefault).toMatchObject({
+			action: 'addScrobble',
+			ok: true,
+			artistName: 'John Coltrane',
+			trackName: 'Naima'
+		});
+
+		const scrobbleId1 = (resDefault as { scrobbleId: string }).scrobbleId;
+		const [row1] = await db.select().from(scrobbles).where(eq(scrobbles.id, scrobbleId1));
+		expect(row1.source).toBe('manual');
+		expect(row1.visibility).toBe('unlisted');
+		expect(row1.albumName).toBe('');
+		expect(row1.releaseId).toBeNull();
+
+		// 2. Custom ISO timestamp with album and explicit visibility via /@ route
+		const customIso = '2025-06-15T18:30:00Z';
+		const resCustomIso = await shortProfileActions.addScrobble({
+			params: { identifier: 'vinyllistener' },
+			request: makeFormRequest(
+				{
+					artistName: 'Miles Davis',
+					trackName: 'So What',
+					albumName: 'Kind of Blue',
+					timestampMode: 'custom',
+					listenedAt: customIso,
+					visibility: 'public'
+				},
+				'https://fediscrobble.app/@vinyllistener'
+			),
+			locals: manualOwnerLocals
+		} as Parameters<typeof shortProfileActions.addScrobble>[0]);
+		expect(isActionFailure(resCustomIso)).toBe(false);
+
+		const scrobbleId2 = (resCustomIso as { scrobbleId: string }).scrobbleId;
+		const [row2] = await db.select().from(scrobbles).where(eq(scrobbles.id, scrobbleId2));
+		expect(row2.source).toBe('manual');
+		expect(row2.visibility).toBe('public');
+		expect(row2.listenedAt.toISOString()).toBe('2025-06-15T18:30:00.000Z');
+		expect(row2.releaseId).toBeTruthy();
+
+		const [releaseRow] = await db.select().from(releases).where(eq(releases.id, row2.releaseId!));
+		expect(releaseRow?.albumName).toBe('Kind of Blue');
+
+		// 3. Custom datetime-local with tzOffsetMinutes (UTC-4 -> +240 minutes)
+		const resLocalTz = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Bill Evans',
+				trackName: 'Peace Piece',
+				timestampMode: 'custom',
+				listenedAt: '2025-07-01T14:15',
+				tzOffsetMinutes: '240',
+				visibility: 'followers'
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(resLocalTz)).toBe(false);
+
+		const scrobbleId3 = (resLocalTz as { scrobbleId: string }).scrobbleId;
+		const [row3] = await db.select().from(scrobbles).where(eq(scrobbles.id, scrobbleId3));
+		expect(row3.listenedAt.toISOString()).toBe('2025-07-01T18:15:00.000Z');
+		expect(row3.visibility).toBe('followers');
+	});
+
+	it('returns HTTP 409 duplicate notice without inserting a second row within 120 seconds', async () => {
+		const ts = '2025-08-20T20:00:00Z';
+		const first = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Pharoah Sanders',
+				trackName: 'The Creator Has a Master Plan',
+				albumName: 'Karma',
+				timestampMode: 'custom',
+				listenedAt: ts
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(first)).toBe(false);
+
+		const duplicate = await _addScrobbleAction({
+			identifier: 'vinyllistener',
+			request: makeFormRequest({
+				artistName: 'Pharoah Sanders',
+				trackName: 'The Creator Has a Master Plan',
+				albumName: 'Karma',
+				timestampMode: 'custom',
+				listenedAt: '2025-08-20T20:01:00Z'
+			}),
+			locals: manualOwnerLocals
+		});
+		expect(isActionFailure(duplicate)).toBe(true);
+		if (isActionFailure(duplicate)) {
+			const data = duplicate.data as unknown as {
+				duplicate?: boolean;
+				values?: Record<string, unknown>;
+			};
+			expect(duplicate.status).toBe(409);
+			expect(data.duplicate).toBe(true);
+			expect(data.values).toMatchObject({
+				artistName: 'Pharoah Sanders',
+				trackName: 'The Creator Has a Master Plan',
+				albumName: 'Karma',
+				timestampMode: 'custom',
+				listenedAt: '2025-08-20T20:01:00Z'
+			});
+		}
+
+		const rows = await db.select().from(scrobbles).where(eq(scrobbles.actorId, manualActorId));
+		const matching = rows.filter((r) => r.trackName === 'The Creator Has a Master Plan');
+		expect(matching).toHaveLength(1);
 	});
 });

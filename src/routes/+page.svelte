@@ -292,6 +292,12 @@
 							<option value="followers">Followers only (private · approval required)</option>
 						</select>
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a
+							href={`${resolve('/users/[identifier]', { identifier: data.user.username })}?log=1`}
+							class="fs-btn-primary shrink-0"
+						>
+							Log a spin
+						</a>
 						<a href={`${resolve('/settings')}?tab=privacy`} class="fs-btn-ghost shrink-0">
 							Settings
 						</a>
@@ -334,7 +340,7 @@
 								href="https://github.com/jcrabapple/fediscrobble-android"
 								target="_blank"
 								rel="noopener noreferrer"
-								class="font-medium text-[var(--fs-accent)] hover:underline"
+								class="fs-link"
 							>
 								FediScrobble Android app
 							</a>
@@ -380,6 +386,7 @@
 				{/if}
 
 				{#if generatedToken}
+					{@const plexWebhookUrl = `${data.publicOrigin}/api/webhooks/plex?token=${generatedToken}`}
 					<div role="status" class="mt-5 border-t border-[var(--fs-line)] pt-4">
 						<div class="flex flex-wrap items-center justify-between gap-3">
 							<p class="fs-meta text-[var(--fs-muted)]">
@@ -402,12 +409,19 @@
 								ListenBrainz API URL:
 								<code class="font-mono text-[var(--fs-ink)]">{data.publicOrigin}</code>
 							</p>
-							<p class="min-w-0 truncate">
-								Plex webhook:
-								<code class="font-mono text-[var(--fs-ink)]">
-									{data.publicOrigin}/api/webhooks/plex?token={generatedToken}
-								</code>
-							</p>
+							<div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+								<p class="min-w-0 break-all">
+									Plex webhook:
+									<code class="font-mono text-[var(--fs-ink)]">{plexWebhookUrl}</code>
+								</p>
+								<CopyButton
+									text={plexWebhookUrl}
+									label="Copy webhook URL"
+									copiedLabel="Copied webhook URL!"
+									successAnnouncement="Copied Plex webhook URL"
+									class="fs-btn-ghost shrink-0"
+								/>
+							</div>
 						</div>
 					</div>
 				{/if}
@@ -424,7 +438,7 @@
 							href="https://github.com/jcrabapple/fediscrobble-android"
 							target="_blank"
 							rel="noopener noreferrer"
-							class="font-medium text-[var(--fs-accent)] hover:underline"
+							class="fs-link"
 						>
 							FediScrobble Android app
 						</a>

@@ -271,4 +271,69 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 
 		expect(getStreamSubscriberCount()).toBe(0);
 	});
+
+	it('supports 90d, 180d, and 1y periods on /api/v1/actors/{handle}/top and falls back to 7d on invalid values', async () => {
+		const dayMs = 24 * 60 * 60 * 1000;
+		const now = Date.now();
+
+		await recordScrobble(apiActorId, {
+			artistName: 'Quarter Artist',
+			trackName: 'Quarter Track',
+			albumName: 'Quarter Album',
+			listenedAt: new Date(now - 60 * dayMs),
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		await recordScrobble(apiActorId, {
+			artistName: 'HalfYear Artist',
+			trackName: 'HalfYear Track',
+			albumName: 'HalfYear Album',
+			listenedAt: new Date(now - 150 * dayMs),
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		await recordScrobble(apiActorId, {
+			artistName: 'Year Artist',
+			trackName: 'Year Track',
+			albumName: 'Year Album',
+			listenedAt: new Date(now - 300 * dayMs),
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const fetchTop = async (periodQuery: string) => {
+			const res = await getTop({
+				params: { handle: 'apiuser' },
+				url: new URL(`https://fediscrobble.app/api/v1/actors/apiuser/top?period=${periodQuery}`)
+			} as Parameters<typeof getTop>[0]);
+			expect(res.status).toBe(200);
+			return (await res.json()) as {
+				period: string;
+				top_artists: Array<{ artist: string; plays: number }>;
+				top_tracks: Array<{ track: string; artist: string; plays: number }>;
+			};
+		};
+
+		const top90d = await fetchTop('90d');
+		expect(top90d.period).toBe('90d');
+		expect(top90d.top_artists.map((a) => a.artist)).toContain('Quarter Artist');
+		expect(top90d.top_artists.map((a) => a.artist)).not.toContain('HalfYear Artist');
+
+		const top180d = await fetchTop('180d');
+		expect(top180d.period).toBe('180d');
+		expect(top180d.top_artists.map((a) => a.artist)).toContain('HalfYear Artist');
+		expect(top180d.top_artists.map((a) => a.artist)).not.toContain('Year Artist');
+		expect(top180d.top_tracks.map((t) => t.track)).toContain('HalfYear Track');
+
+		const top1y = await fetchTop('1y');
+		expect(top1y.period).toBe('1y');
+		expect(top1y.top_artists.map((a) => a.artist)).toContain('Year Artist');
+
+		const topInvalid = await fetchTop('bogus');
+		expect(topInvalid.period).toBe('7d');
+		expect(topInvalid.top_artists.map((a) => a.artist)).not.toContain('Quarter Artist');
+	});
 });

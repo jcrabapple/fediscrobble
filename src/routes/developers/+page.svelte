@@ -423,7 +423,7 @@ if (allowed) {
 		<div
 			class="mt-6 rounded-xl border p-5 transition-colors duration-150 {previewTheme === 'dark'
 				? 'border-[var(--fs-line)] bg-[#090c11] text-[var(--fs-ink)]'
-				: 'border-slate-300 bg-slate-50 text-slate-900'}"
+				: 'border-slate-300 bg-slate-50 text-slate-900 [--fs-focus-ring:#0f766e]'}"
 		>
 			<div class="grid grid-cols-1 gap-6 md:grid-cols-2">
 				<div class="min-w-0">

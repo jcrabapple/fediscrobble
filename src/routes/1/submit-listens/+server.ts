@@ -1,9 +1,12 @@
-import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { LB_CORS_HEADERS, lbCorsPreflight, makeSyntheticMsid } from '#lib/server/listenbrainz';
 import {
-	extractAuthToken,
-	findAccountByScrobbleToken,
+	authenticateLbPost,
+	lbCorsPreflight,
+	lbError,
+	lbJson,
+	makeSyntheticMsid
+} from '#lib/server/listenbrainz';
+import {
 	recordScrobble,
 	recordScrobblesBatch,
 	type ScrobbleVisibility,
@@ -79,61 +82,27 @@ function resolveVisibility(raw: unknown, fallback: ScrobbleVisibility): Scrobble
 }
 
 export const POST: RequestHandler = async ({ request, url }) => {
-	const token = extractAuthToken(request, url);
-	if (!token) {
-		return json(
-			{ code: 401, error: 'Missing authorization token.' },
-			{ status: 401, headers: LB_CORS_HEADERS }
-		);
-	}
-
-	const match = await findAccountByScrobbleToken(token);
-	if (!match) {
-		return json(
-			{ code: 401, error: 'Invalid authorization token.' },
-			{ status: 401, headers: LB_CORS_HEADERS }
-		);
-	}
-
-	let body: SubmitListensBody;
-	try {
-		body = (await request.json()) as SubmitListensBody;
-	} catch {
-		return json(
-			{ code: 400, error: 'Invalid JSON body.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
-	}
+	const auth = await authenticateLbPost<SubmitListensBody>(request, url);
+	if (auth instanceof Response) return auth;
+	const { caller: match, body } = auth;
 
 	const listenType = body.listen_type;
 	const payload = body.payload;
 
 	if (!listenType || !['single', 'playing_now', 'import'].includes(listenType)) {
-		return json(
-			{ code: 400, error: 'Invalid listen_type.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, 'Invalid listen_type.');
 	}
 
 	if (!Array.isArray(payload) || payload.length === 0) {
-		return json(
-			{ code: 400, error: 'Payload must be a non-empty array.' },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, 'Payload must be a non-empty array.');
 	}
 
 	if ((listenType === 'single' || listenType === 'playing_now') && payload.length !== 1) {
-		return json(
-			{ code: 400, error: `${listenType} requires exactly 1 item in payload.` },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, `${listenType} requires exactly 1 item in payload.`);
 	}
 
 	if (payload.length > MAX_IMPORT_BATCH) {
-		return json(
-			{ code: 400, error: `Payload exceeds maximum batch size (${MAX_IMPORT_BATCH}).` },
-			{ status: 400, headers: LB_CORS_HEADERS }
-		);
+		return lbError(400, `Payload exceeds maximum batch size (${MAX_IMPORT_BATCH}).`);
 	}
 
 	const defaultVisibility = (match.account.defaultVisibility || 'public') as
@@ -147,10 +116,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			typeof meta?.track_name !== 'string' ||
 			!meta.track_name.trim()
 		) {
-			return json(
-				{ code: 400, error: 'track_metadata.artist_name and track_name are required.' },
-				{ status: 400, headers: LB_CORS_HEADERS }
-			);
+			return lbError(400, 'track_metadata.artist_name and track_name are required.');
 		}
 		const vis = resolveVisibility(meta.additional_info?.fediscrobble_visibility, defaultVisibility);
 		await updateNowPlaying(match.actor.id, {
@@ -161,13 +127,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
 			visibility: vis
 		});
-		return json(
-			{
-				status: 'ok',
-				recording_msid: makeSyntheticMsid(meta.artist_name, meta.track_name)
-			},
-			{ headers: LB_CORS_HEADERS }
-		);
+		return lbJson({
+			status: 'ok',
+			recording_msid: makeSyntheticMsid(meta.artist_name, meta.track_name)
+		});
 	}
 
 	// Pre-validate entire batch before mutating DB
@@ -191,20 +154,11 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			typeof meta?.track_name !== 'string' ||
 			!meta.track_name.trim()
 		) {
-			return json(
-				{
-					code: 400,
-					error: 'Each payload item requires track_metadata.artist_name and track_name.'
-				},
-				{ status: 400, headers: LB_CORS_HEADERS }
-			);
+			return lbError(400, 'Each payload item requires track_metadata.artist_name and track_name.');
 		}
 		const listenedAt = parseListenedAtEpoch(item.listened_at);
 		if (!listenedAt) {
-			return json(
-				{ code: 400, error: 'Invalid listened_at timestamp.' },
-				{ status: 400, headers: LB_CORS_HEADERS }
-			);
+			return lbError(400, 'Invalid listened_at timestamp.');
 		}
 		validatedItems.push({
 			artistName: meta.artist_name,
@@ -262,13 +216,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		}
 	}
 
-	return json(
-		{
-			status: 'ok',
-			accepted,
-			skipped,
-			recording_msid: lastScrobbleId
-		},
-		{ headers: LB_CORS_HEADERS }
-	);
+	return lbJson({
+		status: 'ok',
+		accepted,
+		skipped,
+		recording_msid: lastScrobbleId
+	});
 };

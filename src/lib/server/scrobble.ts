@@ -17,6 +17,16 @@ import {
 	resolveReleaseArtwork
 } from './metadata';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
+import {
+	getStatsPeriodAltLabel,
+	getStatsPeriodCaptionLabel,
+	getStatsPeriodLabel,
+	getStatsPeriodSince,
+	getStatsPeriodTitleLabel,
+	parseStatsPeriod,
+	STATS_PERIODS,
+	type StatsPeriod
+} from '#lib/stats-period';
 
 export const DEDUP_WINDOW_MS = 120_000;
 export const DEFAULT_BATCH_CHUNK_SIZE = 200;
@@ -682,6 +692,133 @@ export async function recordScrobble(
 	};
 }
 
+export interface UpdateScrobbleMetadataInput {
+	trackName: string;
+	artistName: string;
+	albumName?: string;
+}
+
+export type UpdateScrobbleMetadataResult =
+	| {
+			status: 'updated';
+			scrobble: {
+				id: string;
+				trackName: string;
+				artistName: string;
+				albumName: string;
+				normalizedArtistKey: string;
+				normalizedTrackKey: string;
+				releaseId: string | null;
+			};
+	  }
+	| { status: 'not_found' }
+	| { status: 'forbidden' }
+	| { status: 'invalid'; error: string };
+
+export const MAX_SCROBBLE_FIELD_LENGTH = 300;
+
+export function updateScrobbleMetadata(
+	actorId: string,
+	scrobbleId: string,
+	input: UpdateScrobbleMetadataInput
+): UpdateScrobbleMetadataResult {
+	const trackName = input.trackName.trim();
+	const artistName = input.artistName.trim();
+	const albumName = (input.albumName ?? '').trim();
+
+	if (!trackName) {
+		return { status: 'invalid', error: 'Track name is required.' };
+	}
+	if (trackName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Track name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+	if (!artistName) {
+		return { status: 'invalid', error: 'Artist name is required.' };
+	}
+	if (artistName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Artist name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+	if (albumName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Album name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+
+	const normalizedArtistKey = normalizeKeyPart(artistName);
+	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
+
+	let pendingArtworkLookup: { id: string; force: boolean } | undefined;
+
+	const txResult = db.transaction(
+		(tx): UpdateScrobbleMetadataResult => {
+			const existing = tx
+				.select({
+					id: scrobbles.id,
+					actorId: scrobbles.actorId
+				})
+				.from(scrobbles)
+				.where(eq(scrobbles.id, scrobbleId))
+				.limit(1)
+				.get();
+
+			if (!existing) {
+				return { status: 'not_found' };
+			}
+			if (existing.actorId !== actorId) {
+				return { status: 'forbidden' };
+			}
+
+			let releaseId: string | null = null;
+			if (albumName) {
+				const release = upsertReleaseSync(tx, artistName, albumName);
+				releaseId = release.id;
+				if (release.shouldResolveArtwork) {
+					pendingArtworkLookup = { id: release.id, force: release.forceArtwork };
+				}
+			}
+
+			tx.update(scrobbles)
+				.set({
+					trackName,
+					artistName,
+					albumName,
+					normalizedArtistKey,
+					normalizedTrackKey,
+					releaseId
+				})
+				.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, actorId)))
+				.run();
+
+			return {
+				status: 'updated',
+				scrobble: {
+					id: existing.id,
+					trackName,
+					artistName,
+					albumName,
+					normalizedArtistKey,
+					normalizedTrackKey,
+					releaseId
+				}
+			};
+		},
+		{ behavior: 'immediate' }
+	);
+
+	if (pendingArtworkLookup) {
+		void resolveReleaseArtwork(pendingArtworkLookup.id, { force: pendingArtworkLookup.force });
+	}
+
+	return txResult;
+}
+
 export async function recordScrobblesBatch(
 	actorId: string,
 	inputs: ScrobbleInput[],
@@ -785,7 +922,16 @@ export async function recordScrobblesBatch(
 	};
 }
 
-export type StatsPeriod = '7d' | '30d' | 'all';
+export {
+	getStatsPeriodAltLabel,
+	getStatsPeriodCaptionLabel,
+	getStatsPeriodLabel,
+	getStatsPeriodSince,
+	getStatsPeriodTitleLabel,
+	parseStatsPeriod,
+	STATS_PERIODS,
+	type StatsPeriod
+};
 
 export interface RecentPagination {
 	hasOlder: boolean;
@@ -824,12 +970,7 @@ export async function getProfileStats(
 		inArray(scrobbles.visibility, allowedVisibilities)
 	);
 
-	const since =
-		period === '7d'
-			? new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-			: period === '30d'
-				? new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-				: null;
+	const since = getStatsPeriodSince(period, now);
 
 	const periodFilter = since
 		? and(visibilityClause, gte(scrobbles.listenedAt, since))
@@ -994,36 +1135,49 @@ export async function getProfileStats(
 		oldestListenAt: oldestMs !== null ? new Date(oldestMs) : null
 	};
 
-	const topArtists = await db
-		.select({
-			artistName: scrobbles.artistName,
-			playCount: sql<number>`count(*)`.as('play_count')
-		})
-		.from(scrobbles)
-		.where(periodFilter)
-		.groupBy(scrobbles.artistName)
-		.orderBy(desc(sql`count(*)`))
-		.limit(10);
-
-	const topAlbums = await db
-		.select({
-			releaseId: releases.id,
-			artistName: releases.artistName,
-			albumName: releases.albumName,
-			coverUrl: releases.coverUrl,
-			playCount: sql<number>`count(*)`.as('play_count')
-		})
-		.from(scrobbles)
-		.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-		.where(periodFilter)
-		.groupBy(releases.id)
-		.orderBy(desc(sql`count(*)`))
-		.limit(9);
-
-	const [countRow] = await db
-		.select({ total: sql<number>`count(*)` })
-		.from(scrobbles)
-		.where(visibilityClause);
+	const [topArtists, topAlbums, topTracks, countRow] = await Promise.all([
+		db
+			.select({
+				artistName: scrobbles.artistName,
+				playCount: sql<number>`count(*)`.as('play_count')
+			})
+			.from(scrobbles)
+			.where(periodFilter)
+			.groupBy(scrobbles.artistName)
+			.orderBy(desc(sql`count(*)`))
+			.limit(10),
+		db
+			.select({
+				releaseId: releases.id,
+				artistName: releases.artistName,
+				albumName: releases.albumName,
+				coverUrl: releases.coverUrl,
+				playCount: sql<number>`count(*)`.as('play_count')
+			})
+			.from(scrobbles)
+			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(periodFilter)
+			.groupBy(releases.id)
+			.orderBy(desc(sql`count(*)`))
+			.limit(9),
+		db
+			.select({
+				normalizedTrackKey: scrobbles.normalizedTrackKey,
+				trackName: scrobbles.trackName,
+				artistName: scrobbles.artistName,
+				playCount: sql<number>`count(*)`.as('play_count')
+			})
+			.from(scrobbles)
+			.where(periodFilter)
+			.groupBy(scrobbles.normalizedTrackKey)
+			.orderBy(desc(sql`count(*)`))
+			.limit(10),
+		db
+			.select({ total: sql<number>`count(*)` })
+			.from(scrobbles)
+			.where(visibilityClause)
+			.then((rows) => rows[0])
+	]);
 
 	return {
 		nowPlaying: current ?? null,
@@ -1031,6 +1185,7 @@ export async function getProfileStats(
 		recentPagination,
 		topArtists,
 		topAlbums,
+		topTracks,
 		totalScrobbles: Number(countRow?.total ?? 0)
 	};
 }
