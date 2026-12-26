@@ -692,6 +692,133 @@ export async function recordScrobble(
 	};
 }
 
+export interface UpdateScrobbleMetadataInput {
+	trackName: string;
+	artistName: string;
+	albumName?: string;
+}
+
+export type UpdateScrobbleMetadataResult =
+	| {
+			status: 'updated';
+			scrobble: {
+				id: string;
+				trackName: string;
+				artistName: string;
+				albumName: string;
+				normalizedArtistKey: string;
+				normalizedTrackKey: string;
+				releaseId: string | null;
+			};
+	  }
+	| { status: 'not_found' }
+	| { status: 'forbidden' }
+	| { status: 'invalid'; error: string };
+
+export const MAX_SCROBBLE_FIELD_LENGTH = 300;
+
+export function updateScrobbleMetadata(
+	actorId: string,
+	scrobbleId: string,
+	input: UpdateScrobbleMetadataInput
+): UpdateScrobbleMetadataResult {
+	const trackName = input.trackName.trim();
+	const artistName = input.artistName.trim();
+	const albumName = (input.albumName ?? '').trim();
+
+	if (!trackName) {
+		return { status: 'invalid', error: 'Track name is required.' };
+	}
+	if (trackName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Track name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+	if (!artistName) {
+		return { status: 'invalid', error: 'Artist name is required.' };
+	}
+	if (artistName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Artist name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+	if (albumName.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Album name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+
+	const normalizedArtistKey = normalizeKeyPart(artistName);
+	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
+
+	let pendingArtworkLookup: { id: string; force: boolean } | undefined;
+
+	const txResult = db.transaction(
+		(tx): UpdateScrobbleMetadataResult => {
+			const existing = tx
+				.select({
+					id: scrobbles.id,
+					actorId: scrobbles.actorId
+				})
+				.from(scrobbles)
+				.where(eq(scrobbles.id, scrobbleId))
+				.limit(1)
+				.get();
+
+			if (!existing) {
+				return { status: 'not_found' };
+			}
+			if (existing.actorId !== actorId) {
+				return { status: 'forbidden' };
+			}
+
+			let releaseId: string | null = null;
+			if (albumName) {
+				const release = upsertReleaseSync(tx, artistName, albumName);
+				releaseId = release.id;
+				if (release.shouldResolveArtwork) {
+					pendingArtworkLookup = { id: release.id, force: release.forceArtwork };
+				}
+			}
+
+			tx.update(scrobbles)
+				.set({
+					trackName,
+					artistName,
+					albumName,
+					normalizedArtistKey,
+					normalizedTrackKey,
+					releaseId
+				})
+				.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, actorId)))
+				.run();
+
+			return {
+				status: 'updated',
+				scrobble: {
+					id: existing.id,
+					trackName,
+					artistName,
+					albumName,
+					normalizedArtistKey,
+					normalizedTrackKey,
+					releaseId
+				}
+			};
+		},
+		{ behavior: 'immediate' }
+	);
+
+	if (pendingArtworkLookup) {
+		void resolveReleaseArtwork(pendingArtworkLookup.id, { force: pendingArtworkLookup.force });
+	}
+
+	return txResult;
+}
+
 export async function recordScrobblesBatch(
 	actorId: string,
 	inputs: ScrobbleInput[],

@@ -157,7 +157,7 @@ describe('layout.css inline link styling (.fs-link)', () => {
 		expect(interactiveBlock?.[1]).toContain('text-decoration-thickness: 2px;');
 
 		const focusBlock = layoutCss.match(/:where\([^)]*\):focus-visible\s*\{([\s\S]*?)\}/);
-		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-accent);');
+		expect(focusBlock?.[1]).toContain('outline: 2px solid var(--fs-focus-ring);');
 
 		const forcedColorsBlock = layoutCss.match(
 			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/

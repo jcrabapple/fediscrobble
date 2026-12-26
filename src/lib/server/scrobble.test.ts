@@ -9,9 +9,11 @@ import {
 	getProfileStats,
 	recordScrobble,
 	recordScrobblesBatch,
-	updateNowPlaying
+	updateNowPlaying,
+	updateScrobbleMetadata
 } from './scrobble';
-import { normalizeAlbumKey } from './metadata';
+import * as metadataMod from './metadata';
+import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 import { GET as validateToken } from '../../routes/1/validate-token/+server';
 import { POST as submitListens } from '../../routes/1/submit-listens/+server';
 import { POST as plexWebhook } from '../../routes/api/webhooks/plex/+server';
@@ -680,5 +682,135 @@ describe('chunked batch scrobble ingestion', () => {
 		const statsAll = await getProfileStats(periodActor.id, 'all');
 		expect(statsAll.topTracks).toHaveLength(5);
 		expect(statsAll.topTracks.map((t) => t.artistName)).toContain('Slowdive');
+	});
+});
+
+describe('updateScrobbleMetadata', () => {
+	it('updates track, artist, album, normalized keys, and releaseId while preserving timestamps and federation metadata', async () => {
+		const artworkSpy = vi.spyOn(metadataMod, 'resolveReleaseArtwork').mockResolvedValue(undefined);
+		const listenedAt = new Date('2026-11-05T14:22:00Z');
+		const rec = await recordScrobble(testActorId, {
+			artistName: 'Radiohed',
+			trackName: 'Everything In Its Right Place (2000 Remaster)',
+			albumName: 'Kid B',
+			source: 'navidrome',
+			visibility: 'followers',
+			listenedAt,
+			apActivityUri: 'https://fediscrobble.app/users/testlistener/listens/edit-preserve-test',
+			atprotoUri: 'at://did:plc:testlistener/fm.teal.feed.play/edit-preserve-test',
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(rec.status).toBe('recorded');
+		artworkSpy.mockClear();
+
+		const updated = updateScrobbleMetadata(testActorId, rec.scrobbleId!, {
+			trackName: '  Everything In Its Right Place  ',
+			artistName: '  Radiohead  ',
+			albumName: '  Kid A  '
+		});
+		expect(updated.status).toBe('updated');
+		if (updated.status !== 'updated') return;
+
+		expect(updated.scrobble.trackName).toBe('Everything In Its Right Place');
+		expect(updated.scrobble.artistName).toBe('Radiohead');
+		expect(updated.scrobble.albumName).toBe('Kid A');
+		expect(updated.scrobble.normalizedArtistKey).toBe(normalizeKeyPart('Radiohead'));
+		expect(updated.scrobble.normalizedTrackKey).toBe(
+			normalizeTrackKey('Radiohead', 'Everything In Its Right Place')
+		);
+		expect(updated.scrobble.releaseId).toBeTruthy();
+		expect(updated.scrobble.releaseId).not.toBe(rec.releaseId);
+		expect(artworkSpy).toHaveBeenCalledWith(updated.scrobble.releaseId, { force: false });
+
+		const [row] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec.scrobbleId!));
+		expect(row.trackName).toBe('Everything In Its Right Place');
+		expect(row.artistName).toBe('Radiohead');
+		expect(row.albumName).toBe('Kid A');
+		expect(row.releaseId).toBe(updated.scrobble.releaseId);
+		expect(row.listenedAt.getTime()).toBe(listenedAt.getTime());
+		expect(row.source).toBe('navidrome');
+		expect(row.visibility).toBe('followers');
+		expect(row.apActivityUri).toBe(
+			'https://fediscrobble.app/users/testlistener/listens/edit-preserve-test'
+		);
+		expect(row.atprotoUri).toBe('at://did:plc:testlistener/fm.teal.feed.play/edit-preserve-test');
+
+		const [linkedRelease] = await db
+			.select()
+			.from(releases)
+			.where(eq(releases.id, updated.scrobble.releaseId!));
+		expect(linkedRelease.normalizedKey).toBe(normalizeAlbumKey('Radiohead', 'Kid A'));
+
+		// Clearing album sets albumName = '' and releaseId = null
+		const cleared = updateScrobbleMetadata(testActorId, rec.scrobbleId!, {
+			trackName: 'Everything In Its Right Place',
+			artistName: 'Radiohead',
+			albumName: '   '
+		});
+		expect(cleared.status).toBe('updated');
+		if (cleared.status === 'updated') {
+			expect(cleared.scrobble.albumName).toBe('');
+			expect(cleared.scrobble.releaseId).toBeNull();
+		}
+
+		const [clearedRow] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec.scrobbleId!));
+		expect(clearedRow.albumName).toBe('');
+		expect(clearedRow.releaseId).toBeNull();
+		expect(clearedRow.listenedAt.getTime()).toBe(listenedAt.getTime());
+
+		artworkSpy.mockRestore();
+	});
+
+	it('rejects invalid input, missing scrobbles, and non-owner edits', async () => {
+		const rec = await recordScrobble(testActorId, {
+			artistName: 'M83',
+			trackName: 'Midnight City',
+			albumName: "Hurry Up, We're Dreaming",
+			listenedAt: new Date('2026-11-06T14:22:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(rec.status).toBe('recorded');
+
+		expect(
+			updateScrobbleMetadata(testActorId, rec.scrobbleId!, {
+				trackName: '   ',
+				artistName: 'M83',
+				albumName: ''
+			})
+		).toMatchObject({ status: 'invalid' });
+
+		expect(
+			updateScrobbleMetadata(testActorId, rec.scrobbleId!, {
+				trackName: 'Midnight City',
+				artistName: '',
+				albumName: ''
+			})
+		).toMatchObject({ status: 'invalid' });
+
+		expect(
+			updateScrobbleMetadata(testActorId, rec.scrobbleId!, {
+				trackName: 'x'.repeat(301),
+				artistName: 'M83',
+				albumName: ''
+			})
+		).toMatchObject({ status: 'invalid' });
+
+		expect(
+			updateScrobbleMetadata(testActorId, 'non-existent-id', {
+				trackName: 'Midnight City',
+				artistName: 'M83',
+				albumName: ''
+			})
+		).toEqual({ status: 'not_found' });
+
+		expect(
+			updateScrobbleMetadata('different-actor-id', rec.scrobbleId!, {
+				trackName: 'Midnight City',
+				artistName: 'M83',
+				albumName: ''
+			})
+		).toEqual({ status: 'forbidden' });
 	});
 });
