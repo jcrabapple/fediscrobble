@@ -152,6 +152,7 @@ interface MirrorBackoffEntry {
 }
 
 const mirrorBackoffState = new Map<string, MirrorBackoffEntry>();
+const inFlightMirrorSyncs = new Map<string, Promise<StreamingSyncResult>>();
 
 export function clearStreamingMirrorBackoff(mirrorId: string): void {
 	mirrorBackoffState.delete(mirrorId);
@@ -163,6 +164,7 @@ export function getStreamingMirrorBackoff(mirrorId: string): MirrorBackoffEntry 
 
 export function resetStreamingPollerState(): void {
 	mirrorBackoffState.clear();
+	inFlightMirrorSyncs.clear();
 }
 
 export function encryptStreamingCredentials(credentials: StreamingCredentials): string {
@@ -174,9 +176,9 @@ export function decryptStreamingCredentials<T extends StreamingCredentials = Str
 	encoded: string
 ): T | null {
 	if (!encoded) return null;
-	const plaintext = decryptSecret(encoded);
-	if (!plaintext) return null;
 	try {
+		const plaintext = decryptSecret(encoded);
+		if (!plaintext) return null;
 		const parsed = JSON.parse(plaintext) as unknown;
 		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
 			return null;
@@ -964,7 +966,32 @@ function recordMirrorFailureBackoff(mirrorId: string, err: unknown, nowMs = Date
 	});
 }
 
-export async function syncActorStreamingMirror(
+export function syncActorStreamingMirror(
+	actorId: string,
+	provider: StreamingProvider,
+	options?: {
+		manual?: boolean;
+		now?: Date;
+	}
+): Promise<StreamingSyncResult> {
+	const syncKey = `${actorId}:${provider}`;
+	const existing = inFlightMirrorSyncs.get(syncKey);
+	if (existing) {
+		return existing;
+	}
+
+	const promise = executeSyncActorStreamingMirror(actorId, provider, options).finally(() => {
+		if (inFlightMirrorSyncs.get(syncKey) === promise) {
+			inFlightMirrorSyncs.delete(syncKey);
+		}
+	});
+	inFlightMirrorSyncs.set(syncKey, promise);
+	return promise;
+}
+
+const INITIAL_SEED_QUIET_AGE_MS = 15 * 60 * 1000;
+
+async function executeSyncActorStreamingMirror(
 	actorId: string,
 	provider: StreamingProvider,
 	options?: {
@@ -1029,10 +1056,23 @@ export async function syncActorStreamingMirror(
 				.where(eq(mirrors.id, mirror.id));
 		}
 
-		// Sort listens chronologically (oldest -> newest) before batch ingestion
-		const sortedListens = [...pollResult.listens].sort(
-			(a, b) => (a.listenedAt?.getTime() ?? 0) - (b.listenedAt?.getTime() ?? 0)
-		);
+		// Sort listens chronologically (oldest -> newest) before batch ingestion.
+		// On initial seed sync (no watermark yet), keep plays older than 15 minutes quiet
+		// so connecting an account never floods followers/relays/live SSE.
+		const isInitialSeedSync = mirror.watermarkAt === null;
+		const nowMs = (options?.now ?? new Date()).getTime();
+		const sortedListens = [...pollResult.listens]
+			.sort((a, b) => (a.listenedAt?.getTime() ?? 0) - (b.listenedAt?.getTime() ?? 0))
+			.map((listen) => {
+				if (
+					isInitialSeedSync &&
+					listen.listenedAt &&
+					nowMs - listen.listenedAt.getTime() > INITIAL_SEED_QUIET_AGE_MS
+				) {
+					return { ...listen, skipFederation: true, skipStream: true };
+				}
+				return listen;
+			});
 
 		// Commit plays to SQLite BEFORE advancing watermarkAt
 		const batchResult = await recordScrobblesBatch(actorId, sortedListens);

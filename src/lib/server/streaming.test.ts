@@ -144,6 +144,31 @@ describe('Streaming pollers: credentials & security guardrails', () => {
 			})
 		).toThrow(/ENCRYPTION_KEY/);
 	});
+
+	it('returns null on corrupted ciphertext and persists auth error + backoff during sync', async () => {
+		const corrupt = 'v1:00112233445566778899aabb:00112233445566778899aabbccddeeff:deadbeef';
+		expect(decryptStreamingCredentials(corrupt)).toBeNull();
+
+		const [mirror] = await db
+			.insert(mirrors)
+			.values({
+				actorId: actorAId,
+				provider: 'lastfm',
+				handle: 'corrupt_user',
+				credentialsEnc: corrupt,
+				enabled: true,
+				syncInbound: true
+			})
+			.returning();
+
+		await expect(syncActorStreamingMirror(actorAId, 'lastfm', { manual: true })).rejects.toThrow(
+			StreamingAuthError
+		);
+
+		const [after] = await db.select().from(mirrors).where(eq(mirrors.id, mirror.id));
+		expect(after?.lastError).toContain('could not be read');
+		expect(getStreamingMirrorBackoff(mirror.id)).not.toBeNull();
+	});
 });
 
 describe('Streaming pollers: Last.fm connector', () => {
@@ -693,5 +718,43 @@ describe('StreamingRateLimitError', () => {
 	it('clamps retryAfterSeconds to at least 1', () => {
 		const err = new StreamingRateLimitError('limited', 0);
 		expect(err.retryAfterSeconds).toBe(1);
+	});
+});
+
+describe('Streaming pollers: concurrency coalescing', () => {
+	it('coalesces concurrent syncActorStreamingMirror calls into a single upstream fetch pass', async () => {
+		await db.insert(mirrors).values({
+			actorId: actorAId,
+			provider: 'listenbrainz',
+			handle: 'coalesce_lb',
+			credentialsEnc: encryptStreamingCredentials({
+				provider: 'listenbrainz',
+				username: 'coalesce_lb'
+			}),
+			enabled: true,
+			syncInbound: true
+		});
+
+		let fetchCount = 0;
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+			fetchCount += 1;
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('/playing-now')) {
+				return new Response(JSON.stringify({ payload: { playing_now: false, listens: [] } }), {
+					status: 200
+				});
+			}
+			return new Response(JSON.stringify({ payload: { listens: [] } }), { status: 200 });
+		});
+
+		const [res1, res2] = await Promise.all([
+			syncActorStreamingMirror(actorAId, 'listenbrainz', { manual: true }),
+			syncActorStreamingMirror(actorAId, 'listenbrainz', { manual: true })
+		]);
+
+		expect(res1).toEqual(res2);
+		// 1 listens request + 1 playing-now request (not 4)
+		expect(fetchCount).toBe(2);
 	});
 });
