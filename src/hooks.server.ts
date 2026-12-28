@@ -194,7 +194,7 @@ export const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
 		const contentType = response.headers.get('content-type') ?? '';
 		if (contentType.includes('text/html')) {
 			const formActions = pathname.startsWith('/auth/mobile')
-				? "form-action 'self' https: fediscrobble:"
+				? "form-action 'self' https: http://127.0.0.1:* fediscrobble:"
 				: "form-action 'self' https:";
 			response.headers.set(
 				'content-security-policy',

@@ -9,6 +9,7 @@ import {
 	consumeMobileAuthCode,
 	createMobileAuthCode,
 	hashScrobbleToken,
+	isAllowedMobileRedirectUri,
 	verifyPkceVerifier
 } from './auth';
 import { encryptSecret } from './crypto';
@@ -82,6 +83,18 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 			redirectUri: MOBILE_CALLBACK_URI
 		});
 		expect(await consumeMobileAuthCode(freshCode, verifier)).toBeNull();
+	});
+
+	it('allows RFC 8252 loopback redirect URIs for desktop PKCE sign-in and rejects unsafe targets', () => {
+		expect(isAllowedMobileRedirectUri(MOBILE_CALLBACK_URI)).toBe(true);
+		expect(isAllowedMobileRedirectUri('http://127.0.0.1:41234/callback')).toBe(true);
+		expect(isAllowedMobileRedirectUri('http://127.0.0.1:1024/callback')).toBe(true);
+		expect(isAllowedMobileRedirectUri('http://127.0.0.1:80/callback')).toBe(false);
+		expect(isAllowedMobileRedirectUri('http://127.0.0.1:41234/other')).toBe(false);
+		expect(isAllowedMobileRedirectUri('http://127.0.0.1:41234/callback?foo=1')).toBe(false);
+		expect(isAllowedMobileRedirectUri('http://localhost:41234/callback')).toBe(false);
+		expect(isAllowedMobileRedirectUri('https://evil.example/callback')).toBe(false);
+		expect(isAllowedMobileRedirectUri('javascript:alert(1)')).toBe(false);
 	});
 
 	it('exchanges PKCE code for per-device token without clobbering web token and revokes cleanly on logout', async () => {

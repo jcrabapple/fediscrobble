@@ -65,7 +65,27 @@ function scheduleBackgroundProfileSync(params: {
 }
 
 export function isAllowedMobileRedirectUri(uri: string): boolean {
-	return uri.trim() === MOBILE_CALLBACK_URI;
+	const trimmed = uri.trim();
+	if (trimmed === MOBILE_CALLBACK_URI) return true;
+	// RFC 8252 loopback redirect for first-party Desktop & CLI clients
+	try {
+		const parsed = new URL(trimmed);
+		if (
+			parsed.protocol === 'http:' &&
+			parsed.hostname === '127.0.0.1' &&
+			parsed.pathname === '/callback' &&
+			!parsed.search &&
+			!parsed.hash &&
+			!parsed.username &&
+			!parsed.password
+		) {
+			const port = Number(parsed.port);
+			return Number.isInteger(port) && port >= 1024 && port <= 65535;
+		}
+	} catch {
+		return false;
+	}
+	return false;
 }
 
 export function isValidPkceChallenge(challenge: string): boolean {
