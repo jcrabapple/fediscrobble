@@ -9,6 +9,7 @@
 	import FormField from '#lib/components/FormField.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
+	import StreamingSyncPanel from '#lib/components/StreamingSyncPanel.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import EditRulesPanel from '#lib/components/EditRulesPanel.svelte';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
@@ -578,7 +579,7 @@
 			</a>
 		</div>
 		<p class="fs-meta mt-2 max-w-[64ch] [text-wrap:pretty] text-[var(--fs-muted)]">
-			Manage privacy, connected players, collages, embeds, and federation bridges for
+			Manage privacy, connected players, streaming sync, and federation bridges for
 			<span class="font-medium [overflow-wrap:anywhere] text-[var(--fs-accent)]">
 				{data.account.handle}
 			</span>.
@@ -1230,7 +1231,23 @@
 			</div>
 		</div>
 
-		<!-- Panel 5: Bridges & Migration -->
+		<!-- Panel 5: Streaming Sync -->
+		<div
+			id="settings-panel-streaming"
+			role="tabpanel"
+			aria-labelledby="settings-tab-streaming"
+			tabindex="0"
+			hidden={activeTab !== 'streaming'}
+			class="p-5 sm:p-6"
+		>
+			<StreamingSyncPanel
+				mirrors={data.streamingMirrors}
+				config={data.streamingConfig}
+				onConfirmDisconnect={openConfirm}
+			/>
+		</div>
+
+		<!-- Panel 6: Bridges & Migration -->
 		<div
 			id="settings-panel-bridges"
 			role="tabpanel"

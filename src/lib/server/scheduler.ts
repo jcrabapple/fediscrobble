@@ -6,6 +6,7 @@ import { generateAlbumCollage, type CollageGridSize } from './collage';
 import { publishCollageToFediverse } from './federation';
 import { runArtworkBackfillPass } from './metadata';
 import { invalidateNeighborCache } from './reports';
+import { runStreamingPollPass } from './streaming';
 
 export interface WeeklyDigestPrefs {
 	enabled: boolean;
@@ -202,6 +203,7 @@ export interface DigestPassSummary {
 
 let digestPassInFlight: Promise<DigestPassSummary> | null = null;
 let atprotoSyncInFlight = false;
+let streamingPollInFlight = false;
 
 export async function runWeeklyDigestPass(options?: {
 	now?: Date;
@@ -315,13 +317,16 @@ async function executeWeeklyDigestPass(options?: {
 const SCHEDULER_GLOBAL_KEY = '__fediscrobbleSchedulerTimer' as const;
 const ARTWORK_BACKFILL_INTERVAL_KEY = '__fediscrobbleArtworkBackfillTimer' as const;
 const ARTWORK_BACKFILL_STARTUP_KEY = '__fediscrobbleArtworkBackfillStartup' as const;
+const STREAMING_POLL_INTERVAL_KEY = '__fediscrobbleStreamingPollTimer' as const;
 const ARTWORK_BACKFILL_INTERVAL_MS = 5 * 60 * 1000;
 const ARTWORK_BACKFILL_STARTUP_DELAY_MS = 10 * 1000;
+const STREAMING_POLL_INTERVAL_MS = 60 * 1000;
 
 type GlobalWithScheduler = typeof globalThis & {
 	[SCHEDULER_GLOBAL_KEY]?: ReturnType<typeof setInterval>;
 	[ARTWORK_BACKFILL_INTERVAL_KEY]?: ReturnType<typeof setInterval>;
 	[ARTWORK_BACKFILL_STARTUP_KEY]?: ReturnType<typeof setTimeout>;
+	[STREAMING_POLL_INTERVAL_KEY]?: ReturnType<typeof setInterval>;
 };
 
 export function startWeeklyDigestScheduler() {
@@ -376,6 +381,22 @@ export function startWeeklyDigestScheduler() {
 		artworkTimer.unref();
 		g[ARTWORK_BACKFILL_INTERVAL_KEY] = artworkTimer;
 	}
+
+	if (!g[STREAMING_POLL_INTERVAL_KEY]) {
+		const streamingTimer = setInterval(() => {
+			if (streamingPollInFlight) return;
+			streamingPollInFlight = true;
+			void runStreamingPollPass()
+				.catch((err) => {
+					console.error('[scheduler] Streaming poll pass error:', err);
+				})
+				.finally(() => {
+					streamingPollInFlight = false;
+				});
+		}, STREAMING_POLL_INTERVAL_MS);
+		streamingTimer.unref();
+		g[STREAMING_POLL_INTERVAL_KEY] = streamingTimer;
+	}
 }
 
 export function stopWeeklyDigestScheduler(): void {
@@ -394,5 +415,10 @@ export function stopWeeklyDigestScheduler(): void {
 	if (artworkTimer) {
 		clearInterval(artworkTimer);
 		delete g[ARTWORK_BACKFILL_INTERVAL_KEY];
+	}
+	const streamingTimer = g[STREAMING_POLL_INTERVAL_KEY];
+	if (streamingTimer) {
+		clearInterval(streamingTimer);
+		delete g[STREAMING_POLL_INTERVAL_KEY];
 	}
 }

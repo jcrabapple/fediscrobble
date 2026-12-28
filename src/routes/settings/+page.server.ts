@@ -5,6 +5,11 @@ import { db } from '#lib/server/db';
 import { mirrors, scrobbles } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
 import { parseAccountPrefs } from '#lib/server/scheduler';
+import {
+	hasServerLastFmApiKey,
+	isSpotifyConfigured,
+	listActorStreamingMirrors
+} from '#lib/server/streaming';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	if (!locals.user) {
@@ -12,7 +17,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	}
 
 	const { actor, account } = locals.user;
-	const [mirrorRow, countRow] = await Promise.all([
+	const [mirrorRow, countRow, streamingMirrors] = await Promise.all([
 		db
 			.select()
 			.from(mirrors)
@@ -23,7 +28,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			.select({ total: sql<number>`count(*)` })
 			.from(scrobbles)
 			.where(eq(scrobbles.actorId, actor.id))
-			.then((r) => r[0])
+			.then((r) => r[0]),
+		listActorStreamingMirrors(actor.id)
 	]);
 
 	let alsoKnownAs: string[] = [];
@@ -73,6 +79,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					lastError: mirrorRow.lastError
 				}
 			: null,
+		streamingMirrors,
+		streamingConfig: {
+			spotifyConfigured: isSpotifyConfigured(),
+			hasServerLastFmApiKey: hasServerLastFmApiKey()
+		},
 		alsoKnownAs
 	};
 };

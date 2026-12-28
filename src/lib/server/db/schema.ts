@@ -289,7 +289,7 @@ export const mirrors = sqliteTable(
 		actorId: text('actor_id')
 			.notNull()
 			.references(() => actors.id, { onDelete: 'cascade' }),
-		provider: text('provider').notNull(), // 'atproto' | 'lastfm' | 'listenbrainz'
+		provider: text('provider').notNull(), // 'atproto' | 'lastfm' | 'listenbrainz' | 'spotify'
 		handle: text('handle').notNull().default(''),
 		pdsUrl: text('pds_url').notNull().default(''),
 		did: text('did').notNull().default(''),
