@@ -309,7 +309,7 @@
 					<div class="flex min-w-0 items-center gap-4">
 						<AlbumArt
 							src={item.coverUrl}
-							alt={item.albumName || item.trackName}
+							alt=""
 							seed={`${item.artistName}:${item.albumName || item.trackName}`}
 							sizeClass="h-14 w-14"
 							spinning={true}
@@ -327,7 +327,7 @@
 							{#if localUser}
 								<a
 									href={resolve('/users/[identifier]', { identifier: localUser })}
-									class="fs-meta inline-block max-w-full truncate font-medium text-[var(--fs-accent)] hover:underline"
+									class="fs-meta fs-link inline-block max-w-full truncate"
 								>
 									{item.displayName || item.handle}
 								</a>
@@ -414,7 +414,7 @@
 							<div class="flex min-w-0 items-center gap-3.5">
 								<AlbumArt
 									src={play.coverUrl}
-									alt={play.albumName || play.trackName}
+									alt=""
 									seed={`${play.artistName}:${play.albumName || play.trackName}`}
 									sizeClass="h-11 w-11"
 								/>
@@ -432,7 +432,7 @@
 										{#if localUser}
 											<a
 												href={resolve('/users/[identifier]', { identifier: localUser })}
-												class="font-medium text-[var(--fs-accent)] hover:underline"
+												class="fs-link"
 											>
 												{play.actorDisplayName || play.actorHandle}
 											</a>
@@ -530,7 +530,7 @@
 											{#if localReq}
 												<a
 													href={resolve('/users/[identifier]', { identifier: localReq })}
-													class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+													class="fs-body fs-link block truncate"
 												>
 													{req.displayName || req.handle}
 												</a>
@@ -603,7 +603,7 @@
 											{#if localFollower}
 												<a
 													href={resolve('/users/[identifier]', { identifier: localFollower })}
-													class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+													class="fs-body fs-link block truncate"
 												>
 													{follower.displayName || follower.handle}
 												</a>
@@ -703,7 +703,7 @@
 										{#if localUser}
 											<a
 												href={resolve('/users/[identifier]', { identifier: localUser })}
-												class="fs-body block truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+												class="fs-body fs-link block truncate"
 											>
 												{f.displayName || f.handle}
 											</a>

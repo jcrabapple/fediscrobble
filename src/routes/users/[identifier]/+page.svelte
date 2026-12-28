@@ -823,7 +823,7 @@
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
 					href={`/compare?a=${encodeURIComponent(data.viewerUsername)}&b=${encodeURIComponent(data.profile.username)}`}
-					class="font-semibold text-[var(--fs-accent)] hover:underline"
+					class="fs-link font-semibold"
 				>
 					Compare full crates
 				</a>
@@ -1234,7 +1234,7 @@
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
 					<a
 						href={buildCursorHref({ clearFilters: true })}
-						class="fs-meta mt-2 inline-block font-medium text-[var(--fs-accent)] hover:underline"
+						class="fs-meta fs-link mt-2 inline-block"
 					>
 						Reset filters
 					</a>
@@ -1242,11 +1242,8 @@
 				{:else if data.stats.recentPagination.isCursorActive}
 					<p>No spins found in this range.</p>
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
-					<a
-						href={buildCursorHref({})}
-						class="fs-meta mt-2 inline-block font-medium text-[var(--fs-accent)] hover:underline"
-					>
-						← Back to latest spins
+					<a href={buildCursorHref({})} class="fs-meta fs-link mt-2 inline-block">
+						<span aria-hidden="true">←</span> Back to latest spins
 					</a>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 				{:else}
@@ -1657,19 +1654,16 @@
 							href={buildCursorHref({ minTs: data.stats.recentPagination.newerCursor })}
 							class="fs-btn-ghost"
 						>
-							← Newer
+							<span aria-hidden="true">←</span> Newer
 						</a>
 					{:else}
-						<button type="button" disabled class="fs-btn-ghost">← Newer</button>
+						<button type="button" disabled class="fs-btn-ghost">
+							<span aria-hidden="true">←</span> Newer
+						</button>
 					{/if}
 
 					{#if data.stats.recentPagination.isCursorActive}
-						<a
-							href={buildCursorHref({})}
-							class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-						>
-							Latest spins
-						</a>
+						<a href={buildCursorHref({})} class="fs-meta fs-link"> Latest spins </a>
 					{/if}
 				</div>
 
@@ -1714,10 +1708,12 @@
 							href={buildCursorHref({ maxTs: data.stats.recentPagination.olderCursor })}
 							class="fs-btn-ghost"
 						>
-							Older →
+							Older <span aria-hidden="true">→</span>
 						</a>
 					{:else}
-						<button type="button" disabled class="fs-btn-ghost">Older →</button>
+						<button type="button" disabled class="fs-btn-ghost">
+							Older <span aria-hidden="true">→</span>
+						</button>
 					{/if}
 
 					{#if data.stats.recentPagination.hasOlder}
@@ -1743,11 +1739,9 @@
 					</p>
 				</div>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={`${profileBasePath}/likes`}
-					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-				>
-					View all {data.recentLikes.totalCount.toLocaleString()} likes →
+				<a href={`${profileBasePath}/likes`} class="fs-meta fs-link">
+					View all {data.recentLikes.totalCount.toLocaleString()} likes
+					<span aria-hidden="true">→</span>
 				</a>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
@@ -1790,11 +1784,9 @@
 			<h2 class="fs-h2">Collage &amp; live embeds</h2>
 			{#if data.isOwner}
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={`${resolve('/settings')}?tab=collage`}
-					class="fs-meta font-medium text-[var(--fs-accent)] hover:underline"
-				>
-					Publish collage, configure digest &amp; embeds in Settings →
+				<a href={`${resolve('/settings')}?tab=collage`} class="fs-meta fs-link">
+					Publish collage, configure digest &amp; embeds in Settings
+					<span aria-hidden="true">→</span>
 				</a>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			{/if}

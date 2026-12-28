@@ -123,6 +123,7 @@
 							<img src={data.viewer.avatarUrl} alt="" class="h-6 w-6 rounded-full object-cover" />
 						{:else}
 							<span
+								aria-hidden="true"
 								class="fs-meta inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 font-semibold text-[var(--fs-accent)]"
 							>
 								{data.viewer.username.slice(0, 1).toUpperCase()}

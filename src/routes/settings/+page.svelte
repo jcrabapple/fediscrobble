@@ -1111,7 +1111,7 @@
 					<p class="fs-meta mt-3 text-[var(--fs-muted)]">
 						Building a Fediverse client?
 						<a href={resolve('/developers')} class="fs-link">
-							View the client SDK &amp; integration guide →
+							View the client SDK &amp; integration guide <span aria-hidden="true">→</span>
 						</a>
 					</p>
 				</div>

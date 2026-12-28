@@ -1,10 +1,58 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const layoutCssPath = resolve(dirname(fileURLToPath(import.meta.url)), 'layout.css');
 const layoutCss = readFileSync(layoutCssPath, 'utf8');
+
+function listSvelteFiles(dir: string): string[] {
+	const results: string[] = [];
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const fullPath = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			results.push(...listSvelteFiles(fullPath));
+		} else if (entry.isFile() && entry.name.endsWith('.svelte')) {
+			results.push(fullPath);
+		}
+	}
+	return results.sort();
+}
+
+function extractOpeningAnchorTags(source: string): string[] {
+	const tags: string[] = [];
+	const openAnchorRe = /<a(?=[\s>])/g;
+	let match: RegExpExecArray | null;
+	while ((match = openAnchorRe.exec(source)) !== null) {
+		let i = match.index + 2;
+		let quote: '"' | "'" | null = null;
+		let braceDepth = 0;
+		while (i < source.length) {
+			const ch = source[i];
+			if (quote) {
+				if (ch === '\\') {
+					i += 2;
+					continue;
+				}
+				if (ch === quote) quote = null;
+			} else {
+				if (ch === '"' || ch === "'") {
+					quote = ch;
+				} else if (ch === '{') {
+					braceDepth += 1;
+				} else if (ch === '}') {
+					braceDepth = Math.max(0, braceDepth - 1);
+				} else if (ch === '>' && braceDepth === 0) {
+					tags.push(source.slice(match.index, i + 1));
+					openAnchorRe.lastIndex = i + 1;
+					break;
+				}
+			}
+			i += 1;
+		}
+	}
+	return tags;
+}
 
 type Rgb = [number, number, number];
 
@@ -163,25 +211,112 @@ describe('layout.css inline link styling (.fs-link)', () => {
 			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
 		);
 		expect(forcedColorsBlock?.[1]).toContain('.fs-link');
+		expect(forcedColorsBlock?.[1]).toContain('.fs-link-muted');
 		expect(forcedColorsBlock?.[1]).toContain('color: LinkText;');
 		expect(forcedColorsBlock?.[1]).toContain('text-decoration-line: underline;');
 	});
 
-	it('applies .fs-link to inline links on home, settings, and user profile routes', () => {
+	it('defines .fs-link-muted with resting underline, hover/focus-visible styles, and forced-colors rules', () => {
+		const mutedRestingBlock = layoutCss.match(/\.fs-link-muted\s*\{([\s\S]*?)\}/);
+		expect(mutedRestingBlock?.[1]).toContain('color: var(--fs-muted);');
+		expect(mutedRestingBlock?.[1]).toContain('text-decoration-line: underline;');
+		expect(mutedRestingBlock?.[1]).toContain('text-decoration-thickness: 1px;');
+		expect(mutedRestingBlock?.[1]).toContain('text-underline-offset: 0.18em;');
+		expect(mutedRestingBlock?.[1]).toContain('text-decoration-skip-ink: auto;');
+
+		const mutedInteractiveBlock = layoutCss.match(
+			/\.fs-link-muted:hover,\s*\.fs-link-muted:focus-visible\s*\{([\s\S]*?)\}/
+		);
+		expect(mutedInteractiveBlock?.[1]).toContain('color: var(--fs-accent);');
+		expect(mutedInteractiveBlock?.[1]).toContain('text-decoration-thickness: 2px;');
+
+		const forcedColorsBlock = layoutCss.match(
+			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
+		);
+		expect(forcedColorsBlock?.[1]).toMatch(
+			/\.fs-link,\s*\.fs-link-muted\s*\{[\s\S]*?color:\s*LinkText;[\s\S]*?text-decoration-line:\s*underline;/
+		);
+	});
+
+	it('applies .fs-link to inline links on home, settings, profile, friends, likes, and mobile auth routes', () => {
 		const routesDir = dirname(fileURLToPath(import.meta.url));
 		const homePage = readFileSync(resolve(routesDir, '+page.svelte'), 'utf8');
 		const settingsPage = readFileSync(resolve(routesDir, 'settings/+page.svelte'), 'utf8');
 		const userPage = readFileSync(resolve(routesDir, 'users/[identifier]/+page.svelte'), 'utf8');
+		const likesPage = readFileSync(
+			resolve(routesDir, 'users/[identifier]/likes/+page.svelte'),
+			'utf8'
+		);
+		const friendsPage = readFileSync(resolve(routesDir, 'friends/+page.svelte'), 'utf8');
+		const mobileAuthPage = readFileSync(resolve(routesDir, 'auth/mobile/+page.svelte'), 'utf8');
 
-		expect(homePage.match(/class="fs-link"/g)).toHaveLength(2);
+		expect(homePage.match(/class="fs-link"/g)).toHaveLength(5);
 		expect(settingsPage.match(/class="fs-link"/g)).toHaveLength(4);
 		expect(userPage).toContain('class="fs-link"');
 		expect(userPage).toContain('class="fs-meta fs-link"');
+		expect(likesPage).toContain('class="fs-meta fs-link"');
+		expect(friendsPage).toContain('class="fs-link"');
+		expect(mobileAuthPage).toContain('class="fs-meta fs-link fs-link-muted"');
 
 		// None of the Android app or Listening room inline links rely on hover:underline alone
 		expect(homePage).not.toMatch(/fediscrobble-android[\s\S]{0,160}hover:underline/);
 		expect(settingsPage).not.toMatch(/fediscrobble-android[\s\S]{0,160}hover:underline/);
 		expect(settingsPage).not.toMatch(/resolve\('\/friends'\)[\s\S]{0,80}hover:underline/);
 		expect(settingsPage).not.toMatch(/resolve\('\/developers'\)[\s\S]{0,80}hover:underline/);
+	});
+
+	it('prevents route anchor elements from using hover:underline without .fs-link', () => {
+		const routesDir = dirname(fileURLToPath(import.meta.url));
+		const violations: string[] = [];
+
+		for (const filePath of listSvelteFiles(routesDir)) {
+			const source = readFileSync(filePath, 'utf8');
+			for (const tag of extractOpeningAnchorTags(source)) {
+				if (tag.includes('hover:underline') && !/\bfs-link\b/.test(tag)) {
+					violations.push(`${relative(routesDir, filePath)}: ${tag.replace(/\s+/g, ' ')}`);
+				}
+			}
+		}
+
+		expect(violations).toEqual([]);
+	});
+
+	it('keeps decorative AlbumArt call sites, fallback monograms, and directional arrows hidden from assistive technology', () => {
+		const routesDir = dirname(fileURLToPath(import.meta.url));
+		const paginationPath = resolve(routesDir, '../lib/components/PaginationControls.svelte');
+		const paginationSource = readFileSync(paginationPath, 'utf8');
+
+		expect(paginationSource).toContain("prevLabel = 'Previous'");
+		expect(paginationSource).toContain("nextLabel = 'Next'");
+		expect(paginationSource).toContain('<span aria-hidden="true">←</span>');
+		expect(paginationSource).toContain('<span aria-hidden="true">→</span>');
+
+		const albumArtViolations: string[] = [];
+		for (const filePath of listSvelteFiles(routesDir)) {
+			const source = readFileSync(filePath, 'utf8');
+			const matches = source.matchAll(/<AlbumArt\b([\s\S]*?)\/>/g);
+			for (const match of matches) {
+				const attrs = match[1];
+				const altAttr = attrs.match(/\balt\s*=\s*(\{[\s\S]*?\}|"[^"]*"|'[^']*')/);
+				if (altAttr && altAttr[1] !== '""' && altAttr[1] !== "''") {
+					albumArtViolations.push(`${relative(routesDir, filePath)}: alt=${altAttr[1]}`);
+				}
+			}
+		}
+		expect(albumArtViolations).toEqual([]);
+
+		// Verify arrow glyphs in route templates are always inside aria-hidden="true" spans
+		const arrowViolations: string[] = [];
+		for (const filePath of listSvelteFiles(routesDir)) {
+			const source = readFileSync(filePath, 'utf8');
+			const stripped = source.replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/g, '');
+			const lines = stripped.split('\n');
+			lines.forEach((line, idx) => {
+				if (/[←→↗]/.test(line)) {
+					arrowViolations.push(`${relative(routesDir, filePath)}:${idx + 1}: ${line.trim()}`);
+				}
+			});
+		}
+		expect(arrowViolations).toEqual([]);
 	});
 });

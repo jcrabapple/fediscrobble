@@ -16,8 +16,8 @@
 		prevHref = null,
 		nextHref = null,
 		label = 'Pagination',
-		prevLabel = '← Previous',
-		nextLabel = 'Next →',
+		prevLabel = 'Previous',
+		nextLabel = 'Next',
 		class: className = ''
 	}: Props = $props();
 </script>
@@ -27,10 +27,12 @@
 		<!-- eslint-disable svelte/no-navigation-without-resolve -->
 		{#if prevHref}
 			<a href={prevHref} class="fs-btn-ghost">
+				<span aria-hidden="true">←</span>
 				{prevLabel}
 			</a>
 		{:else}
 			<button type="button" disabled class="fs-btn-ghost">
+				<span aria-hidden="true">←</span>
 				{prevLabel}
 			</button>
 		{/if}
@@ -42,10 +44,12 @@
 		{#if nextHref}
 			<a href={nextHref} class="fs-btn-ghost">
 				{nextLabel}
+				<span aria-hidden="true">→</span>
 			</a>
 		{:else}
 			<button type="button" disabled class="fs-btn-ghost">
 				{nextLabel}
+				<span aria-hidden="true">→</span>
 			</button>
 		{/if}
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
