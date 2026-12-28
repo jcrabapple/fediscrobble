@@ -202,7 +202,7 @@
 									<div class="flex min-w-0 items-center gap-3.5">
 										<AlbumArt
 											src={rec.coverUrl}
-											alt={rec.sampleAlbum || rec.artistName}
+											alt=""
 											seed={`${rec.artistName}:${rec.sampleAlbum || ''}`}
 											sizeClass="h-11 w-11"
 										/>
@@ -236,7 +236,7 @@
 							<div class="flex flex-col">
 								<AlbumArt
 									src={alb.coverUrl}
-									alt={`${alb.artistName} · ${alb.albumName}`}
+									alt=""
 									seed={`${alb.artistName}:${alb.albumName}`}
 									sizeClass="aspect-square w-full"
 									roundedClass="rounded-xl"

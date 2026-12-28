@@ -64,6 +64,7 @@
 						/>
 					{:else}
 						<div
+							aria-hidden="true"
 							class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 text-lg font-bold text-[var(--fs-accent)]"
 						>
 							{data.signedInUser.username.slice(0, 1).toUpperCase()}
@@ -115,10 +116,7 @@
 
 			<div class="mt-4 text-center">
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a
-					href={switchHref}
-					class="fs-meta font-medium text-[var(--fs-muted)] hover:text-[var(--fs-accent)] hover:underline"
-				>
+				<a href={switchHref} class="fs-meta fs-link fs-link-muted">
 					Use a different Fediverse account
 				</a>
 				<!-- eslint-enable svelte/no-navigation-without-resolve -->

@@ -363,7 +363,7 @@
 							rel="noopener noreferrer"
 							class="fs-btn-ghost"
 						>
-							Android app ↗
+							Android app <span aria-hidden="true">↗</span>
 						</a>
 						<CopyButton
 							text={data.publicOrigin}
@@ -568,18 +568,13 @@
 				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
 					{#if data.user?.isAdmin}
 						No public spins yet. Connect a music player in
-						<a href={resolve('/settings')} class="text-[var(--fs-accent)] hover:underline">
-							Settings
-						</a>, or subscribe this server to a Music Relay in
-						<a href={resolve('/friends')} class="text-[var(--fs-accent)] hover:underline">
-							Friends
-						</a>
+						<a href={resolve('/settings')} class="fs-link"> Settings </a>, or subscribe this server
+						to a Music Relay in
+						<a href={resolve('/friends')} class="fs-link"> Friends </a>
 						to get the turntable moving.
 					{:else if data.user}
 						No public spins yet. Connect a music player in
-						<a href={resolve('/settings')} class="text-[var(--fs-accent)] hover:underline">
-							Settings
-						</a>
+						<a href={resolve('/settings')} class="fs-link"> Settings </a>
 						to start scrobbling and get the turntable moving.
 					{:else}
 						No public spins yet. Sign in and connect a music player to get the turntable moving.
@@ -593,7 +588,7 @@
 							<div class="flex min-w-0 items-center gap-3.5">
 								<AlbumArt
 									src={play.coverUrl}
-									alt={play.albumName || play.trackName}
+									alt=""
 									seed={`${play.artistName}:${play.albumName || play.trackName}`}
 									sizeClass="h-12 w-12"
 								/>
@@ -610,7 +605,7 @@
 									{#if localUser}
 										<a
 											href={resolve('/users/[identifier]', { identifier: localUser })}
-											class="fs-meta inline-block max-w-full truncate font-medium text-[var(--fs-accent)] hover:underline"
+											class="fs-meta fs-link inline-block max-w-full truncate"
 										>
 											{play.actorDisplayName || play.actorHandle}
 										</a>
@@ -653,7 +648,7 @@
 							<div class="group flex min-w-0 flex-col">
 								<AlbumArt
 									src={album.coverUrl}
-									alt={`${album.artistName} · ${album.albumName}`}
+									alt=""
 									seed={`${album.artistName}:${album.albumName}`}
 									sizeClass="aspect-square w-full"
 									roundedClass="rounded-xl"
@@ -814,7 +809,7 @@
 													{#if localUser}
 														<a
 															href={resolve('/users/[identifier]', { identifier: localUser })}
-															class="fs-body truncate font-medium text-[var(--fs-ink)] hover:text-[var(--fs-accent)] hover:underline"
+															class="fs-body fs-link truncate"
 														>
 															{item.displayName || item.handle}
 														</a>
@@ -877,6 +872,7 @@
 										/>
 									{:else}
 										<div
+											aria-hidden="true"
 											class="fs-body flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--fs-accent)]/18 font-bold text-[var(--fs-accent)]"
 										>
 											{listener.username.slice(0, 1).toUpperCase()}

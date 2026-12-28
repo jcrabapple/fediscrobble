@@ -39,8 +39,9 @@
 	<div class="mb-6 flex flex-wrap items-center justify-between gap-4">
 		<div>
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a href={profileBasePath} class="fs-meta font-medium text-[var(--fs-accent)] hover:underline">
-				← Back to {data.profile.displayName || data.profile.username}
+			<a href={profileBasePath} class="fs-meta fs-link">
+				<span aria-hidden="true">←</span> Back to {data.profile.displayName ||
+					data.profile.username}
 			</a>
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			<h1 class="fs-display mt-2">Liked tracks</h1>
@@ -83,7 +84,7 @@
 					<div class="flex min-w-0 items-center gap-3.5">
 						<AlbumArt
 							src={item.coverUrl}
-							alt={item.albumName || item.trackName}
+							alt=""
 							seed={`${item.artistName}:${item.albumName || item.trackName}`}
 							sizeClass="h-11 w-11"
 						/>
