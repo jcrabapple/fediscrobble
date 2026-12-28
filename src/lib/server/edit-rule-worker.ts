@@ -29,13 +29,70 @@ export interface ReplaceRegexJob {
 	items: ReplaceRegexJobItem[];
 }
 
-export type RegexWorkerJob = ExtractRegexJob | ReplaceRegexJob;
+export interface BatchSampleRow {
+	artist: string;
+	track: string;
+	album: string;
+	album_artist: string;
+}
+
+export interface BatchExactRule {
+	id: string;
+	kind: 'exact';
+	match_artist: string | null;
+	match_track: string | null;
+	match_album: string | null;
+	replace_artist: string | null;
+	replace_track: string | null;
+	replace_album: string | null;
+	replace_album_artist: string | null;
+	stop_after_match: boolean;
+}
+
+export interface BatchRegexExtractRule {
+	id: string;
+	kind: 'regex_extract';
+	pattern: string;
+	flags: string;
+	extract_source_field: 'track' | 'artist' | 'album' | 'combined';
+	stop_after_match: boolean;
+}
+
+export interface BatchRegexReplaceRule {
+	id: string;
+	kind: 'regex_replace';
+	pattern: string;
+	flags: string;
+	regex_fields: RegexReplaceFieldKey[];
+	replace_artist: string | null;
+	replace_track: string | null;
+	replace_album: string | null;
+	replace_album_artist: string | null;
+	stop_after_match: boolean;
+}
+
+export type BatchWorkerRule = BatchExactRule | BatchRegexExtractRule | BatchRegexReplaceRule;
+
+export interface BatchRegexJob {
+	mode: 'batch';
+	rules: BatchWorkerRule[];
+	rows: BatchSampleRow[];
+	maxFieldLen: number;
+}
+
+export interface BatchRowResult {
+	after: BatchSampleRow;
+	appliedRuleIds: string[];
+}
+
+export type RegexWorkerJob = ExtractRegexJob | ReplaceRegexJob | BatchRegexJob;
 
 export type RegexWorkerOutcome =
 	| {
 			status: 'ok';
 			groups?: Partial<Record<RegexExtractCaptureKey, string>> | null;
 			updates?: Partial<Record<RegexReplaceFieldKey, string>>;
+			results?: BatchRowResult[];
 	  }
 	| { status: 'timeout' }
 	| { status: 'error'; error: string };
@@ -49,6 +106,7 @@ interface WorkerJobSuccessMessage {
 	ok: true;
 	groups?: Partial<Record<RegexExtractCaptureKey, string>> | null;
 	updates?: Partial<Record<RegexReplaceFieldKey, string>>;
+	results?: BatchRowResult[];
 }
 
 interface WorkerJobErrorMessage {
@@ -63,6 +121,34 @@ const WORKER_SCRIPT = `'use strict';
 const { parentPort } = require('node:worker_threads');
 const MAX_CACHE = 500;
 const regexCache = new Map();
+
+const BRACKET_GROUP_RE = /\\s*[([][^()[\\]]+[)\\]]/g;
+const EDITION_KEYWORD_RE =
+	/\\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus|explicit|clean|edition|version|mono|stereo|live)\\b/i;
+const DASH_EDITION_RE =
+	/\\s*-\\s*(?:\\d{4}\\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus\\s+track|explicit|single|ep)\\b.*$/i;
+
+function stripEditionSuffixes(raw) {
+	const bounded = raw.trim().slice(0, 500);
+	const withoutBrackets = bounded.replace(BRACKET_GROUP_RE, (match) =>
+		EDITION_KEYWORD_RE.test(match) ? '' : match
+	);
+	return withoutBrackets.replace(DASH_EDITION_RE, '').replace(/\\s+/g, ' ').trim();
+}
+
+function normalizeKeyPart(raw) {
+	const stripped = stripEditionSuffixes(raw);
+	const unicodeClean = stripped
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[\\u0300-\\u036f]/g, '')
+		.replace(/[^\\p{L}\\p{N}]+/gu, ' ')
+		.trim();
+	if (unicodeClean.length > 0) {
+		return unicodeClean;
+	}
+	return stripped.toLowerCase().replace(/\\s+/g, ' ').trim();
+}
 
 function getRegex(pattern, flags) {
 	const key = flags + String.fromCharCode(0) + pattern;
@@ -79,8 +165,237 @@ function getRegex(pattern, flags) {
 	return re;
 }
 
+function runBatchJob(job) {
+	const maxFieldLen = job.maxFieldLen;
+	const compiledRules = [];
+	for (const rule of job.rules) {
+		if (rule.kind === 'exact') {
+			compiledRules.push(rule);
+		} else if (rule.kind === 'regex_extract') {
+			try {
+				compiledRules.push({
+					id: rule.id,
+					kind: 'regex_extract',
+					extract_source_field: rule.extract_source_field,
+					stop_after_match: rule.stop_after_match,
+					re: getRegex(rule.pattern, rule.flags)
+				});
+			} catch {
+				// Skip invalid regex rule
+			}
+		} else if (rule.kind === 'regex_replace') {
+			try {
+				const globalFlags = rule.flags.includes('g') ? rule.flags : rule.flags + 'g';
+				compiledRules.push({
+					id: rule.id,
+					kind: 'regex_replace',
+					regex_fields: rule.regex_fields,
+					replace_artist: rule.replace_artist,
+					replace_track: rule.replace_track,
+					replace_album: rule.replace_album,
+					replace_album_artist: rule.replace_album_artist,
+					stop_after_match: rule.stop_after_match,
+					globalRe: getRegex(rule.pattern, globalFlags)
+				});
+			} catch {
+				// Skip invalid regex rule
+			}
+		}
+	}
+
+	const results = new Array(job.rows.length);
+	for (let r = 0; r < job.rows.length; r += 1) {
+		const row = job.rows[r];
+		const current = {
+			artist: row.artist,
+			track: row.track,
+			album: row.album,
+			album_artist: row.album_artist
+		};
+		const appliedRuleIds = [];
+
+		for (let i = 0; i < compiledRules.length; i += 1) {
+			const rule = compiledRules[i];
+			let ruleMatched = false;
+
+			if (rule.kind === 'exact') {
+				const curArtistKey = normalizeKeyPart(current.artist);
+				const curTrackKey = normalizeKeyPart(current.track);
+				const curAlbumKey = current.album ? normalizeKeyPart(current.album) : '';
+				if (
+					curArtistKey === rule.match_artist &&
+					curTrackKey === rule.match_track &&
+					(!rule.match_album || curAlbumKey === rule.match_album)
+				) {
+					let changed = false;
+					if (rule.replace_artist && rule.replace_artist.trim()) {
+						const next = rule.replace_artist.trim().slice(0, maxFieldLen);
+						if (next !== current.artist) {
+							current.artist = next;
+							changed = true;
+						}
+					}
+					if (rule.replace_track && rule.replace_track.trim()) {
+						const next = rule.replace_track.trim().slice(0, maxFieldLen);
+						if (next !== current.track) {
+							current.track = next;
+							changed = true;
+						}
+					}
+					if (rule.replace_album !== null) {
+						const next = rule.replace_album.trim().slice(0, maxFieldLen);
+						if (next !== current.album) {
+							current.album = next;
+							changed = true;
+						}
+					}
+					if (rule.replace_album_artist !== null) {
+						const next = rule.replace_album_artist.trim().slice(0, maxFieldLen);
+						if (next !== current.album_artist) {
+							current.album_artist = next;
+							changed = true;
+						}
+					}
+					if (changed) {
+						ruleMatched = true;
+					}
+				}
+			} else if (rule.kind === 'regex_extract') {
+				const sourceText =
+					rule.extract_source_field === 'artist'
+						? current.artist
+						: rule.extract_source_field === 'album'
+							? current.album
+							: rule.extract_source_field === 'combined'
+								? current.artist + ' — ' + current.track
+								: current.track;
+				rule.re.lastIndex = 0;
+				const execRes = rule.re.exec(sourceText);
+				if (execRes && execRes.groups) {
+					const groups = execRes.groups;
+					let changed = false;
+					if (typeof groups.artist === 'string' && groups.artist.trim()) {
+						const next = groups.artist.trim().slice(0, maxFieldLen);
+						if (next !== current.artist) {
+							current.artist = next;
+							changed = true;
+						}
+					}
+					if (typeof groups.track === 'string' && groups.track.trim()) {
+						const next = groups.track.trim().slice(0, maxFieldLen);
+						if (next !== current.track) {
+							current.track = next;
+							changed = true;
+						}
+					}
+					if (typeof groups.album === 'string') {
+						const next = groups.album.trim().slice(0, maxFieldLen);
+						if (next !== current.album) {
+							current.album = next;
+							changed = true;
+						}
+					}
+					if (typeof groups.albumArtist === 'string') {
+						const next = groups.albumArtist.trim().slice(0, maxFieldLen);
+						if (next !== current.album_artist) {
+							current.album_artist = next;
+							changed = true;
+						}
+					}
+					if (changed) {
+						ruleMatched = true;
+					}
+				}
+			} else if (rule.kind === 'regex_replace') {
+				const globalRe = rule.globalRe;
+				let changed = false;
+				for (let f = 0; f < rule.regex_fields.length; f += 1) {
+					const field = rule.regex_fields[f];
+					if (field === 'track') {
+						const text = current.track;
+						globalRe.lastIndex = 0;
+						if (globalRe.test(text)) {
+							globalRe.lastIndex = 0;
+							const next = text
+								.replace(globalRe, rule.replace_track ?? '')
+								.replace(/\\s+/g, ' ')
+								.trim();
+							if (next && next !== current.track) {
+								current.track = next.slice(0, maxFieldLen);
+								changed = true;
+							}
+						}
+					} else if (field === 'artist') {
+						const text = current.artist;
+						globalRe.lastIndex = 0;
+						if (globalRe.test(text)) {
+							globalRe.lastIndex = 0;
+							const next = text
+								.replace(globalRe, rule.replace_artist ?? '')
+								.replace(/\\s+/g, ' ')
+								.trim();
+							if (next && next !== current.artist) {
+								current.artist = next.slice(0, maxFieldLen);
+								changed = true;
+							}
+						}
+					} else if (field === 'album' && current.album) {
+						const text = current.album;
+						globalRe.lastIndex = 0;
+						if (globalRe.test(text)) {
+							globalRe.lastIndex = 0;
+							const next = text
+								.replace(globalRe, rule.replace_album ?? '')
+								.replace(/\\s+/g, ' ')
+								.trim();
+							if (next !== current.album) {
+								current.album = next.slice(0, maxFieldLen);
+								changed = true;
+							}
+						}
+					} else if (field === 'album_artist' && current.album_artist) {
+						const text = current.album_artist;
+						globalRe.lastIndex = 0;
+						if (globalRe.test(text)) {
+							globalRe.lastIndex = 0;
+							const next = text
+								.replace(globalRe, rule.replace_album_artist ?? '')
+								.replace(/\\s+/g, ' ')
+								.trim();
+							if (next !== current.album_artist) {
+								current.album_artist = next.slice(0, maxFieldLen);
+								changed = true;
+							}
+						}
+					}
+				}
+				if (changed) {
+					ruleMatched = true;
+				}
+			}
+
+			if (ruleMatched) {
+				appliedRuleIds.push(rule.id);
+				if (rule.stop_after_match) {
+					break;
+				}
+			}
+		}
+
+		results[r] = { after: current, appliedRuleIds };
+	}
+
+	return results;
+}
+
 parentPort.on('message', (job) => {
 	try {
+		if (job.mode === 'batch') {
+			const results = runBatchJob(job);
+			parentPort.postMessage({ id: job.id, ok: true, results });
+			return;
+		}
+
 		if (job.mode === 'extract') {
 			const re = getRegex(job.pattern, job.flags);
 			const execRes = re.exec(job.sourceText);
@@ -128,16 +443,19 @@ let activeCount = 0;
 let nextJobId = 0;
 let spawnCount = 0;
 let timeoutCount = 0;
+let jobCount = 0;
 
 export function getEditRuleWorkerStats(): {
 	spawnCount: number;
 	timeoutCount: number;
+	jobCount: number;
 	idleCount: number;
 	activeCount: number;
 } {
 	return {
 		spawnCount,
 		timeoutCount,
+		jobCount,
 		idleCount: idleWorkers.length,
 		activeCount
 	};
@@ -281,7 +599,12 @@ function runJobOnWorker(
 			settled = true;
 			cleanup();
 			if (msg.ok) {
-				resolve({ status: 'ok', groups: msg.groups, updates: msg.updates });
+				resolve({
+					status: 'ok',
+					groups: msg.groups,
+					updates: msg.updates,
+					results: msg.results
+				});
 			} else {
 				resolve({ status: 'error', error: msg.error });
 			}
@@ -307,6 +630,7 @@ function runJobOnWorker(
 		worker.on('message', onMessage);
 		worker.on('error', onError);
 		worker.on('exit', onExit);
+		jobCount += 1;
 		worker.postMessage({ id: jobId, ...job });
 	});
 }
