@@ -208,11 +208,11 @@ export async function handleAudioscrobblerExtended(
 		const itemsXml = slice
 			.map(
 				(r) =>
-					`    <track>\\n      <name>${escapeXml(r.trackName)}</name>\\n      <artist>${escapeXml(r.artistName)}</artist>\\n      <album>${escapeXml(r.albumName)}</album>\\n      <date uts="${Math.floor(r.listenedAt.getTime() / 1000)}">${escapeXml(r.listenedAt.toUTCString())}</date>\\n    </track>`
+					`    <track>\n      <name>${escapeXml(r.trackName)}</name>\n      <artist>${escapeXml(r.artistName)}</artist>\n      <album>${escapeXml(r.albumName)}</album>\n      <date uts="${Math.floor(r.listenedAt.getTime() / 1000)}">${escapeXml(r.listenedAt.toUTCString())}</date>\n    </track>`
 			)
 			.join('\n');
 		return lfmOkXml(
-			`  <recenttracks user="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\\n${itemsXml}\\n  </recenttracks>`
+			`  <recenttracks user="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\n${itemsXml}\n  </recenttracks>`
 		);
 	}
 
@@ -257,11 +257,11 @@ export async function handleAudioscrobblerExtended(
 		const itemsXml = slice
 			.map(
 				(t) =>
-					`    <track>\\n      <name>${escapeXml(t.trackName)}</name>\\n      <artist>${escapeXml(t.artistName)}</artist>\\n      <album>${escapeXml(t.albumName)}</album>\\n      <date uts="${Math.floor(t.createdAt.getTime() / 1000)}">${escapeXml(t.createdAt.toUTCString())}</date>\\n    </track>`
+					`    <track>\n      <name>${escapeXml(t.trackName)}</name>\n      <artist>${escapeXml(t.artistName)}</artist>\n      <album>${escapeXml(t.albumName)}</album>\n      <date uts="${Math.floor(t.createdAt.getTime() / 1000)}">${escapeXml(t.createdAt.toUTCString())}</date>\n    </track>`
 			)
 			.join('\n');
 		return lfmOkXml(
-			`  <lovedtracks user="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\\n${itemsXml}\\n  </lovedtracks>`
+			`  <lovedtracks user="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\n${itemsXml}\n  </lovedtracks>`
 		);
 	}
 
@@ -352,20 +352,20 @@ export async function handleAudioscrobblerExtended(
 				const plays = (i as { playCount: number }).playCount;
 				if (category === 'artists') {
 					const a = i as { artistName: string };
-					return `    <artist rank="${i.rank}">\\n      <name>${escapeXml(a.artistName)}</name>\\n      <playcount>${plays}</playcount>\\n    </artist>`;
+					return `    <artist rank="${i.rank}">\n      <name>${escapeXml(a.artistName)}</name>\n      <playcount>${plays}</playcount>\n    </artist>`;
 				}
 				if (category === 'albums') {
 					const a = i as { albumName: string; artistName: string };
-					return `    <album rank="${i.rank}">\\n      <name>${escapeXml(a.albumName)}</name>\\n      <artist>${escapeXml(a.artistName)}</artist>\\n      <playcount>${plays}</playcount>\\n    </album>`;
+					return `    <album rank="${i.rank}">\n      <name>${escapeXml(a.albumName)}</name>\n      <artist>${escapeXml(a.artistName)}</artist>\n      <playcount>${plays}</playcount>\n    </album>`;
 				}
 				const t = i as { trackName: string; artistName: string };
-				return `    <track rank="${i.rank}">\\n      <name>${escapeXml(t.trackName)}</name>\\n      <artist>${escapeXml(t.artistName)}</artist>\\n      <playcount>${plays}</playcount>\\n    </track>`;
+				return `    <track rank="${i.rank}">\n      <name>${escapeXml(t.trackName)}</name>\n      <artist>${escapeXml(t.artistName)}</artist>\n      <playcount>${plays}</playcount>\n    </track>`;
 			})
 			.join('\n');
 		const rootTag =
 			category === 'artists' ? 'topartists' : category === 'albums' ? 'topalbums' : 'toptracks';
 		return lfmOkXml(
-			`  <${rootTag} user="${escapeXml(target.account.username)}" page="${chart.page}" perPage="${chart.pageSize}" totalPages="${chart.totalPages}" total="${chart.totalCount}">\\n${itemsXml}\\n  </${rootTag}>`
+			`  <${rootTag} user="${escapeXml(target.account.username)}" page="${chart.page}" perPage="${chart.pageSize}" totalPages="${chart.totalPages}" total="${chart.totalCount}">\n${itemsXml}\n  </${rootTag}>`
 		);
 	}
 
@@ -410,11 +410,11 @@ export async function handleAudioscrobblerExtended(
 		const itemsXml = slice
 			.map(
 				(f) =>
-					`    <user>\\n      <name>${escapeXml(f.username ?? f.handle)}</name>\\n      <realname>${escapeXml(f.displayName || f.handle)}</realname>\\n      <url>${escapeXml(f.uri)}</url>\\n    </user>`
+					`    <user>\n      <name>${escapeXml(f.username ?? f.handle)}</name>\n      <realname>${escapeXml(f.displayName || f.handle)}</realname>\n      <url>${escapeXml(f.uri)}</url>\n    </user>`
 			)
 			.join('\n');
 		return lfmOkXml(
-			`  <friends for="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\\n${itemsXml}\\n  </friends>`
+			`  <friends for="${escapeXml(target.account.username)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\n${itemsXml}\n  </friends>`
 		);
 	}
 
@@ -456,11 +456,11 @@ export async function handleAudioscrobblerExtended(
 		const itemsXml = slice
 			.map(
 				(i) =>
-					`    <${entityType}>\\n      <name>${escapeXml(i.name)}</name>\\n      <artist>${escapeXml(i.artist)}</artist>\\n      <url>${escapeXml(i.url)}</url>\\n    </${entityType}>`
+					`    <${entityType}>\n      <name>${escapeXml(i.name)}</name>\n      <artist>${escapeXml(i.artist)}</artist>\n      <url>${escapeXml(i.url)}</url>\n    </${entityType}>`
 			)
 			.join('\n');
 		return lfmOkXml(
-			`  <personaltags user="${escapeXml(target.account.username)}" tag="${escapeXml(tag)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\\n${itemsXml}\\n  </personaltags>`
+			`  <personaltags user="${escapeXml(target.account.username)}" tag="${escapeXml(tag)}" page="${safePage}" perPage="${limit}" totalPages="${totalPages}" total="${total}">\n${itemsXml}\n  </personaltags>`
 		);
 	}
 
@@ -490,7 +490,7 @@ export async function handleAudioscrobblerExtended(
 					});
 				}
 				return lfmOkXml(
-					`  <artist>\\n    <name>${escapeXml(info.artist)}</name>\\n    <stats>\\n      <listeners>${info.stats.total_listeners}</listeners>\\n      <playcount>${info.stats.total_plays}</playcount>\\n    </stats>\\n  </artist>`
+					`  <artist>\n    <name>${escapeXml(info.artist)}</name>\n    <stats>\n      <listeners>${info.stats.total_listeners}</listeners>\n      <playcount>${info.stats.total_plays}</playcount>\n    </stats>\n  </artist>`
 				);
 			}
 			if (method === 'album.getinfo') {
@@ -511,7 +511,7 @@ export async function handleAudioscrobblerExtended(
 					});
 				}
 				return lfmOkXml(
-					`  <album>\\n    <name>${escapeXml(info.album ?? '')}</name>\\n    <artist>${escapeXml(info.artist)}</artist>\\n    <stats>\\n      <listeners>${info.stats.total_listeners}</listeners>\\n      <playcount>${info.stats.total_plays}</playcount>\\n    </stats>\\n  </album>`
+					`  <album>\n    <name>${escapeXml(info.album ?? '')}</name>\n    <artist>${escapeXml(info.artist)}</artist>\n    <stats>\n      <listeners>${info.stats.total_listeners}</listeners>\n      <playcount>${info.stats.total_plays}</playcount>\n    </stats>\n  </album>`
 				);
 			}
 			if (!track) return lfmErrorResponse(6, 'track is required', asJson, 400);
@@ -532,7 +532,7 @@ export async function handleAudioscrobblerExtended(
 				});
 			}
 			return lfmOkXml(
-				`  <track>\\n    <name>${escapeXml(info.track ?? '')}</name>\\n    <artist>${escapeXml(info.artist)}</artist>\\n    <stats>\\n      <listeners>${info.stats.total_listeners}</listeners>\\n      <playcount>${info.stats.total_plays}</playcount>\\n    </stats>\\n  </track>`
+				`  <track>\n    <name>${escapeXml(info.track ?? '')}</name>\n    <artist>${escapeXml(info.artist)}</artist>\n    <stats>\n      <listeners>${info.stats.total_listeners}</listeners>\n      <playcount>${info.stats.total_plays}</playcount>\n    </stats>\n  </track>`
 			);
 		} catch {
 			return lfmErrorResponse(6, 'Not found', asJson, 404);
@@ -586,7 +586,7 @@ export async function handleAudioscrobblerExtended(
 				});
 			}
 			return lfmOkXml(
-				`  <tags artist="${escapeXml(normalizedEntity.artist)}">\\n${(tags?.userTags ?? []).map((t) => `    <tag><name>${escapeXml(t.tag)}</name><count>${t.count}</count></tag>`).join('\n')}\\n  </tags>`
+				`  <tags artist="${escapeXml(normalizedEntity.artist)}">\n${(tags?.userTags ?? []).map((t) => `    <tag><name>${escapeXml(t.tag)}</name><count>${t.count}</count></tag>`).join('\n')}\n  </tags>`
 			);
 		}
 

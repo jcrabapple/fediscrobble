@@ -481,6 +481,26 @@ describe('Audioscrobbler /2.0/ Wave 2 methods', () => {
 		expect(infoRes.status).toBe(200);
 		const infoBody = (await infoRes.json()) as { artist: { name: string } };
 		expect(infoBody.artist.name).toBe('LB Artist');
+
+		// XML mode emits real newlines, never literal \\n sequences
+		for (const query of [
+			'method=user.getRecentTracks&user=protoactor&limit=5',
+			'method=user.getTopArtists&user=protoactor&period=overall',
+			'method=user.getLovedTracks&user=protoactor',
+			'method=user.getFriends&user=protoactor',
+			'method=user.getPersonalTags&user=protoactor&tag=electronic&taggingtype=artist',
+			'method=artist.getInfo&artist=LB%20Artist',
+			'method=artist.getTags&artist=LFM%20Tag%20Artist'
+		]) {
+			const xmlRes = await audioscrobblerGet({
+				request: new Request(`https://fediscrobble.app/2.0/?${query}`),
+				url: new URL(`https://fediscrobble.app/2.0/?${query}`)
+			} as Parameters<typeof audioscrobblerGet>[0]);
+			expect(xmlRes.status, query).toBe(200);
+			const xml = await xmlRes.text();
+			expect(xml, `${query} real newline`).toContain('\n');
+			expect(xml, `${query} no literal \\n`).not.toContain('\\n');
+		}
 	});
 
 	it('advertises Wave 2 discovery endpoints in /.well-known/fediscrobble', async () => {

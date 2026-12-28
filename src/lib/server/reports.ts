@@ -1418,6 +1418,10 @@ export function clearNeighborsCacheForTest(): void {
 	neighborCache.clear();
 }
 
+export function invalidateNeighborCache(): void {
+	neighborCache.clear();
+}
+
 function neighborScoreLabel(score: number): string {
 	if (score >= 80) return 'Twin listeners';
 	if (score >= 60) return 'Strong match';

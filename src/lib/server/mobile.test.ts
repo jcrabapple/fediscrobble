@@ -713,4 +713,74 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 		expect(unauthStatus).toBe(401);
 		expect(unauthCacheControl).toBe('private, no-store');
 	});
+
+	it('returns JSON 401 with private, no-store on home, logout, visibility, and share-spin without Accept header', async () => {
+		const routes: Array<{
+			name: string;
+			call: (headers: Record<string, string>) => Response | Promise<Response>;
+		}> = [
+			{
+				name: 'GET /api/v1/mobile/home',
+				call: (headers) =>
+					getMobileHome({
+						request: new Request('https://fediscrobble.app/api/v1/mobile/home', { headers }),
+						url: new URL('https://fediscrobble.app/api/v1/mobile/home')
+					} as Parameters<typeof getMobileHome>[0])
+			},
+			{
+				name: 'POST /api/v1/mobile/logout',
+				call: (headers) =>
+					postMobileLogout({
+						request: new Request('https://fediscrobble.app/api/v1/mobile/logout', {
+							method: 'POST',
+							headers
+						}),
+						url: new URL('https://fediscrobble.app/api/v1/mobile/logout')
+					} as Parameters<typeof postMobileLogout>[0])
+			},
+			{
+				name: 'PATCH /api/v1/mobile/visibility',
+				call: (headers) =>
+					patchMobileVisibility({
+						request: new Request('https://fediscrobble.app/api/v1/mobile/visibility', {
+							method: 'PATCH',
+							headers: { 'Content-Type': 'application/json', ...headers },
+							body: JSON.stringify({ visibility: 'public' })
+						}),
+						url: new URL('https://fediscrobble.app/api/v1/mobile/visibility')
+					} as Parameters<typeof patchMobileVisibility>[0])
+			},
+			{
+				name: 'POST /api/v1/mobile/share-spin',
+				call: (headers) =>
+					postMobileShareSpin({
+						request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json', ...headers },
+							body: JSON.stringify({ use_now_playing: true })
+						}),
+						url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
+					} as Parameters<typeof postMobileShareSpin>[0])
+			}
+		];
+
+		for (const route of routes) {
+			for (const headers of [
+				{} as Record<string, string>,
+				{ Authorization: 'Bearer invalid_tok' }
+			]) {
+				const res = await route.call(headers);
+				expect(res.status, `${route.name} status`).toBe(401);
+				expect(res.headers.get('cache-control'), `${route.name} cache-control`).toBe(
+					'private, no-store'
+				);
+				expect(res.headers.get('content-type'), `${route.name} content-type`).toContain(
+					'application/json'
+				);
+				const body = (await res.json()) as { error?: string };
+				expect(typeof body.error).toBe('string');
+				expect(body.error!.length).toBeGreaterThan(0);
+			}
+		}
+	});
 });

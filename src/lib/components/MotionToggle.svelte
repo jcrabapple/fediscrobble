@@ -9,7 +9,7 @@
 
 	let {
 		class:
-			className = 'fs-btn-ghost gap-1 px-2 py-1.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-2.5'
+			className = 'fs-btn-ghost min-h-11 gap-1 px-2! py-1.5! text-xs! whitespace-nowrap sm:gap-1.5 sm:px-2.5!'
 	}: Props = $props();
 
 	function handleToggle() {

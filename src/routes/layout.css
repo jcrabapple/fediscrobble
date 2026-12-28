@@ -448,6 +448,9 @@ select.fs-input {
 /* Top nav link active underline */
 .fs-nav-link {
 	position: relative;
+	display: inline-flex;
+	align-items: center;
+	min-height: 2.75rem;
 	padding-block: 0.45rem;
 	font-size: 0.9375rem;
 	font-weight: 500;

@@ -5,6 +5,7 @@ import { runAtProtoInboundSyncPass } from './atproto';
 import { generateAlbumCollage, type CollageGridSize } from './collage';
 import { publishCollageToFediverse } from './federation';
 import { runArtworkBackfillPass } from './metadata';
+import { invalidateNeighborCache } from './reports';
 
 export interface WeeklyDigestPrefs {
 	enabled: boolean;
@@ -117,6 +118,10 @@ export function updateAccountPrefs(
 				})
 				.where(eq(localAccounts.actorId, actorId))
 				.run();
+
+			if (next.hideFromNeighbors !== current.hideFromNeighbors) {
+				invalidateNeighborCache();
+			}
 
 			return next;
 		},

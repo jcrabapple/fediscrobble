@@ -319,4 +319,24 @@ describe('layout.css inline link styling (.fs-link)', () => {
 		}
 		expect(arrowViolations).toEqual([]);
 	});
+
+	it('keeps mobile header controls at >=44px touch target height and compact width', () => {
+		const routesDir = dirname(fileURLToPath(import.meta.url));
+		const layoutSource = readFileSync(resolve(routesDir, '+layout.svelte'), 'utf8');
+		const motionToggleSource = readFileSync(
+			resolve(routesDir, '../lib/components/MotionToggle.svelte'),
+			'utf8'
+		);
+		const searchSource = readFileSync(
+			resolve(routesDir, '../lib/components/SearchTypeahead.svelte'),
+			'utf8'
+		);
+
+		expect(layoutCss).toMatch(/\.fs-nav-link\s*\{[\s\S]*?min-height:\s*2\.75rem;/);
+		expect(motionToggleSource).toContain('min-h-11');
+		expect(motionToggleSource).toContain('px-2!');
+		expect(motionToggleSource).toContain('text-xs!');
+		expect(searchSource).toContain('min-h-11 min-w-11');
+		expect(layoutSource).toContain('fs-btn-primary min-h-11 whitespace-nowrap');
+	});
 });

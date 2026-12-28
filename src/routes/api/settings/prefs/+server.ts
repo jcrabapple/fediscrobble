@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { localAccounts } from '#lib/server/db/schema';
+import { invalidateNeighborCache } from '#lib/server/reports';
 import { parseAccountPrefs, updateAccountPrefs } from '#lib/server/scheduler';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
@@ -62,6 +63,9 @@ export const PATCH: RequestHandler = async ({ locals, request }) => {
 	}
 
 	const updated = updateAccountPrefs(locals.user.actor.id, patch);
+	if (patch.hideFromNeighbors !== undefined) {
+		invalidateNeighborCache();
+	}
 	return json(
 		{
 			hide_from_neighbors: updated.hideFromNeighbors,

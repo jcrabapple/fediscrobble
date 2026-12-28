@@ -399,4 +399,90 @@ describe('Single-listen permalinks, visibility, ATProto resolver, and Fedify hoo
 		expect(reachedResolve).toBe(true);
 		expect(postRes.status).toBe(200);
 	});
+
+	it('returns 404 text/html for Accept: text/html on unknown /users/* and followers-only permalinks while keeping 406 for non-HTML non-AP clients', async () => {
+		const html404Resolve = () =>
+			Promise.resolve(
+				new Response('<!doctype html><html><body>Not found</body></html>', {
+					status: 404,
+					headers: { 'Content-Type': 'text/html; charset=utf-8' }
+				})
+			);
+
+		for (const path of [
+			'/users/nobody-here',
+			'/users/permowner/listens/does-not-exist',
+			`/users/permowner/listens/${followersScrobbleId}`
+		]) {
+			const res = await guardedFedifyHandle({
+				event: {
+					request: new Request(`https://fediscrobble.app${path}`, {
+						method: 'GET',
+						headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' }
+					}),
+					url: new URL(`https://fediscrobble.app${path}`),
+					locals: anonLocals,
+					cookies: { get: () => undefined } as never
+				} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+				resolve: html404Resolve
+			});
+			expect(res.status, `${path} status`).toBe(404);
+			expect(res.headers.get('content-type'), `${path} content-type`).toContain('text/html');
+			expect(res.headers.get('vary'), `${path} vary`).toContain('Accept');
+			expect(await res.text()).toContain('Not found');
+		}
+
+		// Non-HTML, non-ActivityPub Accept headers still receive 406 Not acceptable on 404
+		const nonHtmlRes = await guardedFedifyHandle({
+			event: {
+				request: new Request('https://fediscrobble.app/users/nobody-here', {
+					method: 'GET',
+					headers: { Accept: 'text/plain' }
+				}),
+				url: new URL('https://fediscrobble.app/users/nobody-here'),
+				locals: anonLocals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+			resolve: html404Resolve
+		});
+		expect(nonHtmlRes.status).toBe(406);
+		expect(nonHtmlRes.headers.get('content-type')).toContain('text/plain');
+		expect(await nonHtmlRes.text()).toBe('Not acceptable');
+
+		// ActivityPub clients still get AP JSON-LD for public listens and 404 for followers-only listens via guardedFedifyHandle
+		const apPublicRes = await guardedFedifyHandle({
+			event: {
+				request: new Request(
+					`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`,
+					{
+						method: 'GET',
+						headers: { Accept: 'application/activity+json' }
+					}
+				),
+				url: new URL(`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`),
+				locals: anonLocals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+			resolve: html404Resolve
+		});
+		expect(apPublicRes.status).toBe(200);
+		expect(((await apPublicRes.json()) as { type: string }).type).toBe('Listen');
+
+		const apFollowersRes = await guardedFedifyHandle({
+			event: {
+				request: new Request(
+					`https://fediscrobble.app/users/permowner/listens/${followersScrobbleId}`,
+					{
+						method: 'GET',
+						headers: { Accept: 'application/activity+json' }
+					}
+				),
+				url: new URL(`https://fediscrobble.app/users/permowner/listens/${followersScrobbleId}`),
+				locals: anonLocals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+			resolve: html404Resolve
+		});
+		expect(apFollowersRes.status).toBe(404);
+	});
 });

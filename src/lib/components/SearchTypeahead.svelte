@@ -573,7 +573,7 @@
 		aria-expanded={mobileOpen}
 		aria-controls="mobile-search-dialog"
 		onclick={() => void openMobileDialog()}
-		class="fs-btn-ghost min-h-9 gap-1.5 !px-2.5 !py-1.5"
+		class="fs-btn-ghost min-h-11 min-w-11 gap-1.5 !px-2.5 !py-1.5"
 	>
 		<svg
 			aria-hidden="true"

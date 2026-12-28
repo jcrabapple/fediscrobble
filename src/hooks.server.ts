@@ -1,6 +1,5 @@
 import { building } from '$app/env';
 import { sequence } from '@sveltejs/kit/hooks';
-import { fedifyHook } from '@fedify/sveltekit';
 import { eq } from 'drizzle-orm';
 import { closeDatabases, db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
@@ -205,7 +204,49 @@ const sessionHandle: HookHandle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-const rawFedifyHandle = fedifyHook(federation);
+function acceptsHtmlResponse(request: Request): boolean {
+	const accept = (request.headers.get('accept') ?? '').toLowerCase();
+	return accept.includes('text/html') || accept.includes('application/xhtml+xml');
+}
+
+const rawFedifyHandle: HookHandle = async ({ event, resolve }) => {
+	return federation.fetch(event.request, {
+		contextData: undefined,
+		async onNotFound() {
+			return await resolve(event);
+		},
+		async onNotAcceptable(request) {
+			const res = await resolve(event);
+			if (res.status !== 404) return res;
+			if (acceptsHtmlResponse(request)) {
+				const headers = new Headers(res.headers);
+				const existingVary = headers.get('vary');
+				if (!existingVary) {
+					headers.set('Vary', 'Accept');
+				} else if (
+					!existingVary
+						.split(',')
+						.map((v) => v.trim().toLowerCase())
+						.includes('accept')
+				) {
+					headers.set('Vary', `${existingVary}, Accept`);
+				}
+				return new Response(res.body, {
+					status: res.status,
+					statusText: res.statusText,
+					headers
+				});
+			}
+			return new Response('Not acceptable', {
+				status: 406,
+				headers: {
+					'Content-Type': 'text/plain',
+					Vary: 'Accept'
+				}
+			});
+		}
+	});
+};
 
 export const guardedFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	// ActivityPub actor & listen endpoints are read-only; POSTs here are SvelteKit form actions

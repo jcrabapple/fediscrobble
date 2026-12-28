@@ -1,11 +1,15 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { decryptSecret } from '#lib/server/crypto';
-import { PRIVATE_NO_STORE, requireMobileAuth } from '#lib/server/mobile';
+import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
 import { shareAccountSpin } from '#lib/server/share-spin';
 
 export const POST: RequestHandler = async ({ request, url }) => {
-	const match = await requireMobileAuth(request, url);
+	const auth = await authenticateMobile(request, url);
+	if (!auth.ok) {
+		return json({ error: auth.error }, { status: auth.status, headers: PRIVATE_NO_STORE });
+	}
+	const match = auth;
 
 	const body = (await request.json().catch(() => null)) as {
 		scrobble_id?: string;

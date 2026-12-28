@@ -96,15 +96,15 @@
 			: 'border-b border-transparent bg-transparent'}"
 	>
 		<div
-			class="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3.5 sm:gap-4 sm:px-6"
+			class="mx-auto flex max-w-6xl items-center justify-between gap-1.5 px-2.5 py-2.5 sm:gap-4 sm:px-6 sm:py-3.5"
 		>
-			<a href={resolve('/')} class="group flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+			<a href={resolve('/')} class="group flex min-h-11 shrink-0 items-center gap-1.5 sm:gap-2.5">
 				<img
 					src={favicon}
 					alt=""
-					class="h-7 w-7 transition-transform duration-200 group-hover:rotate-45 sm:h-8 sm:w-8"
+					class="h-6 w-6 transition-transform duration-200 group-hover:rotate-45 sm:h-8 sm:w-8"
 				/>
-				<span class="text-lg font-bold tracking-tight text-[var(--fs-ink)] sm:text-xl">
+				<span class="text-base font-bold tracking-tight text-[var(--fs-ink)] sm:text-xl">
 					Fedi<span class="text-[var(--fs-accent)]">Scrobble</span>
 				</span>
 			</a>
@@ -142,7 +142,7 @@
 				</a>
 			</nav>
 
-			<div class="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+			<div class="flex shrink-0 items-center gap-1 sm:gap-2.5">
 				<SearchTypeahead isSignedIn={Boolean(data.viewer)} />
 				<MotionToggle />
 				{#if data.viewer}
@@ -156,7 +156,7 @@
 							onclick={() => {
 								avatarMenuOpen = !avatarMenuOpen;
 							}}
-							class="flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-2.5 py-1 transition-colors duration-150 {isViewerProfile ||
+							class="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-1 transition-colors duration-150 sm:gap-2 sm:px-2.5 {isViewerProfile ||
 							pathname.startsWith('/settings')
 								? 'border-[var(--fs-accent)] bg-[var(--fs-surface-raised)] text-[var(--fs-ink)]'
 								: 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[#5b7196]'}"
@@ -214,7 +214,12 @@
 						{/if}
 					</div>
 				{:else if pathname !== '/'}
-					<a href={resolve('/')} class="fs-btn-primary max-sm:px-3! max-sm:text-xs!">Sign in</a>
+					<a
+						href={resolve('/')}
+						class="fs-btn-primary min-h-11 whitespace-nowrap max-sm:px-2.5! max-sm:py-1.5! max-sm:text-xs!"
+					>
+						Sign in
+					</a>
 				{/if}
 			</div>
 		</div>
@@ -223,7 +228,7 @@
 			<nav
 				aria-label="Primary mobile"
 				use:scrollFade
-				class="fs-scroll-fade flex items-center gap-6 overflow-x-auto px-4 py-1.5"
+				class="fs-scroll-fade flex items-center gap-6 overflow-x-auto px-4 py-0.5"
 			>
 				<a
 					href={resolve('/')}

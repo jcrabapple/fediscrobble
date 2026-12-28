@@ -5,11 +5,15 @@ import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles, trackFeedback } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
 import { normalizeTrackKey } from '#lib/server/metadata';
-import { PRIVATE_NO_STORE, requireMobileAuth } from '#lib/server/mobile';
+import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
 import { resolvePublicProfileWebUrl } from '#lib/server/public-api';
 
 export const GET: RequestHandler = async ({ request, url }) => {
-	const match = await requireMobileAuth(request, url);
+	const auth = await authenticateMobile(request, url);
+	if (!auth.ok) {
+		return json({ error: auth.error }, { status: auth.status, headers: PRIVATE_NO_STORE });
+	}
+	const match = auth;
 
 	const rawLimit = Number.parseInt(url.searchParams.get('limit') ?? '30', 10);
 	const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 30;

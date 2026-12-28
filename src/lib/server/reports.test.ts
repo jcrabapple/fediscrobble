@@ -29,6 +29,7 @@ import { GET as randomApi } from '../../routes/api/v1/mobile/random/+server';
 import { GET as friendsApi } from '../../routes/api/v1/mobile/friends/+server';
 import { GET as mobileObsessionApi } from '../../routes/api/v1/mobile/obsession/+server';
 import { GET as webObsessionApi, PUT as putObsessionApi } from '../../routes/api/obsession/+server';
+import { PATCH as prefsPatchApi } from '../../routes/api/settings/prefs/+server';
 
 vi.mock('$app/state', () => ({
 	page: { url: new URL('https://fediscrobble.app/users/rep_main'), params: {}, state: {} }
@@ -47,6 +48,7 @@ const NOW = new Date();
 
 let mainId: string;
 let neighborId: string;
+let neighborLocals: App.Locals;
 let hiddenId: string;
 let mainToken: string;
 let mainLocals: App.Locals;
@@ -123,6 +125,7 @@ beforeAll(async () => {
 		'Report Neighbor'
 	);
 	neighborId = neighbor.actor.id;
+	neighborLocals = { user: { actor: neighbor.actor, account: neighbor.account } };
 
 	const hidden = await seedActor(
 		'rep_hidden',
@@ -709,5 +712,42 @@ describe('obsession privacy and featured-pin preservation', () => {
 		);
 		clearActorObsession(mainId);
 		expect(await readFeatured()).toBeNull();
+	});
+
+	it('invalidates neighborCache immediately when hide_from_neighbors changes via /api/settings/prefs', async () => {
+		clearNeighborsCacheForTest();
+
+		const initial = await getActorNeighbors(mainId, { period: 'all', limit: 10, now: NOW });
+		expect(initial.neighbors.some((n) => n.handle === '@rep_neighbor@fediscrobble.app')).toBe(true);
+
+		const hideRes = await prefsPatchApi({
+			locals: neighborLocals,
+			request: new Request('https://fediscrobble.app/api/settings/prefs', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ hide_from_neighbors: true })
+			})
+		} as Parameters<typeof prefsPatchApi>[0]);
+		expect(hideRes.status).toBe(200);
+
+		const afterHide = await getActorNeighbors(mainId, { period: 'all', limit: 10, now: NOW });
+		expect(afterHide.neighbors.some((n) => n.handle === '@rep_neighbor@fediscrobble.app')).toBe(
+			false
+		);
+
+		const showRes = await prefsPatchApi({
+			locals: neighborLocals,
+			request: new Request('https://fediscrobble.app/api/settings/prefs', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ hide_from_neighbors: false })
+			})
+		} as Parameters<typeof prefsPatchApi>[0]);
+		expect(showRes.status).toBe(200);
+
+		const afterShow = await getActorNeighbors(mainId, { period: 'all', limit: 10, now: NOW });
+		expect(afterShow.neighbors.some((n) => n.handle === '@rep_neighbor@fediscrobble.app')).toBe(
+			true
+		);
 	});
 });
