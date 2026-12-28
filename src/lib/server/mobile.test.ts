@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { text } from '@sveltejs/kit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { and, desc, eq } from 'drizzle-orm';
+import { guardedFedifyHandle, mobileApiHandle, preFedifyHandle } from '../../hooks.server';
 import { buildMobileActionHref } from '../mobile-auth';
 import {
 	MOBILE_CALLBACK_URI,
@@ -866,5 +868,150 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 			url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
 		} as Parameters<typeof postMobileShareSpin>[0]);
 		await assertJsonError(shareUnknownRes, 404, 'POST /share-spin unknown id');
+	});
+
+	it('normalizes SvelteKit 405s and non-JSON 4xx under /api/v1/mobile/* with Cache-Control: private, no-store and JSON error shape', async () => {
+		const cases = [
+			{ method: 'GET', path: '/api/v1/mobile/scrobbles/does-not-exist', allow: 'PATCH' },
+			{ method: 'GET', path: '/api/v1/mobile/token', allow: 'POST' },
+			{ method: 'GET', path: '/api/v1/mobile/visibility', allow: 'PATCH' },
+			{ method: 'OPTIONS', path: '/api/v1/mobile/home', allow: 'GET, HEAD' },
+			{ method: 'POST', path: '/api/v1/mobile/home', allow: 'GET, HEAD' },
+			{ method: 'POST', path: '/api/v1/mobile/scrobbles/abc', allow: 'PATCH' },
+			{ method: 'DELETE', path: '/api/v1/mobile/scrobbles/abc', allow: 'PATCH' }
+		];
+
+		for (const c of cases) {
+			const event = {
+				request: new Request(`https://fediscrobble.app${c.path}`, { method: c.method }),
+				url: new URL(`https://fediscrobble.app${c.path}`),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof preFedifyHandle>[0]['event'];
+
+			const res = await preFedifyHandle({
+				event,
+				resolve: async (ev) =>
+					mobileApiHandle({
+						event: ev,
+						resolve: async (ev2) =>
+							guardedFedifyHandle({
+								event: ev2,
+								resolve: () =>
+									Promise.resolve(
+										text(`${c.method} method not allowed`, {
+											status: 405,
+											headers: { allow: c.allow }
+										})
+									)
+							})
+					})
+			});
+
+			expect(res.status, `${c.method} ${c.path} status`).toBe(405);
+			expect(res.headers.get('cache-control'), `${c.method} ${c.path} cache-control`).toBe(
+				'private, no-store'
+			);
+			expect(res.headers.get('allow'), `${c.method} ${c.path} allow`).toBe(c.allow);
+			expect(res.headers.get('content-type'), `${c.method} ${c.path} content-type`).toContain(
+				'application/json'
+			);
+			expect(res.headers.get('x-content-type-options'), `${c.method} ${c.path} nosniff`).toBe(
+				'nosniff'
+			);
+			const body = (await res.json()) as { error?: string };
+			expect(body.error, `${c.method} ${c.path} error`).toBe(`${c.method} method not allowed`);
+		}
+
+		// HEAD 405 keeps null body while preserving headers
+		const head405 = await mobileApiHandle({
+			event: {
+				request: new Request('https://fediscrobble.app/api/v1/mobile/token', { method: 'HEAD' }),
+				url: new URL('https://fediscrobble.app/api/v1/mobile/token'),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof mobileApiHandle>[0]['event'],
+			resolve: () =>
+				Promise.resolve(
+					text('HEAD method not allowed', {
+						status: 405,
+						headers: { allow: 'POST' }
+					})
+				)
+		});
+		expect(head405.status).toBe(405);
+		expect(head405.headers.get('cache-control')).toBe('private, no-store');
+		expect(head405.headers.get('allow')).toBe('POST');
+		expect(head405.headers.get('content-type')).toContain('application/json');
+		expect(await head405.text()).toBe('');
+
+		// HTML 404 on unknown /api/v1/mobile/* sub-path becomes JSON {error} + private, no-store
+		const html404 = await mobileApiHandle({
+			event: {
+				request: new Request('https://fediscrobble.app/api/v1/mobile/unknown-route', {
+					method: 'GET'
+				}),
+				url: new URL('https://fediscrobble.app/api/v1/mobile/unknown-route'),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof mobileApiHandle>[0]['event'],
+			resolve: () =>
+				Promise.resolve(
+					new Response('<html><body>Not Found</body></html>', {
+						status: 404,
+						headers: { 'Content-Type': 'text/html; charset=utf-8' }
+					})
+				)
+		});
+		expect(html404.status).toBe(404);
+		expect(html404.headers.get('cache-control')).toBe('private, no-store');
+		expect(html404.headers.get('content-type')).toContain('application/json');
+		expect(await html404.json()).toEqual({ error: 'Not found' });
+
+		// Existing 200 CSV export under /api/v1/mobile/export keeps text/csv + private, no-store untouched
+		const csv200 = await mobileApiHandle({
+			event: {
+				request: new Request('https://fediscrobble.app/api/v1/mobile/export?format=csv', {
+					method: 'GET'
+				}),
+				url: new URL('https://fediscrobble.app/api/v1/mobile/export?format=csv'),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof mobileApiHandle>[0]['event'],
+			resolve: () =>
+				Promise.resolve(
+					new Response('artist,track\n', {
+						status: 200,
+						headers: {
+							'Content-Type': 'text/csv; charset=utf-8',
+							'Cache-Control': 'private, no-store'
+						}
+					})
+				)
+		});
+		expect(csv200.status).toBe(200);
+		expect(csv200.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+		expect(csv200.headers.get('cache-control')).toBe('private, no-store');
+		expect(await csv200.text()).toBe('artist,track\n');
+
+		// Non-mobile paths are untouched by mobileApiHandle
+		const nonMobile = await mobileApiHandle({
+			event: {
+				request: new Request('https://fediscrobble.app/users/nobody', { method: 'GET' }),
+				url: new URL('https://fediscrobble.app/users/nobody'),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof mobileApiHandle>[0]['event'],
+			resolve: () =>
+				Promise.resolve(
+					new Response('<html>Not Found</html>', {
+						status: 404,
+						headers: { 'Content-Type': 'text/html' }
+					})
+				)
+		});
+		expect(nonMobile.status).toBe(404);
+		expect(nonMobile.headers.get('cache-control')).toBeNull();
+		expect(nonMobile.headers.get('content-type')).toBe('text/html');
 	});
 });

@@ -1,4 +1,5 @@
 import { building } from '$app/env';
+import { json } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { eq } from 'drizzle-orm';
 import { closeDatabases, db } from '#lib/server/db';
@@ -6,6 +7,7 @@ import { actors, localAccounts } from '#lib/server/db/schema';
 import { federation, getPublicOrigin } from '#lib/server/federation';
 import '#lib/server/atproto';
 import { getSessionUser } from '#lib/server/auth';
+import { PRIVATE_NO_STORE } from '#lib/server/mobile';
 import { backfillNormalizedArtistKeys } from '#lib/server/scrobble';
 import { startWeeklyDigestScheduler, stopWeeklyDigestScheduler } from '#lib/server/scheduler';
 import { closeAllPublicStreams } from '#lib/server/stream';
@@ -104,11 +106,15 @@ type HookHandle = Parameters<typeof sequence>[number];
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+function isMobileApiPath(pathname: string): boolean {
+	return pathname === '/api/v1/mobile' || pathname.startsWith('/api/v1/mobile/');
+}
+
 function isCsrfExemptPath(pathname: string, request: Request): boolean {
 	// Token / session-key / HTTP-signature / public read-only endpoints that never use fs_session cookies
 	if (
 		pathname.startsWith('/1/') ||
-		pathname.startsWith('/api/v1/mobile/') ||
+		isMobileApiPath(pathname) ||
 		pathname === '/2.0' ||
 		pathname === '/2.0/' ||
 		pathname === '/api/webhooks/plex' ||
@@ -306,4 +312,61 @@ export const guardedFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	return rawFedifyHandle({ event, resolve });
 };
 
-export const handle = sequence(preFedifyHandle, guardedFedifyHandle, sessionHandle);
+export const mobileApiHandle: HookHandle = async ({ event, resolve }) => {
+	const response = await resolve(event);
+	if (!isMobileApiPath(event.url.pathname)) {
+		return response;
+	}
+
+	const isClientError = response.status >= 400 && response.status < 500;
+	const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+
+	if (isClientError && !contentType.includes('application/json')) {
+		const rawBody = (await response.text().catch(() => '')).trim();
+		const errorMessage =
+			contentType.includes('text/html') || !rawBody
+				? response.statusText || (response.status === 404 ? 'Not found' : 'Request failed')
+				: rawBody;
+
+		const headers = new Headers(response.headers);
+		headers.delete('content-length');
+		headers.set('content-type', 'application/json');
+		headers.set('cache-control', PRIVATE_NO_STORE['Cache-Control']);
+
+		if (event.request.method === 'HEAD') {
+			return new Response(null, {
+				status: response.status,
+				statusText: response.statusText,
+				headers
+			});
+		}
+
+		return json(
+			{ error: errorMessage },
+			{
+				status: response.status,
+				statusText: response.statusText,
+				headers
+			}
+		);
+	}
+
+	if (response.headers.get('cache-control')?.trim().toLowerCase() !== 'private, no-store') {
+		const headers = new Headers(response.headers);
+		headers.set('cache-control', PRIVATE_NO_STORE['Cache-Control']);
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers
+		});
+	}
+
+	return response;
+};
+
+export const handle = sequence(
+	preFedifyHandle,
+	mobileApiHandle,
+	guardedFedifyHandle,
+	sessionHandle
+);
