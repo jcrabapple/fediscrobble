@@ -4,11 +4,14 @@
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import PaginationControls from '#lib/components/PaginationControls.svelte';
+	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
 	let unlikingKey = $state<string | null>(null);
 	let actionStatus = $state<{ text: string; isError: boolean } | null>(null);
+	const unlikeButtonEls = createFocusRegistry<HTMLButtonElement>();
+	let likesHeadingEl = $state<HTMLHeadingElement | null>(null);
 
 	let profileBasePath = $derived(
 		page.url.pathname.startsWith('/@')
@@ -44,7 +47,7 @@
 					data.profile.username}
 			</a>
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-			<h1 class="fs-display mt-2">Liked tracks</h1>
+			<h1 bind:this={likesHeadingEl} tabindex="-1" class="fs-display mt-2">Liked tracks</h1>
 			<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 				{data.totalCount.toLocaleString()}
 				{data.totalCount === 1 ? 'loved track' : 'loved tracks'} for {data.profile.handle}
@@ -114,15 +117,20 @@
 								action={unlikeActionHref}
 								class="sm:order-1"
 								use:enhance={() => {
+									const deletedIndex = data.items.findIndex(
+										(entry) => entry.normalizedTrackKey === item.normalizedTrackKey
+									);
 									unlikingKey = item.normalizedTrackKey;
 									actionStatus = null;
 									return async ({ result, update }) => {
+										let removed = false;
 										try {
 											await update({ reset: false });
 											if (result.type === 'success') {
 												const msg = `Removed ${item.trackName} by ${item.artistName} from liked tracks.`;
 												actionStatus = { text: msg, isError: false };
 												announcePolite(msg);
+												removed = true;
 											} else if (result.type === 'failure') {
 												const msg =
 													(result.data as { error?: string } | undefined)?.error ??
@@ -133,12 +141,22 @@
 										} finally {
 											unlikingKey = null;
 										}
+
+										if (removed) {
+											await focusAfterRemoval({
+												remainingIds: data.items.map((entry) => entry.normalizedTrackKey),
+												deletedIndex,
+												registry: unlikeButtonEls,
+												fallback: likesHeadingEl
+											});
+										}
 									};
 								}}
 							>
 								<input type="hidden" name="normalizedTrackKey" value={item.normalizedTrackKey} />
 								<input type="hidden" name="recordingMsid" value={item.recordingMsid} />
 								<button
+									use:unlikeButtonEls.register={item.normalizedTrackKey}
 									type="submit"
 									disabled={unlikingKey === item.normalizedTrackKey}
 									aria-label={`Unlike ${item.trackName} by ${item.artistName}`}

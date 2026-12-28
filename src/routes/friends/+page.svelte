@@ -3,8 +3,10 @@
 	import { resolve } from '$app/paths';
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
+	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -32,7 +34,14 @@
 	let busyUnfollowId = $state<string | null>(null);
 	let busyRelayId = $state<string | null>(null);
 
-	let confirmDialog = $state<HTMLDialogElement | null>(null);
+	const pendingRequestEls = createFocusRegistry<HTMLButtonElement>();
+	const followerRemoveEls = createFocusRegistry<HTMLButtonElement>();
+	const unfollowButtonEls = createFocusRegistry<HTMLButtonElement>();
+	const relayRemoveEls = createFocusRegistry<HTMLButtonElement>();
+	let followersHeadingEl = $state<HTMLHeadingElement | null>(null);
+	let followListenerHeadingEl = $state<HTMLHeadingElement | null>(null);
+	let relaysHeadingEl = $state<HTMLHeadingElement | null>(null);
+
 	let pendingConfirm = $state<{
 		title: string;
 		description: string;
@@ -47,12 +56,14 @@
 		action: () => Promise<void>
 	) {
 		pendingConfirm = { title, description, confirmLabel, action };
-		confirmDialog?.showModal();
+	}
+
+	function closeConfirm() {
+		pendingConfirm = null;
 	}
 
 	async function runPendingConfirm() {
 		const current = pendingConfirm;
-		confirmDialog?.close();
 		pendingConfirm = null;
 		if (current) await current.action();
 	}
@@ -114,6 +125,8 @@
 		busyUnfollowId = followId;
 		followMsg = null;
 		followIsError = false;
+		const deletedIndex = data.feed.following.findIndex((f) => f.followId === followId);
+		let removed = false;
 		try {
 			const res = await fetch('/api/follows', {
 				method: 'DELETE',
@@ -126,12 +139,25 @@
 				return;
 			}
 			followMsg = 'Unfollowed listener.';
+			removed = true;
 			await invalidateAll();
 		} catch (err) {
 			followIsError = true;
 			followMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			busyUnfollowId = null;
+		}
+
+		if (removed) {
+			await focusAfterRemoval({
+				remainingIds: data.feed.following.map((f) => f.followId),
+				deletedIndex,
+				registry: unfollowButtonEls,
+				fallback: followListenerHeadingEl
+			});
+		} else {
+			const btn = unfollowButtonEls.get(followId);
+			if (btn?.isConnected) btn.focus();
 		}
 	}
 
@@ -140,6 +166,10 @@
 		busyFollowAction = { id: followId, kind: 'approve' };
 		followerMsg = null;
 		followerIsError = false;
+		const deletedIndex = data.feed.pendingFollowerRequests.findIndex(
+			(req) => req.followId === followId
+		);
+		let removed = false;
 		try {
 			const res = await fetch('/api/follows/requests', {
 				method: 'POST',
@@ -152,12 +182,22 @@
 				return;
 			}
 			followerMsg = 'Approved follower request.';
+			removed = true;
 			await invalidateAll();
 		} catch (err) {
 			followerIsError = true;
 			followerMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			busyFollowAction = null;
+		}
+
+		if (removed) {
+			await focusAfterRemoval({
+				remainingIds: data.feed.pendingFollowerRequests.map((req) => req.followId),
+				deletedIndex,
+				registry: pendingRequestEls,
+				fallback: [followersHeadingEl, followListenerHeadingEl]
+			});
 		}
 	}
 
@@ -170,6 +210,11 @@
 		busyFollowAction = { id: followId, kind };
 		followerMsg = null;
 		followerIsError = false;
+		const deletedIndex =
+			kind === 'decline'
+				? data.feed.pendingFollowerRequests.findIndex((req) => req.followId === followId)
+				: data.feed.followers.findIndex((follower) => follower.followId === followId);
+		let removed = false;
 		try {
 			const res = await fetch('/api/follows/requests', {
 				method: 'DELETE',
@@ -182,12 +227,28 @@
 				return;
 			}
 			followerMsg = `${label} completed.`;
+			removed = true;
 			await invalidateAll();
 		} catch (err) {
 			followerIsError = true;
 			followerMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			busyFollowAction = null;
+		}
+
+		if (removed) {
+			await focusAfterRemoval({
+				remainingIds:
+					kind === 'decline'
+						? data.feed.pendingFollowerRequests.map((req) => req.followId)
+						: data.feed.followers.map((follower) => follower.followId),
+				deletedIndex,
+				registry: kind === 'decline' ? pendingRequestEls : followerRemoveEls,
+				fallback: [followersHeadingEl, followListenerHeadingEl]
+			});
+		} else if (kind === 'remove') {
+			const btn = followerRemoveEls.get(followId);
+			if (btn?.isConnected) btn.focus();
 		}
 	}
 
@@ -224,6 +285,8 @@
 		busyRelayId = id;
 		relayMsg = null;
 		relayIsError = false;
+		const deletedIndex = data.feed.relays.findIndex((r) => r.id === id);
+		let removed = false;
 		try {
 			const res = await fetch('/api/relays', {
 				method: 'DELETE',
@@ -236,12 +299,25 @@
 				return;
 			}
 			relayMsg = 'Unsubscribed from relay.';
+			removed = true;
 			await invalidateAll();
 		} catch (err) {
 			relayIsError = true;
 			relayMsg = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			busyRelayId = null;
+		}
+
+		if (removed) {
+			await focusAfterRemoval({
+				remainingIds: data.feed.relays.map((r) => r.id),
+				deletedIndex,
+				registry: relayRemoveEls,
+				fallback: relaysHeadingEl
+			});
+		} else {
+			const btn = relayRemoveEls.get(id);
+			if (btn?.isConnected) btn.focus();
 		}
 	}
 
@@ -463,7 +539,7 @@
 				{@const followerCount = data.feed.followers.length}
 				<section class="fs-panel p-5">
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<h2 class="fs-h2">
+						<h2 bind:this={followersHeadingEl} tabindex="-1" class="fs-h2">
 							{pendingCount > 0 ? 'Followers & requests' : 'Followers'}
 						</h2>
 						<div class="flex items-center gap-1.5">
@@ -540,6 +616,7 @@
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
 										<ActionButton
+											{@attach pendingRequestEls.attach(req.followId)}
 											type="button"
 											pending={busyFollowAction?.id === req.followId &&
 												busyFollowAction.kind === 'approve'}
@@ -612,6 +689,7 @@
 										</div>
 									</div>
 									<ActionButton
+										{@attach followerRemoveEls.attach(follower.followId)}
 										type="button"
 										pending={busyFollowAction?.id === follower.followId &&
 											busyFollowAction.kind === 'remove'}
@@ -636,7 +714,7 @@
 			{/if}
 
 			<section id="follow-listener" class="fs-panel scroll-mt-24 p-5">
-				<h2 class="fs-h2">Follow a listener</h2>
+				<h2 bind:this={followListenerHeadingEl} tabindex="-1" class="fs-h2">Follow a listener</h2>
 				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 					Enter a local username or federated handle such as <code>@alice@scrobble.example</code>.
 				</p>
@@ -712,6 +790,7 @@
 									</div>
 								</div>
 								<ActionButton
+									{@attach unfollowButtonEls.attach(f.followId)}
 									type="button"
 									pending={busyUnfollowId === f.followId}
 									pendingLabel="Unfollowing…"
@@ -768,7 +847,7 @@
 
 			{#if data.user.isAdmin}
 				<section class="fs-panel p-5">
-					<h2 class="fs-h2">Music relays</h2>
+					<h2 bind:this={relaysHeadingEl} tabindex="-1" class="fs-h2">Music relays</h2>
 					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
 						Subscribe this server to a Music Relay to bring public listens from other servers into
 						the club feed and weekly charts.
@@ -804,6 +883,7 @@
 								<li class="fs-meta flex items-center justify-between gap-2 py-3 last:pb-0">
 									<span class="truncate text-[var(--fs-ink)]">{r.relayUri}</span>
 									<ActionButton
+										{@attach relayRemoveEls.attach(r.id)}
 										type="button"
 										pending={busyRelayId === r.id}
 										pendingLabel="Removing…"
@@ -828,19 +908,13 @@
 	</div>
 </main>
 
-<dialog
-	bind:this={confirmDialog}
-	aria-labelledby="friends-confirm-title"
-	class="fs-panel m-auto max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
->
-	<h2 id="friends-confirm-title" class="fs-h2">{pendingConfirm?.title ?? 'Confirm action'}</h2>
-	<p class="fs-body mt-2 text-[var(--fs-muted)]">{pendingConfirm?.description ?? ''}</p>
-	<div class="mt-5 flex justify-end gap-2.5">
-		<button type="button" onclick={() => confirmDialog?.close()} class="fs-btn-ghost">
-			Cancel
-		</button>
-		<button type="button" onclick={runPendingConfirm} class="fs-btn-primary">
-			{pendingConfirm?.confirmLabel ?? 'Confirm'}
-		</button>
-	</div>
-</dialog>
+<ConfirmDialog
+	open={pendingConfirm !== null}
+	title={pendingConfirm?.title ?? ''}
+	body={pendingConfirm?.description ?? ''}
+	confirmLabel={pendingConfirm?.confirmLabel ?? 'Confirm'}
+	titleId="friends-confirm-title"
+	restoreFocusOnConfirm={false}
+	oncancel={closeConfirm}
+	onconfirm={runPendingConfirm}
+/>

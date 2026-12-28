@@ -12,9 +12,9 @@
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import { formatScrobbleSource } from '#lib/format-source';
 	import { STATS_PERIODS } from '#lib/stats-period';
-	import { getNextDeleteFocusId } from './delete-focus';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
@@ -89,56 +89,19 @@
 		await invalidateAll();
 	}
 
-	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
-	const deleteButtonEls = new Map<string, HTMLButtonElement>();
-	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- DOM element ref registry does not need reactive tracking
-	const editButtonEls = new Map<string, HTMLButtonElement>();
+	const deleteButtonEls = createFocusRegistry<HTMLButtonElement>();
+	const editButtonEls = createFocusRegistry<HTMLButtonElement>();
+	const rotationRemoveEls = createFocusRegistry<HTMLButtonElement>();
+	let featuredTriggerEl = $state<HTMLButtonElement | null>(null);
+	let featTypeEl = $state<HTMLSelectElement | null>(null);
+	let rotationHeadingEl = $state<HTMLHeadingElement | null>(null);
 	let cancelDeleteBtn = $state<HTMLButtonElement | null>(null);
 	let editTrackInputEl = $state<HTMLInputElement | null>(null);
 	let editArtistInputEl = $state<HTMLInputElement | null>(null);
 	let recentSpinsHeadingEl = $state<HTMLHeadingElement | null>(null);
 
-	function registerDeleteButton(node: HTMLButtonElement, id: string) {
-		let currentId = id;
-		deleteButtonEls.set(currentId, node);
-		return {
-			update(nextId: string) {
-				if (nextId !== currentId) {
-					if (deleteButtonEls.get(currentId) === node) {
-						deleteButtonEls.delete(currentId);
-					}
-					currentId = nextId;
-					deleteButtonEls.set(currentId, node);
-				}
-			},
-			destroy() {
-				if (deleteButtonEls.get(currentId) === node) {
-					deleteButtonEls.delete(currentId);
-				}
-			}
-		};
-	}
-
-	function registerEditButton(node: HTMLButtonElement, id: string) {
-		let currentId = id;
-		editButtonEls.set(currentId, node);
-		return {
-			update(nextId: string) {
-				if (nextId !== currentId) {
-					if (editButtonEls.get(currentId) === node) {
-						editButtonEls.delete(currentId);
-					}
-					currentId = nextId;
-					editButtonEls.set(currentId, node);
-				}
-			},
-			destroy() {
-				if (editButtonEls.get(currentId) === node) {
-					editButtonEls.delete(currentId);
-				}
-			}
-		};
-	}
+	const registerDeleteButton = deleteButtonEls.register;
+	const registerEditButton = editButtonEls.register;
 
 	async function openDeleteConfirm(id: string) {
 		editingId = null;
@@ -291,9 +254,12 @@
 		return parts.length > 0 ? `?/${actionName}&${parts.join('&')}` : `?/${actionName}`;
 	}
 
-	function handleJumpDateChange(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		const val = input.value.trim();
+	function handleJumpDateSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		const formEl = e.currentTarget as HTMLFormElement;
+		const formData = new FormData(formEl);
+		const raw = formData.get('jump_date');
+		const val = typeof raw === 'string' ? raw.trim() : '';
 		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val);
 		if (!match) return;
 		const year = Number.parseInt(match[1], 10);
@@ -315,18 +281,35 @@
 		return date.toLocaleDateString();
 	}
 
-	function openFeaturedEditor() {
+	async function toggleFeaturedEditor() {
+		if (showPinFeatured) {
+			await closeFeaturedEditor();
+			return;
+		}
 		featType = data.featured?.type ?? 'album';
 		featTitle = data.featured?.title ?? '';
 		featSubtitle = data.featured?.subtitle ?? '';
 		featError = null;
 		showPinFeatured = true;
+		await tick();
+		if (showPinFeatured && featTypeEl?.isConnected) {
+			featTypeEl.focus();
+		}
+	}
+
+	async function closeFeaturedEditor() {
+		showPinFeatured = false;
+		await tick();
+		if (featuredTriggerEl?.isConnected) {
+			featuredTriggerEl.focus();
+		}
 	}
 
 	async function saveFeatured(clear = false) {
 		if (featAction !== null) return;
 		featAction = clear ? 'clear' : 'save';
 		featError = null;
+		let saved = false;
 		try {
 			const res = await fetch('/api/settings/featured', {
 				method: 'POST',
@@ -346,11 +329,19 @@
 				return;
 			}
 			showPinFeatured = false;
+			saved = true;
 			await invalidateAll();
 		} catch (err) {
 			featError = err instanceof Error ? err.message : 'Network error';
 		} finally {
 			featAction = null;
+		}
+
+		if (saved) {
+			await tick();
+			if (featuredTriggerEl?.isConnected) {
+				featuredTriggerEl.focus();
+			}
 		}
 	}
 
@@ -489,7 +480,9 @@
 		if (removingRotationId === id) return;
 		removingRotationId = id;
 		rotMsg = null;
-		const item = data.rotation.find((entry) => entry.id === id);
+		const deletedIndex = data.rotation.findIndex((entry) => entry.id === id);
+		const item = deletedIndex >= 0 ? data.rotation[deletedIndex] : undefined;
+		let removed = false;
 		try {
 			const res = await fetch('/api/rotation', {
 				method: 'DELETE',
@@ -507,6 +500,7 @@
 				: 'Removed album from rotation.';
 			rotMsg = { text: msg, isError: false };
 			announcePolite(msg);
+			removed = true;
 			await invalidateAll();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : 'Network error';
@@ -516,6 +510,15 @@
 			if (removingRotationId === id) {
 				removingRotationId = null;
 			}
+		}
+
+		if (removed) {
+			await focusAfterRemoval({
+				remainingIds: data.rotation.map((entry) => entry.id),
+				deletedIndex,
+				registry: rotationRemoveEls,
+				fallback: rotationHeadingEl
+			});
 		}
 	}
 </script>
@@ -611,8 +614,11 @@
 				{#if data.isOwner}
 					<div class="mt-3 flex flex-wrap items-center justify-start gap-2 sm:justify-end">
 						<button
+							bind:this={featuredTriggerEl}
 							type="button"
-							onclick={openFeaturedEditor}
+							aria-expanded={showPinFeatured}
+							aria-controls="featured-pick-panel"
+							onclick={() => void toggleFeaturedEditor()}
 							class="fs-btn-ghost !px-2.5 !py-1 !text-xs"
 						>
 							{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
@@ -674,10 +680,15 @@
 		{/if}
 
 		{#if showPinFeatured && data.isOwner}
-			<div class="mt-5 border-t border-[var(--fs-line)] pt-5">
+			<div id="featured-pick-panel" class="mt-5 border-t border-[var(--fs-line)] pt-5">
 				<div class="grid items-end gap-3 sm:grid-cols-12">
 					<FormField id="feat-type" label="Featured type" class="sm:col-span-2">
-						<select id="feat-type" bind:value={featType} class="fs-input w-full">
+						<select
+							id="feat-type"
+							bind:this={featTypeEl}
+							bind:value={featType}
+							class="fs-input w-full"
+						>
 							<option value="album">Album</option>
 							<option value="track">Track</option>
 							<option value="artist">Artist</option>
@@ -728,13 +739,7 @@
 							Clear pick
 						</ActionButton>
 					{/if}
-					<button
-						type="button"
-						onclick={() => {
-							showPinFeatured = false;
-						}}
-						class="fs-btn-ghost"
-					>
+					<button type="button" onclick={() => void closeFeaturedEditor()} class="fs-btn-ghost">
 						Cancel
 					</button>
 				</div>
@@ -1004,7 +1009,7 @@
 		<section class="mt-12">
 			<div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
 				<div>
-					<h2 class="fs-h2">Current rotation</h2>
+					<h2 bind:this={rotationHeadingEl} tabindex="-1" class="fs-h2">Current rotation</h2>
 					<p class="fs-meta mt-0.5 max-w-[65ch] text-[var(--fs-muted)]">
 						Curated public record shelf (up to 10 albums) showing what you're spinning right now.
 					</p>
@@ -1031,6 +1036,7 @@
 							{/if}
 							{#if data.isOwner}
 								<ActionButton
+									{@attach rotationRemoveEls.attach(item.id)}
 									type="button"
 									pending={removingRotationId === item.id}
 									pendingLabel="Removing…"
@@ -1191,7 +1197,7 @@
 					name="from"
 					type="date"
 					value={data.filters.from}
-					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
 				/>
 			</div>
 			<div
@@ -1203,7 +1209,7 @@
 					name="to"
 					type="date"
 					value={data.filters.to}
-					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+					class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
 				/>
 			</div>
 			<div class="ml-auto flex items-center gap-2.5 lg:ml-0">
@@ -1408,17 +1414,12 @@
 														}
 
 														if (focusMode === 'deleted') {
-															await tick();
-															const nextId = getNextDeleteFocusId(
-																data.stats.recentScrobbles,
-																deletedIndex
-															);
-															const nextBtn = nextId ? deleteButtonEls.get(nextId) : undefined;
-															if (nextBtn) {
-																nextBtn.focus();
-															} else {
-																recentSpinsHeadingEl?.focus();
-															}
+															await focusAfterRemoval({
+																remainingIds: data.stats.recentScrobbles.map((entry) => entry.id),
+																deletedIndex,
+																registry: deleteButtonEls,
+																fallback: recentSpinsHeadingEl
+															});
 														} else if (focusMode === 'failed') {
 															await tick();
 															if (confirmDeleteId === deletedId) {
@@ -1660,6 +1661,7 @@
 				<form
 					method="GET"
 					action={profileBasePath}
+					onsubmit={handleJumpDateSubmit}
 					class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[var(--fs-surface-raised)] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
 				>
 					{#if data.period !== '7d' || page.url.searchParams.has('period')}
@@ -1684,12 +1686,9 @@
 						value={data.filters.jumpDate}
 						min={oldestDateStr}
 						max={todayDateStr}
-						onchange={handleJumpDateChange}
-						class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)] focus:outline-none"
+						class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
 					/>
-					<noscript>
-						<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
-					</noscript>
+					<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
 				</form>
 
 				<div class="flex items-center gap-2.5">
