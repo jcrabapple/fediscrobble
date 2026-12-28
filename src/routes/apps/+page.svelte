@@ -44,7 +44,7 @@
 				'1-click Fediverse browser sign-in (PKCE) plus persistent offline retry queue'
 			],
 			primaryHref: 'https://github.com/jcrabapple/fediscrobble-desktop/releases',
-			primaryLabel: 'Download desktop app',
+			primaryLabel: 'Download app',
 			repoHref: 'https://github.com/jcrabapple/fediscrobble-desktop'
 		}
 	] as const;
@@ -207,7 +207,7 @@
 							href={app.primaryHref}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="fs-btn-primary text-sm"
+							class="fs-btn-primary text-sm whitespace-nowrap"
 						>
 							{app.primaryLabel}
 							<span aria-hidden="true">↗</span>
@@ -216,7 +216,7 @@
 							href={app.repoHref}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="fs-btn-ghost text-sm"
+							class="fs-btn-ghost text-sm whitespace-nowrap"
 						>
 							GitHub
 							<span aria-hidden="true">↗</span>
