@@ -43,6 +43,7 @@ const VISIBLE_ENTITY_SCOPES: ScrobbleVisibility[] = ['public', 'unlisted'];
 const ENTITY_META_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const ENTITY_META_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const ENTITY_META_TIMEOUT_MS = 2500;
+const MAX_PENDING_ENTITY_METADATA_LOOKUPS = 150;
 
 const VALID_ENTITY_PERIODS = new Set<string>(STATS_PERIODS.map((p) => p.value));
 
@@ -193,6 +194,7 @@ async function fetchWikipediaSummary(
 	summary: string | null;
 	summaryUrl: string | null;
 	imageUrl: string | null;
+	transientError: boolean;
 }> {
 	const apiUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
 	const res = await safePublicFetch(apiUrl, {
@@ -202,8 +204,11 @@ async function fetchWikipediaSummary(
 		},
 		signal
 	});
+	if (res.status === 429 || res.status >= 500) {
+		return { summary: null, summaryUrl: null, imageUrl: null, transientError: true };
+	}
 	if (!res.ok) {
-		return { summary: null, summaryUrl: null, imageUrl: null };
+		return { summary: null, summaryUrl: null, imageUrl: null, transientError: false };
 	}
 	const data = await readBoundedJson<{
 		type?: string;
@@ -214,7 +219,7 @@ async function fetchWikipediaSummary(
 	}>(res, 256_000);
 
 	if (data.type === 'disambiguation') {
-		return { summary: null, summaryUrl: null, imageUrl: null };
+		return { summary: null, summaryUrl: null, imageUrl: null, transientError: false };
 	}
 
 	const summary = data.extract ? stripHtmlTags(data.extract, 1200) : null;
@@ -226,7 +231,48 @@ async function fetchWikipediaSummary(
 	return {
 		summary: summary && summary.length > 0 ? summary : null,
 		summaryUrl,
-		imageUrl
+		imageUrl,
+		transientError: false
+	};
+}
+
+interface EntityMetadataLookupParams {
+	entityType: 'artist' | 'album' | 'track';
+	normalizedKey: string;
+	displayName: string;
+	secondaryName?: string;
+	mbid?: string | null;
+}
+
+interface UpstreamEntityMetaResult {
+	meta: ResolvedEntityMeta;
+	transientError: boolean;
+}
+
+function createEmptyEntityMeta(mbid?: string | null): ResolvedEntityMeta {
+	return {
+		mbid: mbid?.trim() || null,
+		summary: null,
+		summarySource: null,
+		summaryUrl: null,
+		imageUrl: null,
+		externalUrls: {},
+		mbTags: []
+	};
+}
+
+function mapEntityMetadataRow(row: typeof entityMetadata.$inferSelect): ResolvedEntityMeta {
+	return {
+		mbid: row.mbid,
+		summary: row.summary ? stripHtmlTags(row.summary, 1200) : null,
+		summarySource:
+			row.summarySource === 'wikipedia' || row.summarySource === 'musicbrainz'
+				? row.summarySource
+				: null,
+		summaryUrl: sanitizeHttpsUrl(row.summaryUrl),
+		imageUrl: normalizeArtworkUrl(row.imageUrl),
+		externalUrls: parseExternalUrls(row.externalUrlsJson),
+		mbTags: parseMbTags(row.mbTagsJson)
 	};
 }
 
@@ -235,28 +281,33 @@ async function fetchEntityMetadataFromUpstream(params: {
 	displayName: string;
 	secondaryName?: string;
 	mbid?: string | null;
-}): Promise<ResolvedEntityMeta> {
+}): Promise<UpstreamEntityMetaResult> {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), ENTITY_META_TIMEOUT_MS);
+	let resolveTimeout!: (result: UpstreamEntityMetaResult) => void;
+
+	const timeoutPromise = new Promise<UpstreamEntityMetaResult>((resolve) => {
+		resolveTimeout = resolve;
+	});
+
+	const timer = setTimeout(() => {
+		controller.abort();
+		resolveTimeout({
+			meta: createEmptyEntityMeta(params.mbid),
+			transientError: true
+		});
+	}, ENTITY_META_TIMEOUT_MS);
 
 	try {
-		const run = async (): Promise<ResolvedEntityMeta> => {
+		const run = async (): Promise<UpstreamEntityMetaResult> => {
 			let resolvedMbid = params.mbid?.trim() || null;
 			let relations: MusicBrainzUrlRelation[] = [];
 			let mbTags: string[] = [];
+			let transientError = false;
 
 			if (!resolvedMbid && params.entityType === 'artist') {
-				await waitMusicBrainzRateLimit();
+				await waitMusicBrainzRateLimit(controller.signal);
 				if (controller.signal.aborted) {
-					return {
-						mbid: null,
-						summary: null,
-						summarySource: null,
-						summaryUrl: null,
-						imageUrl: null,
-						externalUrls: {},
-						mbTags: []
-					};
+					return { meta: createEmptyEntityMeta(params.mbid), transientError: true };
 				}
 				const escaped = params.displayName.replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim();
 				const searchUrl = `https://musicbrainz.org/ws/2/artist/?query=${encodeURIComponent(`artist:"${escaped}"`)}&fmt=json&limit=3`;
@@ -264,6 +315,9 @@ async function fetchEntityMetadataFromUpstream(params: {
 					headers: { 'User-Agent': ARTWORK_USER_AGENT, Accept: 'application/json' },
 					signal: controller.signal
 				});
+				if (searchRes.status === 429 || searchRes.status >= 500) {
+					return { meta: createEmptyEntityMeta(params.mbid), transientError: true };
+				}
 				if (searchRes.ok) {
 					const payload = await readBoundedJson<{
 						artists?: Array<{
@@ -285,31 +339,34 @@ async function fetchEntityMetadataFromUpstream(params: {
 			}
 
 			if (resolvedMbid) {
-				await waitMusicBrainzRateLimit();
-				if (!controller.signal.aborted) {
-					const mbEndpoint =
-						params.entityType === 'artist'
-							? 'artist'
-							: params.entityType === 'album'
-								? 'release-group'
-								: 'recording';
-					const detailUrl = `https://musicbrainz.org/ws/2/${mbEndpoint}/${encodeURIComponent(resolvedMbid)}?inc=url-rels+tags&fmt=json`;
-					const detailRes = await safePublicFetch(detailUrl, {
-						headers: { 'User-Agent': ARTWORK_USER_AGENT, Accept: 'application/json' },
-						signal: controller.signal
-					});
-					if (detailRes.ok) {
-						const detail = await readBoundedJson<{
-							relations?: MusicBrainzUrlRelation[];
-							tags?: MusicBrainzTagItem[];
-						}>(detailRes, 512_000);
-						if (Array.isArray(detail.relations)) {
-							relations = detail.relations;
-						}
-						const extractedTags = extractTopTags(detail.tags);
-						if (extractedTags.length > 0) {
-							mbTags = extractedTags;
-						}
+				await waitMusicBrainzRateLimit(controller.signal);
+				if (controller.signal.aborted) {
+					return { meta: createEmptyEntityMeta(params.mbid), transientError: true };
+				}
+				const mbEndpoint =
+					params.entityType === 'artist'
+						? 'artist'
+						: params.entityType === 'album'
+							? 'release-group'
+							: 'recording';
+				const detailUrl = `https://musicbrainz.org/ws/2/${mbEndpoint}/${encodeURIComponent(resolvedMbid)}?inc=url-rels+tags&fmt=json`;
+				const detailRes = await safePublicFetch(detailUrl, {
+					headers: { 'User-Agent': ARTWORK_USER_AGENT, Accept: 'application/json' },
+					signal: controller.signal
+				});
+				if (detailRes.status === 429 || detailRes.status >= 500) {
+					transientError = true;
+				} else if (detailRes.ok) {
+					const detail = await readBoundedJson<{
+						relations?: MusicBrainzUrlRelation[];
+						tags?: MusicBrainzTagItem[];
+					}>(detailRes, 512_000);
+					if (Array.isArray(detail.relations)) {
+						relations = detail.relations;
+					}
+					const extractedTags = extractTopTags(detail.tags);
+					if (extractedTags.length > 0) {
+						mbTags = extractedTags;
 					}
 				}
 			}
@@ -321,111 +378,69 @@ async function fetchEntityMetadataFromUpstream(params: {
 			let summaryUrl: string | null = null;
 			let imageUrl: string | null = null;
 
-			if (wikiMatch && !controller.signal.aborted) {
+			if (wikiMatch && !transientError) {
+				if (controller.signal.aborted) {
+					return { meta: createEmptyEntityMeta(params.mbid), transientError: true };
+				}
 				const wiki = await fetchWikipediaSummary(wikiMatch.title, controller.signal);
-				summary = wiki.summary;
-				summaryUrl = wiki.summaryUrl ?? wikiMatch.wikiUrl;
-				imageUrl = wiki.imageUrl;
-				if (summary) {
-					summarySource = 'wikipedia';
+				if (wiki.transientError) {
+					transientError = true;
+				} else {
+					summary = wiki.summary;
+					summaryUrl = wiki.summaryUrl ?? wikiMatch.wikiUrl;
+					imageUrl = wiki.imageUrl;
+					if (summary) {
+						summarySource = 'wikipedia';
+					}
 				}
 			}
 
+			if (controller.signal.aborted) {
+				transientError = true;
+			}
+
 			return {
-				mbid: resolvedMbid,
-				summary,
-				summarySource,
-				summaryUrl,
-				imageUrl,
-				externalUrls,
-				mbTags
+				meta: {
+					mbid: resolvedMbid,
+					summary,
+					summarySource,
+					summaryUrl,
+					imageUrl,
+					externalUrls,
+					mbTags
+				},
+				transientError
 			};
 		};
-
-		const timeoutPromise = new Promise<ResolvedEntityMeta>((resolve) => {
-			setTimeout(() => {
-				resolve({
-					mbid: params.mbid?.trim() || null,
-					summary: null,
-					summarySource: null,
-					summaryUrl: null,
-					imageUrl: null,
-					externalUrls: {},
-					mbTags: []
-				});
-			}, ENTITY_META_TIMEOUT_MS);
-		});
 
 		return await Promise.race([run(), timeoutPromise]);
 	} catch {
 		return {
-			mbid: params.mbid?.trim() || null,
-			summary: null,
-			summarySource: null,
-			summaryUrl: null,
-			imageUrl: null,
-			externalUrls: {},
-			mbTags: []
+			meta: createEmptyEntityMeta(params.mbid),
+			transientError: true
 		};
 	} finally {
 		clearTimeout(timer);
 	}
 }
 
-export async function resolveCachedEntityMetadata(params: {
-	entityType: 'artist' | 'album' | 'track';
-	normalizedKey: string;
-	displayName: string;
-	secondaryName?: string;
-	mbid?: string | null;
-}): Promise<ResolvedEntityMeta | null> {
-	if (!params.normalizedKey) return null;
+const inFlightEntityMetadata = new Map<string, Promise<ResolvedEntityMeta | null>>();
+const queuedEntityMetadataKeys = new Set<string>();
+const pendingEntityMetadataQueue: Array<{ key: string; params: EntityMetadataLookupParams }> = [];
+let entityMetadataDrainPromise: Promise<void> | null = null;
 
-	const now = new Date();
-	const [cached] = await db
-		.select()
-		.from(entityMetadata)
-		.where(
-			and(
-				eq(entityMetadata.entityType, params.entityType),
-				eq(entityMetadata.normalizedKey, params.normalizedKey)
-			)
-		)
-		.limit(1);
+function entityMetadataCacheKey(
+	entityType: 'artist' | 'album' | 'track',
+	normalizedKey: string
+): string {
+	return `${entityType}:${normalizedKey}`;
+}
 
-	if (cached && cached.expiresAt.getTime() > now.getTime()) {
-		return {
-			mbid: cached.mbid,
-			summary: cached.summary ? stripHtmlTags(cached.summary, 1200) : null,
-			summarySource:
-				cached.summarySource === 'wikipedia' || cached.summarySource === 'musicbrainz'
-					? cached.summarySource
-					: null,
-			summaryUrl: sanitizeHttpsUrl(cached.summaryUrl),
-			imageUrl: normalizeArtworkUrl(cached.imageUrl),
-			externalUrls: parseExternalUrls(cached.externalUrlsJson),
-			mbTags: parseMbTags(cached.mbTagsJson)
-		};
-	}
-
-	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
-		return cached
-			? {
-					mbid: cached.mbid,
-					summary: cached.summary ? stripHtmlTags(cached.summary, 1200) : null,
-					summarySource:
-						cached.summarySource === 'wikipedia' || cached.summarySource === 'musicbrainz'
-							? cached.summarySource
-							: null,
-					summaryUrl: sanitizeHttpsUrl(cached.summaryUrl),
-					imageUrl: normalizeArtworkUrl(cached.imageUrl),
-					externalUrls: parseExternalUrls(cached.externalUrlsJson),
-					mbTags: parseMbTags(cached.mbTagsJson)
-				}
-			: null;
-	}
-
-	const fetched = await fetchEntityMetadataFromUpstream(params);
+async function persistEntityMetadata(
+	params: EntityMetadataLookupParams,
+	fetched: ResolvedEntityMeta,
+	now: Date
+): Promise<void> {
 	const isHit = Boolean(
 		fetched.summary || fetched.imageUrl || fetched.mbid || fetched.mbTags.length > 0
 	);
@@ -466,8 +481,157 @@ export async function resolveCachedEntityMetadata(params: {
 				expiresAt
 			}
 		});
+}
 
-	return fetched;
+function refreshEntityMetadata(
+	params: EntityMetadataLookupParams,
+	fallbackMeta: ResolvedEntityMeta | null = null
+): Promise<ResolvedEntityMeta | null> {
+	const cacheKey = entityMetadataCacheKey(params.entityType, params.normalizedKey);
+	const existing = inFlightEntityMetadata.get(cacheKey);
+	if (existing) return existing;
+
+	const job = (async (): Promise<ResolvedEntityMeta | null> => {
+		const result = await fetchEntityMetadataFromUpstream(params);
+		if (result.transientError) {
+			return fallbackMeta;
+		}
+		await persistEntityMetadata(params, result.meta, new Date());
+		return result.meta;
+	})().finally(() => {
+		inFlightEntityMetadata.delete(cacheKey);
+	});
+
+	inFlightEntityMetadata.set(cacheKey, job);
+	return job;
+}
+
+function startEntityMetadataQueueDrain(): void {
+	if (entityMetadataDrainPromise) return;
+	entityMetadataDrainPromise = (async () => {
+		try {
+			while (pendingEntityMetadataQueue.length > 0) {
+				const item = pendingEntityMetadataQueue.shift()!;
+				queuedEntityMetadataKeys.delete(item.key);
+				if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
+					continue;
+				}
+				if (inFlightEntityMetadata.has(item.key)) {
+					continue;
+				}
+				try {
+					await refreshEntityMetadata(item.params);
+				} catch {
+					// Background refresh errors are non-fatal
+				}
+			}
+		} finally {
+			entityMetadataDrainPromise = null;
+			if (pendingEntityMetadataQueue.length > 0) {
+				startEntityMetadataQueueDrain();
+			}
+		}
+	})();
+}
+
+export function queueEntityMetadataRefresh(params: EntityMetadataLookupParams): boolean {
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') return false;
+	if (!params.normalizedKey) return false;
+
+	const cacheKey = entityMetadataCacheKey(params.entityType, params.normalizedKey);
+	if (inFlightEntityMetadata.has(cacheKey) || queuedEntityMetadataKeys.has(cacheKey)) {
+		return false;
+	}
+	if (
+		inFlightEntityMetadata.size + pendingEntityMetadataQueue.length >=
+		MAX_PENDING_ENTITY_METADATA_LOOKUPS
+	) {
+		return false;
+	}
+
+	queuedEntityMetadataKeys.add(cacheKey);
+	pendingEntityMetadataQueue.push({ key: cacheKey, params });
+	startEntityMetadataQueueDrain();
+	return true;
+}
+
+export async function waitForPendingEntityMetadataRefreshesForTest(): Promise<void> {
+	while (
+		entityMetadataDrainPromise ||
+		pendingEntityMetadataQueue.length > 0 ||
+		inFlightEntityMetadata.size > 0
+	) {
+		const pending: Promise<unknown>[] = [];
+		if (entityMetadataDrainPromise) pending.push(entityMetadataDrainPromise);
+		for (const p of inFlightEntityMetadata.values()) {
+			pending.push(p);
+		}
+		if (pending.length === 0) break;
+		await Promise.allSettled(pending);
+	}
+}
+
+export async function getCachedEntityMetadataOrQueueRefresh(
+	params: EntityMetadataLookupParams
+): Promise<ResolvedEntityMeta | null> {
+	if (!params.normalizedKey) return null;
+
+	const now = new Date();
+	const [cached] = await db
+		.select()
+		.from(entityMetadata)
+		.where(
+			and(
+				eq(entityMetadata.entityType, params.entityType),
+				eq(entityMetadata.normalizedKey, params.normalizedKey)
+			)
+		)
+		.limit(1);
+
+	if (cached && cached.expiresAt.getTime() > now.getTime()) {
+		return mapEntityMetadataRow(cached);
+	}
+
+	queueEntityMetadataRefresh({
+		...params,
+		mbid: params.mbid ?? cached?.mbid ?? null
+	});
+	return cached ? mapEntityMetadataRow(cached) : null;
+}
+
+export async function resolveCachedEntityMetadata(
+	params: EntityMetadataLookupParams
+): Promise<ResolvedEntityMeta | null> {
+	if (!params.normalizedKey) return null;
+
+	const now = new Date();
+	const [cached] = await db
+		.select()
+		.from(entityMetadata)
+		.where(
+			and(
+				eq(entityMetadata.entityType, params.entityType),
+				eq(entityMetadata.normalizedKey, params.normalizedKey)
+			)
+		)
+		.limit(1);
+
+	const mappedCached = cached ? mapEntityMetadataRow(cached) : null;
+	if (cached && cached.expiresAt.getTime() > now.getTime()) {
+		return mappedCached;
+	}
+
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
+		return mappedCached;
+	}
+
+	return refreshEntityMetadata(
+		{
+			...params,
+			mbid: params.mbid ?? cached?.mbid ?? null
+		},
+		mappedCached
+	);
 }
 
 export interface EntityListenerItem {
@@ -767,7 +931,7 @@ export async function getArtistEntityInfo(
 		queueMissingArtworkLookups(missingIds, 5);
 	}
 
-	const meta = await resolveCachedEntityMetadata({
+	const meta = await getCachedEntityMetadataOrQueueRefresh({
 		entityType: 'artist',
 		normalizedKey: normArtistKey || decodedArtist.toLowerCase(),
 		displayName: canonicalArtist
@@ -1021,7 +1185,7 @@ export async function getAlbumEntityInfo(
 		}
 	}
 
-	const meta = await resolveCachedEntityMetadata({
+	const meta = await getCachedEntityMetadataOrQueueRefresh({
 		entityType: 'album',
 		normalizedKey: normAlbumKey,
 		displayName: canonicalAlbum,
@@ -1275,7 +1439,7 @@ export async function getTrackEntityInfo(
 		queueMissingArtworkLookups([topAlbumRow.releaseId], 1);
 	}
 
-	const meta = await resolveCachedEntityMetadata({
+	const meta = await getCachedEntityMetadataOrQueueRefresh({
 		entityType: 'track',
 		normalizedKey: normTrackKey,
 		displayName: canonicalRow.trackName,
