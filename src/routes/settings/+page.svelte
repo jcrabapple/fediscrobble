@@ -7,6 +7,7 @@
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
+	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
 	import { STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
@@ -655,16 +656,10 @@
 							</div>
 						</div>
 
-						{#if privacyStatus}
-							<p
-								role={privacyStatus.isError ? 'alert' : 'status'}
-								class="fs-meta {privacyStatus.isError
-									? 'text-[var(--fs-danger)]'
-									: 'text-[var(--fs-accent)]'}"
-							>
-								{privacyStatus.text}
-							</p>
-						{/if}
+						<StatusBanner
+							message={privacyStatus?.text}
+							tone={privacyStatus?.isError ? 'error' : 'success'}
+						/>
 					</div>
 				</div>
 
@@ -689,16 +684,11 @@
 							Sync from {data.account.instanceDomain}
 						</ActionButton>
 					</div>
-					{#if syncStatus}
-						<p
-							role={syncStatus.isError ? 'alert' : 'status'}
-							class="fs-meta mt-3 {syncStatus.isError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{syncStatus.text}
-						</p>
-					{/if}
+					<StatusBanner
+						message={syncStatus?.text}
+						tone={syncStatus?.isError ? 'error' : 'success'}
+						class="mt-3"
+					/>
 				</div>
 			</section>
 
@@ -756,16 +746,11 @@
 					</ActionButton>
 				</div>
 
-				{#if tokenStatus}
-					<p
-						role={tokenStatus.isError ? 'alert' : 'status'}
-						class="fs-meta mt-3 {tokenStatus.isError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{tokenStatus.text}
-					</p>
-				{/if}
+				<StatusBanner
+					message={tokenStatus?.text}
+					tone={tokenStatus?.isError ? 'error' : 'success'}
+					class="mt-3"
+				/>
 
 				{#if generatedToken}
 					{@const plexWebhookUrl = `${data.publicOrigin}/api/webhooks/plex?token=${generatedToken}`}
@@ -949,16 +934,11 @@
 						</a>
 						<!-- eslint-enable svelte/no-navigation-without-resolve -->
 					</div>
-					{#if collageStatus}
-						<p
-							role={collageStatus.isError ? 'alert' : 'status'}
-							class="fs-meta mt-3 {collageStatus.isError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{collageStatus.text}
-						</p>
-					{/if}
+					<StatusBanner
+						message={collageStatus?.text}
+						tone={collageStatus?.isError ? 'error' : 'success'}
+						class="mt-3"
+					/>
 				</div>
 
 				<div class="border-t border-[var(--fs-line)] pt-5">
@@ -1003,16 +983,11 @@
 							</ActionButton>
 						</div>
 					</div>
-					{#if digestStatus}
-						<p
-							role={digestStatus.isError ? 'alert' : 'status'}
-							class="fs-meta mt-2.5 {digestStatus.isError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{digestStatus.text}
-						</p>
-					{/if}
+					<StatusBanner
+						message={digestStatus?.text}
+						tone={digestStatus?.isError ? 'error' : 'success'}
+						class="mt-2.5"
+					/>
 				</div>
 			</div>
 		</div>
@@ -1304,16 +1279,11 @@
 						Last error: {data.atprotoMirror.lastError}
 					</p>
 				{/if}
-				{#if atStatus}
-					<p
-						role={atStatus.isError ? 'alert' : 'status'}
-						class="fs-meta mt-2.5 {atStatus.isError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{atStatus.text}
-					</p>
-				{/if}
+				<StatusBanner
+					message={atStatus?.text}
+					tone={atStatus?.isError ? 'error' : 'success'}
+					class="mt-2.5"
+				/>
 
 				<details
 					class="fs-meta mt-4 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
@@ -1401,16 +1371,11 @@
 							Cancel move redirect
 						</ActionButton>
 					{/if}
-					{#if migrationStatus}
-						<p
-							role={migrationStatus.isError ? 'alert' : 'status'}
-							class="fs-meta mt-2 {migrationStatus.isError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{migrationStatus.text}
-						</p>
-					{/if}
+					<StatusBanner
+						message={migrationStatus?.text}
+						tone={migrationStatus?.isError ? 'error' : 'success'}
+						class="mt-2"
+					/>
 				</div>
 
 				<details

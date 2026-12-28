@@ -9,6 +9,7 @@
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
+	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { formatScrobbleSource } from '#lib/format-source';
@@ -85,7 +86,6 @@
 		closeManualScrobble();
 		const msg = `Logged ${payload.trackName} by ${payload.artistName}.`;
 		spinActionStatus = { text: msg, isError: false };
-		announcePolite(msg);
 		await invalidateAll();
 	}
 
@@ -545,16 +545,12 @@
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
-	{#if shareStatus}
-		<div
-			role={shareStatus.isError ? 'alert' : 'status'}
-			class="fs-meta mb-5 rounded-xl border bg-[var(--fs-surface)] px-4 py-3 {shareStatus.isError
-				? 'border-[var(--fs-danger)]/50 text-[var(--fs-danger)]'
-				: 'border-[var(--fs-accent)]/40 text-[var(--fs-accent)]'}"
-		>
-			{shareStatus.text}
-		</div>
-	{/if}
+	<StatusBanner
+		message={shareStatus?.text}
+		tone={shareStatus?.isError ? 'error' : 'success'}
+		variant="box"
+		class="mb-5 !py-3"
+	/>
 
 	<!-- Listener Profile Header -->
 	<section class="fs-panel-warm p-6 sm:p-8">
@@ -1140,14 +1136,12 @@
 		</div>
 
 		{#if spinActionStatus}
-			<div
-				role={spinActionStatus.isError ? 'alert' : 'status'}
-				class="fs-meta mb-4 rounded-xl border bg-[var(--fs-surface)] px-4 py-2.5 {spinActionStatus.isError
-					? 'border-[var(--fs-danger)]/50 text-[var(--fs-danger)]'
-					: 'border-[var(--fs-accent)]/40 text-[var(--fs-accent)]'}"
-			>
-				{spinActionStatus.text}
-			</div>
+			<StatusBanner
+				message={spinActionStatus.text}
+				tone={spinActionStatus.isError ? 'error' : 'success'}
+				variant="box"
+				class="mb-4"
+			/>
 		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble' && !(form.action === 'editScrobble' && editingId)}
 			<div
 				role="alert"
@@ -1329,7 +1323,6 @@
 																(result.data as { error?: string } | undefined)?.error ??
 																'Could not update loved track.';
 															spinActionStatus = { text: msg, isError: true };
-															announceAssertive(msg);
 														}
 													} finally {
 														lovingKey = null;
@@ -1405,14 +1398,12 @@
 																confirmDeleteId = null;
 																const msg = `Deleted ${item.trackName} by ${item.artistName} from listening history.`;
 																spinActionStatus = { text: msg, isError: false };
-																announcePolite(msg);
 																focusMode = 'deleted';
 															} else if (result.type === 'failure') {
 																const msg =
 																	(result.data as { error?: string } | undefined)?.error ??
 																	'Could not delete scrobble.';
 																spinActionStatus = { text: msg, isError: true };
-																announceAssertive(msg);
 																focusMode = 'failed';
 															}
 														} finally {
@@ -1509,7 +1500,6 @@
 													editError = null;
 													const msg = `Updated ${updatedTrack} by ${updatedArtist}.`;
 													spinActionStatus = { text: msg, isError: false };
-													announcePolite(msg);
 													focusTarget = 'edit-btn';
 												} else if (result.type === 'failure') {
 													const msg =

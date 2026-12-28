@@ -4,6 +4,7 @@
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -487,16 +488,11 @@
 							? 'Approve or decline pending requests to control who sees your followers-only spins.'
 							: 'Listeners following your spins across the fediverse.'}
 					</p>
-					{#if followerMsg}
-						<p
-							role={followerIsError ? 'alert' : 'status'}
-							class="fs-meta mt-2.5 {followerIsError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{followerMsg}
-						</p>
-					{/if}
+					<StatusBanner
+						message={followerMsg}
+						tone={followerIsError ? 'error' : 'success'}
+						class="mt-2.5"
+					/>
 
 					{#if pendingCount > 0}
 						{#if followerCount > 0}
@@ -667,16 +663,11 @@
 						Follow
 					</ActionButton>
 				</form>
-				{#if followMsg}
-					<p
-						role={followIsError ? 'alert' : 'status'}
-						class="fs-meta mt-2.5 {followIsError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{followMsg}
-					</p>
-				{/if}
+				<StatusBanner
+					message={followMsg}
+					tone={followIsError ? 'error' : 'success'}
+					class="mt-2.5"
+				/>
 
 				{#if data.feed.following.length > 0}
 					<ul class="mt-5 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">
@@ -768,16 +759,11 @@
 						Pull plays
 					</ActionButton>
 				</form>
-				{#if atprotoMsg}
-					<p
-						role={atprotoIsError ? 'alert' : 'status'}
-						class="fs-meta mt-2.5 {atprotoIsError
-							? 'text-[var(--fs-danger)]'
-							: 'text-[var(--fs-accent)]'}"
-					>
-						{atprotoMsg}
-					</p>
-				{/if}
+				<StatusBanner
+					message={atprotoMsg}
+					tone={atprotoIsError ? 'error' : 'success'}
+					class="mt-2.5"
+				/>
 			</section>
 
 			{#if data.user.isAdmin}
@@ -806,16 +792,11 @@
 							Subscribe
 						</ActionButton>
 					</form>
-					{#if relayMsg}
-						<p
-							role={relayIsError ? 'alert' : 'status'}
-							class="fs-meta mt-2.5 {relayIsError
-								? 'text-[var(--fs-danger)]'
-								: 'text-[var(--fs-accent)]'}"
-						>
-							{relayMsg}
-						</p>
-					{/if}
+					<StatusBanner
+						message={relayMsg}
+						tone={relayIsError ? 'error' : 'success'}
+						class="mt-2.5"
+					/>
 
 					{#if data.feed.relays.length > 0}
 						<ul class="mt-4 divide-y divide-[var(--fs-line)] border-t border-[var(--fs-line)]">

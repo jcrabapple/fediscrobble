@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { announcePolite, announcer, resetAnnouncer } from './announcer.svelte.ts';
 import HistoryImporter from './components/HistoryImporter.svelte';
 import {
+	announceImportStateTransition,
 	formatImportReadinessAnnouncement,
+	formatImportStateAnnouncement,
 	IMPORT_SOURCE_TABS,
 	resolveImportTabKeydown
 } from './history-importer-a11y';
@@ -82,6 +84,66 @@ describe('formatImportReadinessAnnouncement', () => {
 		announcePolite(message);
 		vi.advanceTimersByTime(25);
 		expect(announcer.polite).toBe('Ready: 500 valid plays in 1 batch, 2 skipped.');
+	});
+});
+
+describe('HistoryImporter state transition announcements', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		resetAnnouncer();
+	});
+
+	afterEach(() => {
+		resetAnnouncer();
+		vi.useRealTimers();
+	});
+
+	it('announces parsing, running, cancelled, and completed transitions politely', () => {
+		expect(announceImportStateTransition('parsing')).toBe('Parsing archive files.');
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('Parsing archive files.');
+
+		expect(announceImportStateTransition('running', { mode: 'files' })).toBe(
+			'Importing archive listening history.'
+		);
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('Importing archive listening history.');
+
+		expect(announceImportStateTransition('running', { mode: 'api' })).toBe(
+			'Importing Last.fm listening history.'
+		);
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('Importing Last.fm listening history.');
+
+		expect(
+			announceImportStateTransition('cancelled', {
+				detail: 'Import cancelled after 1 of 3 batches. 500 plays were saved.'
+			})
+		).toBe('Import cancelled after 1 of 3 batches. 500 plays were saved.');
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('Import cancelled after 1 of 3 batches. 500 plays were saved.');
+
+		expect(
+			announceImportStateTransition('completed', {
+				detail: 'Finished importing 1,200 plays (0 duplicates, 0 skipped).'
+			})
+		).toBe('Finished importing 1,200 plays (0 duplicates, 0 skipped).');
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('Finished importing 1,200 plays (0 duplicates, 0 skipped).');
+		expect(announcer.assertive).toBe('');
+	});
+
+	it('announces paused error transitions assertively and ignores idle state', () => {
+		expect(formatImportStateAnnouncement('idle')).toBeNull();
+		expect(announceImportStateTransition('idle')).toBe('');
+		vi.advanceTimersByTime(25);
+		expect(announcer.polite).toBe('');
+		expect(announcer.assertive).toBe('');
+
+		const pauseMsg = 'Batch 2 failed (500): Server error. Click Retry to resume from this batch.';
+		expect(announceImportStateTransition('paused', { detail: pauseMsg })).toBe(pauseMsg);
+		vi.advanceTimersByTime(25);
+		expect(announcer.assertive).toBe(pauseMsg);
 	});
 });
 
