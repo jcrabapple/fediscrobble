@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import ScrollableCode from '#lib/components/ScrollableCode.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import type { PageData } from './$types';
@@ -16,6 +17,13 @@
 
 	let loading = $state(false);
 	let errorMsg = $state<string | null>(null);
+	let errorTarget = $state<'origin' | 'handle' | 'both' | null>(null);
+	let originInvalid = $derived(
+		Boolean(errorMsg && (errorTarget === 'origin' || errorTarget === 'both'))
+	);
+	let handleInvalid = $derived(
+		Boolean(errorMsg && (errorTarget === 'handle' || errorTarget === 'both'))
+	);
 	let wellKnownJson = $state<string | null>(null);
 	let nowPlayingJson = $state<string | null>(null);
 	let atJson = $state<string | null>(null);
@@ -97,12 +105,26 @@
 
 	async function runPlayground() {
 		if (loading) return;
-		const origin = effectiveOrigin();
+		const origin = originInput.trim().replace(/\/+$/, '');
 		const handle = handleInput.trim().replace(/^@/, '');
-		if (!origin || !handle) return;
+		if (!origin || !handle) {
+			if (!origin && !handle) {
+				errorMsg = 'Enter a FediScrobble origin URL and a listener username to test endpoints.';
+				errorTarget = 'both';
+			} else if (!origin) {
+				errorMsg = 'Enter a FediScrobble origin URL to test endpoints.';
+				errorTarget = 'origin';
+			} else {
+				errorMsg = 'Enter a listener username to test endpoints.';
+				errorTarget = 'handle';
+			}
+			announceAssertive(errorMsg);
+			return;
+		}
 
 		loading = true;
 		errorMsg = null;
+		errorTarget = null;
 		try {
 			const [wkRes, npRes, atRes] = await Promise.all([
 				fetch(`${origin}/.well-known/fediscrobble`),
@@ -141,6 +163,7 @@
 			}
 		} catch (err) {
 			errorMsg = err instanceof Error ? err.message : 'Request failed';
+			errorTarget = 'both';
 			announceAssertive(`Endpoint test failed: ${errorMsg}`);
 		} finally {
 			loading = false;
@@ -359,25 +382,44 @@ if (allowed) {
 				void runPlayground();
 			}}
 		>
-			<div>
-				<label for="pg-origin" class="fs-meta block font-medium text-[var(--fs-muted)]">
-					FediScrobble origin
-				</label>
-				<input id="pg-origin" type="url" bind:value={originInput} class="fs-input mt-1.5 w-full" />
-			</div>
+			<FormField
+				id="pg-origin"
+				label="FediScrobble origin"
+				describedBy={originInvalid ? 'playground-error' : undefined}
+				invalid={originInvalid}
+			>
+				{#snippet children({ describedby, invalid })}
+					<input
+						id="pg-origin"
+						type="url"
+						required
+						bind:value={originInput}
+						aria-describedby={describedby}
+						aria-invalid={invalid}
+						class="fs-input w-full"
+					/>
+				{/snippet}
+			</FormField>
 
-			<div>
-				<label for="pg-handle" class="fs-meta block font-medium text-[var(--fs-muted)]">
-					Listener username
-				</label>
-				<input
-					id="pg-handle"
-					type="text"
-					bind:value={handleInput}
-					placeholder="jcrabapple"
-					class="fs-input mt-1.5 w-full"
-				/>
-			</div>
+			<FormField
+				id="pg-handle"
+				label="Listener username"
+				describedBy={handleInvalid ? 'playground-error' : undefined}
+				invalid={handleInvalid}
+			>
+				{#snippet children({ describedby, invalid })}
+					<input
+						id="pg-handle"
+						type="text"
+						required
+						bind:value={handleInput}
+						aria-describedby={describedby}
+						aria-invalid={invalid}
+						placeholder="jcrabapple"
+						class="fs-input w-full"
+					/>
+				{/snippet}
+			</FormField>
 
 			<div>
 				<div class="flex items-center justify-between">
@@ -416,7 +458,9 @@ if (allowed) {
 		</form>
 
 		{#if errorMsg}
-			<p role="alert" class="fs-body mt-4 text-[var(--fs-danger)]">{errorMsg}</p>
+			<p id="playground-error" role="alert" class="fs-body mt-4 text-[var(--fs-danger)]">
+				{errorMsg}
+			</p>
 		{/if}
 
 		<!-- Mock Post + Profile Preview -->

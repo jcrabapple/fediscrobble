@@ -6,6 +6,7 @@
 	} from '#lib/status-banner';
 
 	interface Props {
+		id?: string;
 		message: string | null | undefined;
 		tone?: StatusBannerTone;
 		variant?: StatusBannerVariant;
@@ -14,6 +15,7 @@
 	}
 
 	let {
+		id,
 		message,
 		tone = 'success',
 		variant = 'inline',
@@ -44,12 +46,13 @@
 {#if trimmedMessage}
 	{#if variant === 'box'}
 		<div
+			id={id || undefined}
 			class="fs-meta rounded-xl border bg-[var(--fs-surface)] px-4 py-2.5 {boxToneClass} {className}"
 		>
 			{trimmedMessage}
 		</div>
 	{:else}
-		<p class="fs-meta {inlineToneClass} {className}">
+		<p id={id || undefined} class="fs-meta {inlineToneClass} {className}">
 			{trimmedMessage}
 		</p>
 	{/if}

@@ -6,6 +6,7 @@
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
@@ -65,12 +66,24 @@
 	let atPendingAction = $state<'save' | 'sync' | 'disconnect' | null>(null);
 	let atBusy = $derived(atPendingAction !== null);
 	let atStatus = $state<{ text: string; isError: boolean } | null>(null);
+	let atBridgeErrorIds = $derived(
+		[
+			data.atprotoMirror?.lastError ? 'atproto-last-error' : '',
+			atStatus?.isError && atStatus.text.trim() ? 'atproto-bridge-status' : ''
+		]
+			.filter(Boolean)
+			.join(' ') || undefined
+	);
+	let atBridgeInvalid = $derived(Boolean(atBridgeErrorIds));
 
 	let akaInput = $state('');
 	let moveTargetInput = $state('');
 	let migrationPendingAction = $state<'aka' | 'move' | 'cancel' | null>(null);
 	let migrationBusy = $derived(migrationPendingAction !== null);
 	let migrationStatus = $state<{ text: string; isError: boolean } | null>(null);
+	let migrationHasError = $derived(
+		Boolean(migrationStatus?.isError && migrationStatus.text.trim())
+	);
 
 	// Confirmation dialog state
 	let confirmAction = $state<{
@@ -1191,36 +1204,45 @@
 				</p>
 
 				<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3.5">
-					<div>
-						<label for="atproto-handle" class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]">
-							Bluesky handle
-						</label>
-						<input
-							id="atproto-handle"
-							type="text"
-							bind:value={atHandle}
-							required
-							placeholder="you.bsky.social"
-							class="fs-input w-full"
-						/>
-					</div>
-					<div>
-						<label
-							for="atproto-app-password"
-							class="fs-meta mb-1 block font-medium text-[var(--fs-ink)]"
-						>
-							Bluesky App Password
-						</label>
-						<input
-							id="atproto-app-password"
-							type="password"
-							bind:value={atAppPassword}
-							placeholder={data.atprotoMirror?.hasAppPassword
-								? 'App password saved (leave blank to keep)'
-								: 'Required for outbound mirroring'}
-							class="fs-input w-full"
-						/>
-					</div>
+					<FormField
+						id="atproto-handle"
+						label="Bluesky handle"
+						describedBy={atBridgeErrorIds}
+						invalid={atBridgeInvalid}
+					>
+						{#snippet children({ describedby, invalid })}
+							<input
+								id="atproto-handle"
+								type="text"
+								bind:value={atHandle}
+								required
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								placeholder="you.bsky.social"
+								class="fs-input w-full"
+							/>
+						{/snippet}
+					</FormField>
+					<FormField
+						id="atproto-app-password"
+						label="Bluesky App Password"
+						describedBy={atBridgeErrorIds}
+						invalid={atBridgeInvalid}
+					>
+						{#snippet children({ describedby, invalid })}
+							<input
+								id="atproto-app-password"
+								type="password"
+								bind:value={atAppPassword}
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								placeholder={data.atprotoMirror?.hasAppPassword
+									? 'App password saved (leave blank to keep)'
+									: 'Required for outbound mirroring'}
+								class="fs-input w-full"
+							/>
+						{/snippet}
+					</FormField>
 					<div class="fs-meta flex flex-wrap gap-x-5 gap-y-2 text-[var(--fs-ink)]">
 						<label class="flex cursor-pointer items-center gap-2">
 							<input
@@ -1275,11 +1297,12 @@
 				</form>
 
 				{#if data.atprotoMirror?.lastError}
-					<p role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">
+					<p id="atproto-last-error" role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">
 						Last error: {data.atprotoMirror.lastError}
 					</p>
 				{/if}
 				<StatusBanner
+					id="atproto-bridge-status"
 					message={atStatus?.text}
 					tone={atStatus?.isError ? 'error' : 'success'}
 					class="mt-2.5"
@@ -1315,15 +1338,24 @@
 					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
 						Link an older profile as an alias or transfer your followers to a new Fediverse account.
 					</p>
-					<label for="aka-uris" class="fs-meta mt-3 block font-medium text-[var(--fs-ink)]">
-						Previous account links (one URL per line)
-					</label>
-					<textarea
+					<FormField
 						id="aka-uris"
-						rows={2}
-						bind:value={akaInput}
-						placeholder="https://old.scrobble.example/users/you"
-						class="fs-input mt-1.5 w-full"></textarea>
+						label="Previous account links (one URL per line)"
+						describedBy={migrationHasError ? 'migration-status' : undefined}
+						invalid={migrationHasError}
+						class="mt-3"
+					>
+						{#snippet children({ describedby, invalid })}
+							<textarea
+								id="aka-uris"
+								rows={2}
+								bind:value={akaInput}
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								placeholder="https://old.scrobble.example/users/you"
+								class="fs-input w-full"></textarea>
+						{/snippet}
+					</FormField>
 					<ActionButton
 						type="button"
 						pending={migrationPendingAction === 'aka'}
@@ -1337,28 +1369,36 @@
 				</div>
 
 				<div class="border-t border-[var(--fs-line)] pt-5">
-					<label for="move-target" class="fs-meta block font-medium text-[var(--fs-ink)]">
-						New account URL
-					</label>
-					<div class="mt-1.5 flex gap-2">
-						<input
-							id="move-target"
-							type="url"
-							bind:value={moveTargetInput}
-							placeholder="https://new.scrobble.example/users/you"
-							class="fs-input flex-1"
-						/>
-						<ActionButton
-							type="button"
-							pending={migrationPendingAction === 'move'}
-							pendingLabel="Moving…"
-							disabled={migrationBusy || !moveTargetInput.trim()}
-							onclick={confirmAccountMove}
-							class="fs-btn-ghost shrink-0 text-[var(--fs-gold)]"
-						>
-							Move
-						</ActionButton>
-					</div>
+					<FormField
+						id="move-target"
+						label="New account URL"
+						describedBy={migrationHasError ? 'migration-status' : undefined}
+						invalid={migrationHasError}
+					>
+						{#snippet children({ describedby, invalid })}
+							<div class="flex gap-2">
+								<input
+									id="move-target"
+									type="url"
+									bind:value={moveTargetInput}
+									aria-describedby={describedby}
+									aria-invalid={invalid}
+									placeholder="https://new.scrobble.example/users/you"
+									class="fs-input flex-1"
+								/>
+								<ActionButton
+									type="button"
+									pending={migrationPendingAction === 'move'}
+									pendingLabel="Moving…"
+									disabled={migrationBusy || !moveTargetInput.trim()}
+									onclick={confirmAccountMove}
+									class="fs-btn-ghost shrink-0 text-[var(--fs-gold)]"
+								>
+									Move
+								</ActionButton>
+							</div>
+						{/snippet}
+					</FormField>
 					{#if data.account.movedToUri}
 						<ActionButton
 							type="button"
@@ -1372,6 +1412,7 @@
 						</ActionButton>
 					{/if}
 					<StatusBanner
+						id="migration-status"
 						message={migrationStatus?.text}
 						tone={migrationStatus?.isError ? 'error' : 'success'}
 						class="mt-2"

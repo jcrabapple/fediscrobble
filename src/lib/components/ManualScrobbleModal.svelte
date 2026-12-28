@@ -222,6 +222,7 @@
 
 	{#if inlineError}
 		<div
+			id="manual-scrobble-error"
 			role={isDuplicate ? 'status' : 'alert'}
 			class="fs-meta mt-4 rounded-xl border px-3.5 py-2.5 {isDuplicate
 				? 'border-[var(--fs-gold)]/50 bg-[var(--fs-gold)]/10 text-[var(--fs-gold)]'
@@ -274,52 +275,76 @@
 	>
 		<input type="hidden" name="tzOffsetMinutes" value={tzOffsetMinutes} />
 
-		<FormField id="manual-artist" label="Artist">
-			<input
-				id="manual-artist"
-				name="artistName"
-				type="text"
-				bind:value={artistName}
-				required
-				maxlength="300"
-				autocomplete="off"
-				autocapitalize="words"
-				placeholder="e.g. Boards of Canada"
-				class="fs-input w-full"
-			/>
+		<FormField
+			id="manual-artist"
+			label="Artist"
+			describedBy={inlineError ? 'manual-scrobble-error' : undefined}
+			invalid={Boolean(inlineError) && !isDuplicate}
+		>
+			{#snippet children({ describedby, invalid })}
+				<input
+					id="manual-artist"
+					name="artistName"
+					type="text"
+					bind:value={artistName}
+					required
+					maxlength="300"
+					autocomplete="off"
+					autocapitalize="words"
+					aria-describedby={describedby}
+					aria-invalid={invalid}
+					placeholder="e.g. Boards of Canada"
+					class="fs-input w-full"
+				/>
+			{/snippet}
 		</FormField>
 
-		<FormField id="manual-track" label="Track">
-			<input
-				id="manual-track"
-				name="trackName"
-				type="text"
-				bind:value={trackName}
-				required
-				maxlength="300"
-				autocomplete="off"
-				autocapitalize="sentences"
-				placeholder="e.g. Roygbiv"
-				class="fs-input w-full"
-			/>
+		<FormField
+			id="manual-track"
+			label="Track"
+			describedBy={inlineError ? 'manual-scrobble-error' : undefined}
+			invalid={Boolean(inlineError) && !isDuplicate}
+		>
+			{#snippet children({ describedby, invalid })}
+				<input
+					id="manual-track"
+					name="trackName"
+					type="text"
+					bind:value={trackName}
+					required
+					maxlength="300"
+					autocomplete="off"
+					autocapitalize="sentences"
+					aria-describedby={describedby}
+					aria-invalid={invalid}
+					placeholder="e.g. Roygbiv"
+					class="fs-input w-full"
+				/>
+			{/snippet}
 		</FormField>
 
 		<FormField
 			id="manual-album"
 			label="Album (optional)"
 			hint="Adding an album lets FediScrobble look up cover artwork."
+			describedBy={inlineError ? 'manual-scrobble-error' : undefined}
+			invalid={Boolean(inlineError) && !isDuplicate}
 		>
-			<input
-				id="manual-album"
-				name="albumName"
-				type="text"
-				bind:value={albumName}
-				maxlength="300"
-				autocomplete="off"
-				autocapitalize="words"
-				placeholder="e.g. Music Has the Right to Children"
-				class="fs-input w-full"
-			/>
+			{#snippet children({ describedby, invalid })}
+				<input
+					id="manual-album"
+					name="albumName"
+					type="text"
+					bind:value={albumName}
+					maxlength="300"
+					autocomplete="off"
+					autocapitalize="words"
+					aria-describedby={describedby}
+					aria-invalid={invalid}
+					placeholder="e.g. Music Has the Right to Children"
+					class="fs-input w-full"
+				/>
+			{/snippet}
 		</FormField>
 
 		<fieldset class="space-y-2.5">
@@ -365,32 +390,47 @@
 						id="manual-listened-at"
 						label="Date and time"
 						hint="Pick a past date and time (up to 5 minutes ahead of now)."
+						describedBy={inlineError ? 'manual-scrobble-error' : undefined}
+						invalid={Boolean(inlineError) && !isDuplicate}
 					>
-						<input
-							id="manual-listened-at"
-							name="listenedAt"
-							type="datetime-local"
-							bind:value={listenedAt}
-							required
-							max={maxLocalDateTimeInput()}
-							class="fs-input fs-tabular w-full"
-						/>
+						{#snippet children({ describedby, invalid })}
+							<input
+								id="manual-listened-at"
+								name="listenedAt"
+								type="datetime-local"
+								bind:value={listenedAt}
+								required
+								max={maxLocalDateTimeInput()}
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								class="fs-input fs-tabular w-full"
+							/>
+						{/snippet}
 					</FormField>
 				</div>
 			{/if}
 		</fieldset>
 
-		<FormField id="manual-visibility" label="Visibility">
-			<select
-				id="manual-visibility"
-				name="visibility"
-				bind:value={visibility}
-				class="fs-input w-full"
-			>
-				<option value="public">Public (club charts &amp; relay)</option>
-				<option value="unlisted">Unlisted (profile &amp; followers — hidden from Club)</option>
-				<option value="followers">Followers only (private)</option>
-			</select>
+		<FormField
+			id="manual-visibility"
+			label="Visibility"
+			describedBy={inlineError ? 'manual-scrobble-error' : undefined}
+			invalid={Boolean(inlineError) && !isDuplicate}
+		>
+			{#snippet children({ describedby, invalid })}
+				<select
+					id="manual-visibility"
+					name="visibility"
+					bind:value={visibility}
+					aria-describedby={describedby}
+					aria-invalid={invalid}
+					class="fs-input w-full"
+				>
+					<option value="public">Public (club charts &amp; relay)</option>
+					<option value="unlisted">Unlisted (profile &amp; followers — hidden from Club)</option>
+					<option value="followers">Followers only (private)</option>
+				</select>
+			{/snippet}
 		</FormField>
 
 		<div
