@@ -503,6 +503,221 @@ describe('Audioscrobbler /2.0/ Wave 2 methods', () => {
 		}
 	});
 
+	it('paginates, clamps pages, filters from/to with sub-second inclusivity, enforces visibility, and keeps JSON/XML @attr parity for user.getRecentTracks', async () => {
+		const recentToken = generateScrobbleToken();
+		const [recentActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/recenttracksuser',
+				handle: '@recenttracksuser@fediscrobble.app',
+				displayName: 'Recent Tracks User',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: recentActor.id,
+			username: 'recenttracksuser',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@recenttracksuser',
+			accessToken: 'tok-recent-tracks',
+			prefsJson: '{}'
+		});
+		await db.insert(apiTokens).values({
+			actorId: recentActor.id,
+			tokenHash: hashScrobbleToken(recentToken),
+			name: 'Recent Tracks LFM'
+		});
+
+		const baseSec = 1_700_000_000;
+		const seed = [
+			{
+				trackName: 'Before From',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'public',
+				listenedAt: new Date(baseSec * 1000 - 1)
+			},
+			{
+				trackName: 'At From Exact',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'public',
+				listenedAt: new Date(baseSec * 1000)
+			},
+			{
+				trackName: 'Middle Unlisted',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'unlisted',
+				listenedAt: new Date((baseSec + 10) * 1000 + 500)
+			},
+			{
+				trackName: 'Followers Only',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'followers',
+				listenedAt: new Date((baseSec + 15) * 1000 + 250)
+			},
+			{
+				trackName: 'At To Subsecond 999ms',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'public',
+				listenedAt: new Date((baseSec + 20) * 1000 + 999)
+			},
+			{
+				trackName: 'After To',
+				artistName: 'RT Artist',
+				albumName: 'RT Album',
+				visibility: 'public',
+				listenedAt: new Date((baseSec + 21) * 1000)
+			}
+		];
+		await db.insert(scrobbles).values(
+			seed.map((s) => ({
+				actorId: recentActor.id,
+				trackName: s.trackName,
+				artistName: s.artistName,
+				albumName: s.albumName,
+				normalizedArtistKey: s.artistName.toLowerCase(),
+				normalizedTrackKey: `${s.artistName.toLowerCase()}::${s.trackName.toLowerCase()}`,
+				visibility: s.visibility,
+				listenedAt: s.listenedAt
+			}))
+		);
+
+		type RecentJson = {
+			recenttracks: {
+				track: Array<{ name: string; date: { uts: string } }>;
+				'@attr': {
+					user: string;
+					page: string;
+					perPage: string;
+					totalPages: string;
+					total: string;
+				};
+			};
+		};
+
+		const getRecent = async (query: string) => {
+			const url = `https://fediscrobble.app/2.0/?method=user.getRecentTracks&user=recenttracksuser&${query}`;
+			return audioscrobblerGet({
+				request: new Request(url),
+				url: new URL(url)
+			} as Parameters<typeof audioscrobblerGet>[0]);
+		};
+
+		// 1. Multi-page pagination (unauthenticated: 5 public/unlisted tracks, excludes followers)
+		const p1Res = await getRecent('limit=2&page=1&format=json');
+		expect(p1Res.status).toBe(200);
+		const p1 = (await p1Res.json()) as RecentJson;
+		expect(p1.recenttracks['@attr']).toEqual({
+			user: 'recenttracksuser',
+			page: '1',
+			perPage: '2',
+			totalPages: '3',
+			total: '5'
+		});
+		expect(p1.recenttracks.track.map((t) => t.name)).toEqual(['After To', 'At To Subsecond 999ms']);
+
+		const p2Res = await getRecent('limit=2&page=2&format=json');
+		expect(p2Res.status).toBe(200);
+		const p2 = (await p2Res.json()) as RecentJson;
+		expect(p2.recenttracks['@attr'].page).toBe('2');
+		expect(p2.recenttracks.track.map((t) => t.name)).toEqual(['Middle Unlisted', 'At From Exact']);
+
+		// 2. Out-of-range page clamping (page=99 clamps to page=3)
+		const clampedRes = await getRecent('limit=2&page=99&format=json');
+		expect(clampedRes.status).toBe(200);
+		const clamped = (await clampedRes.json()) as RecentJson;
+		expect(clamped.recenttracks['@attr']).toEqual({
+			user: 'recenttracksuser',
+			page: '3',
+			perPage: '2',
+			totalPages: '3',
+			total: '5'
+		});
+		expect(clamped.recenttracks.track.map((t) => t.name)).toEqual(['Before From']);
+
+		// 3. from/to inclusive second boundaries with sub-second milliseconds
+		const rangeRes = await getRecent(
+			`from=${baseSec}&to=${baseSec + 20}&limit=10&page=1&format=json`
+		);
+		expect(rangeRes.status).toBe(200);
+		const rangeBody = (await rangeRes.json()) as RecentJson;
+		expect(rangeBody.recenttracks['@attr']).toEqual({
+			user: 'recenttracksuser',
+			page: '1',
+			perPage: '10',
+			totalPages: '1',
+			total: '3'
+		});
+		expect(rangeBody.recenttracks.track.map((t) => t.name)).toEqual([
+			'At To Subsecond 999ms',
+			'Middle Unlisted',
+			'At From Exact'
+		]);
+
+		// 4. isSelf visibility: own sk includes followers-only scrobble, other sk excludes it
+		const selfRes = await getRecent(
+			`sk=${encodeURIComponent(recentToken)}&from=${baseSec}&to=${baseSec + 20}&limit=10&format=json`
+		);
+		expect(selfRes.status).toBe(200);
+		const selfBody = (await selfRes.json()) as RecentJson;
+		expect(selfBody.recenttracks['@attr'].total).toBe('4');
+		expect(selfBody.recenttracks.track.map((t) => t.name)).toEqual([
+			'At To Subsecond 999ms',
+			'Followers Only',
+			'Middle Unlisted',
+			'At From Exact'
+		]);
+
+		const otherSkRes = await getRecent(
+			`sk=${encodeURIComponent(lfmToken)}&from=${baseSec}&to=${baseSec + 20}&limit=10&format=json`
+		);
+		expect(otherSkRes.status).toBe(200);
+		const otherSkBody = (await otherSkRes.json()) as RecentJson;
+		expect(otherSkBody.recenttracks['@attr'].total).toBe('3');
+		expect(otherSkBody.recenttracks.track.some((t) => t.name === 'Followers Only')).toBe(false);
+
+		// 5. from > to returns empty list with total=0, page=1, totalPages=1
+		const emptyRes = await getRecent(
+			`from=${baseSec + 50}&to=${baseSec + 10}&limit=5&page=4&format=json`
+		);
+		expect(emptyRes.status).toBe(200);
+		const emptyBody = (await emptyRes.json()) as RecentJson;
+		expect(emptyBody.recenttracks.track).toEqual([]);
+		expect(emptyBody.recenttracks['@attr']).toEqual({
+			user: 'recenttracksuser',
+			page: '1',
+			perPage: '5',
+			totalPages: '1',
+			total: '0'
+		});
+
+		// 6. JSON and XML @attr parity
+		const xmlRes = await getRecent(`from=${baseSec}&to=${baseSec + 20}&limit=2&page=99`);
+		expect(xmlRes.status).toBe(200);
+		const xml = await xmlRes.text();
+		expect(xml).toContain(
+			'<recenttracks user="recenttracksuser" page="2" perPage="2" totalPages="2" total="3">'
+		);
+		expect(xml).toContain('<name>At From Exact</name>');
+		expect(xml).not.toContain('<name>Followers Only</name>');
+
+		// 7. Extreme from/to timestamps clamp to valid Date bounds without throwing
+		const hugeFromRes = await getRecent('from=99999999999999999&limit=5&format=json');
+		expect(hugeFromRes.status).toBe(200);
+		const hugeFromBody = (await hugeFromRes.json()) as RecentJson;
+		expect(hugeFromBody.recenttracks['@attr'].total).toBe('0');
+		expect(hugeFromBody.recenttracks.track).toEqual([]);
+
+		const hugeToRes = await getRecent('to=99999999999999999&limit=5&format=json');
+		expect(hugeToRes.status).toBe(200);
+		const hugeToBody = (await hugeToRes.json()) as RecentJson;
+		expect(hugeToBody.recenttracks['@attr'].total).toBe('5');
+	});
+
 	it('advertises Wave 2 discovery endpoints in /.well-known/fediscrobble', async () => {
 		const res = await getWellKnown({
 			url: new URL('https://fediscrobble.app/.well-known/fediscrobble')
