@@ -20,11 +20,14 @@ import {
 	resolveReleaseArtwork
 } from './metadata';
 import {
+	evaluateEditRulesBatch,
 	evaluateEditRulesOnSample,
 	getEnabledEditRulesForActor,
 	recordMatchedEditRules,
 	upsertRememberedExactRule,
-	type EditRuleDto
+	type EditRuleDto,
+	type EditRuleEvaluationResult,
+	type RuleSampleFields
 } from './edit-rules';
 import { normalizeIsrc, normalizeMbid } from './musicbrainz';
 import { assertPublicHttpUrl } from './url';
@@ -430,32 +433,24 @@ function sanitizeArtistMbids(raw: ArtistMbidCredit[] | null | undefined): {
 	return { list: cleaned, json: JSON.stringify(cleaned) };
 }
 
-async function normalizeScrobbleInput(
+function buildNormalizedScrobbleInput(
 	input: ScrobbleInput,
 	nowMs: number,
-	rules?: EditRuleDto[],
+	evaluated?: EditRuleEvaluationResult,
 	matchedRuleIds?: string[]
-): Promise<NormalizedScrobbleInput> {
+): NormalizedScrobbleInput {
 	let trackName = input.trackName.trim().slice(0, 300);
 	let artistName = input.artistName.trim().slice(0, 300);
 	let albumName = (input.albumName ?? '').trim().slice(0, 300);
 	let albumArtist = input.albumArtist?.trim().slice(0, 300) || '';
 
-	if (rules && rules.length > 0 && !input.skipEditRules) {
-		const evaluated = await evaluateEditRulesOnSample(rules, {
-			artist: artistName,
-			track: trackName,
-			album: albumName,
-			album_artist: albumArtist
-		});
-		if (evaluated.matched) {
-			artistName = evaluated.after.artist;
-			trackName = evaluated.after.track;
-			albumName = evaluated.after.album;
-			albumArtist = evaluated.after.album_artist;
-			if (matchedRuleIds) {
-				matchedRuleIds.push(...evaluated.appliedRuleIds);
-			}
+	if (evaluated?.matched) {
+		artistName = evaluated.after.artist;
+		trackName = evaluated.after.track;
+		albumName = evaluated.after.album;
+		albumArtist = evaluated.after.album_artist;
+		if (matchedRuleIds) {
+			matchedRuleIds.push(...evaluated.appliedRuleIds);
 		}
 	}
 
@@ -513,6 +508,24 @@ async function normalizeScrobbleInput(
 		windowStart,
 		windowEnd
 	};
+}
+
+async function normalizeScrobbleInput(
+	input: ScrobbleInput,
+	nowMs: number,
+	rules?: EditRuleDto[],
+	matchedRuleIds?: string[]
+): Promise<NormalizedScrobbleInput> {
+	let evaluated: EditRuleEvaluationResult | undefined;
+	if (rules && rules.length > 0 && !input.skipEditRules) {
+		evaluated = await evaluateEditRulesOnSample(rules, {
+			artist: input.artistName.trim().slice(0, 300),
+			track: input.trackName.trim().slice(0, 300),
+			album: (input.albumName ?? '').trim().slice(0, 300),
+			album_artist: input.albumArtist?.trim().slice(0, 300) || ''
+		});
+	}
+	return buildNormalizedScrobbleInput(input, nowMs, evaluated, matchedRuleIds);
 }
 
 function createScrobblePreparedStatements() {
@@ -1766,6 +1779,30 @@ export async function recordScrobblesBatch(
 		const chunkStreamPublishes: typeof pendingStreamPublishes = [];
 
 		const nowMs = Date.now();
+		const chunkEvaluations = new Map<number, EditRuleEvaluationResult>();
+		if (rules.length > 0) {
+			const eligibleRowIndices: number[] = [];
+			const eligibleSamples: RuleSampleFields[] = [];
+			for (let rowIndex = chunkStart; rowIndex < chunkEnd; rowIndex += 1) {
+				const input = inputs[rowIndex];
+				if (!input.skipEditRules) {
+					eligibleRowIndices.push(rowIndex);
+					eligibleSamples.push({
+						artist: input.artistName.trim().slice(0, 300),
+						track: input.trackName.trim().slice(0, 300),
+						album: (input.albumName ?? '').trim().slice(0, 300),
+						album_artist: input.albumArtist?.trim().slice(0, 300) || ''
+					});
+				}
+			}
+			if (eligibleSamples.length > 0) {
+				const batchEvaluated = await evaluateEditRulesBatch(rules, eligibleSamples);
+				for (let i = 0; i < eligibleRowIndices.length; i += 1) {
+					chunkEvaluations.set(eligibleRowIndices[i], batchEvaluated[i]);
+				}
+			}
+		}
+
 		const chunkNormalized: Array<{
 			rowIndex: number;
 			input: ScrobbleInput;
@@ -1775,7 +1812,12 @@ export async function recordScrobblesBatch(
 		for (let rowIndex = chunkStart; rowIndex < chunkEnd; rowIndex += 1) {
 			const input = inputs[rowIndex];
 			const rowMatchedIds: string[] = [];
-			const normalized = await normalizeScrobbleInput(input, nowMs, rules, rowMatchedIds);
+			const normalized = buildNormalizedScrobbleInput(
+				input,
+				nowMs,
+				chunkEvaluations.get(rowIndex),
+				rowMatchedIds
+			);
 			chunkNormalized.push({ rowIndex, input, normalized, rowMatchedIds });
 		}
 

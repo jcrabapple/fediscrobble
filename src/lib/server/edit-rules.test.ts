@@ -10,6 +10,7 @@ import {
 	clearDisabledEditRuleCache,
 	createActorEditRule,
 	deleteActorEditRule,
+	evaluateEditRulesBatch,
 	evaluateEditRulesOnSample,
 	listActorEditRules,
 	testEditRulePayload,
@@ -1096,5 +1097,322 @@ describe('worker-thread regex eval timeout hardening', () => {
 		});
 		expect(fastPreview.matched).toBe(true);
 		expect(fastPreview.after.track).toBe('Good Song');
+	});
+});
+
+describe('chunked batch worker edit-rule evaluation', () => {
+	it('produces identical before, after, matched, and appliedRuleIds to evaluateEditRulesOnSample across mixed rules', async () => {
+		const exactFirst = createActorEditRule(actorId, {
+			kind: 'exact',
+			name: 'Exact Artist Fix',
+			priority: 10,
+			match_artist: 'The Beatls',
+			match_track: 'Help!',
+			replace_artist: 'The Beatles',
+			replace_album: 'Help!'
+		});
+		const extractCombined = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Extract Combined Track',
+			priority: 20,
+			regex_pattern: '^(?<artist>[^—]+) — (?<track>[^\\[]+) \\[(?<album>[^\\]]+)\\]$',
+			regex_flags: 'i',
+			extract_mode: true,
+			extract_source_field: 'combined'
+		});
+		const replaceRemaster = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Strip Remaster Suffix',
+			priority: 30,
+			regex_pattern: '\\s*\\(\\d{4}\\s+Remaster(?:ed)?\\)',
+			regex_flags: 'i',
+			regex_fields: ['track', 'album', 'album_artist'],
+			replace_track: '',
+			replace_album: '',
+			replace_album_artist: ''
+		});
+		const stopRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Stop On Live Tag',
+			priority: 40,
+			regex_pattern: '\\s*\\[Live\\]$',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: '',
+			stop_after_match: true
+		});
+		const exactAfterStop = createActorEditRule(actorId, {
+			kind: 'exact',
+			name: 'Post-Stop Exact Rename',
+			priority: 50,
+			match_artist: 'Radiohead',
+			match_track: 'Creep',
+			replace_track: 'Creep (Studio)'
+		});
+		const extractTrack = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Extract Artist From Track',
+			priority: 60,
+			regex_pattern: '^(?<artist>[^-]+) - (?<track>.+)$',
+			regex_flags: 'i',
+			extract_mode: true,
+			extract_source_field: 'track'
+		});
+		const disabledRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Disabled Rule',
+			enabled: false,
+			priority: 5,
+			regex_pattern: '.*',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: 'SHOULD_NOT_RUN'
+		});
+
+		const rules = [
+			disabledRule,
+			extractTrack,
+			exactAfterStop,
+			stopRule,
+			replaceRemaster,
+			extractCombined,
+			exactFirst
+		];
+
+		const samples = [
+			{
+				artist: '  The Beatls  ',
+				track: 'Help! (2009 Remastered)',
+				album: 'Help! (2009 Remaster)',
+				album_artist: 'The Beatles (2009 Remaster)'
+			},
+			{
+				artist: 'Radiohead',
+				track: 'Creep [Live]',
+				album: 'Pablo Honey',
+				album_artist: 'Radiohead'
+			},
+			{
+				artist: 'Radiohead',
+				track: 'Creep',
+				album: 'Pablo Honey',
+				album_artist: ''
+			},
+			{
+				artist: 'Various',
+				track: 'Boards of Canada - Roygbiv',
+				album: '',
+				album_artist: ''
+			},
+			{
+				artist: 'Bjork',
+				track: 'Hyperballad [Post]',
+				album: '',
+				album_artist: ''
+			},
+			{
+				artist: 'Clean Artist',
+				track: 'Clean Track',
+				album: '(2020 Remaster)',
+				album_artist: ''
+			},
+			{
+				artist: 'No Match Artist',
+				track: 'No Match Track',
+				album: 'No Match Album',
+				album_artist: 'No Match AA'
+			}
+		];
+
+		const batchResults = await evaluateEditRulesBatch(rules, samples, { chunkSize: 3 });
+		expect(batchResults).toHaveLength(samples.length);
+
+		for (let i = 0; i < samples.length; i += 1) {
+			const singleResult = await evaluateEditRulesOnSample(rules, samples[i]);
+			expect(batchResults[i]).toEqual(singleResult);
+		}
+	});
+
+	it('skips worker acquisition when a batch has only exact rules', async () => {
+		const exactRule = createActorEditRule(actorId, {
+			kind: 'exact',
+			name: 'Exact Only Rule',
+			priority: 10,
+			match_artist: 'Daft Pnk',
+			match_track: 'One More Time',
+			replace_artist: 'Daft Punk'
+		});
+
+		const statsBefore = getEditRuleWorkerStats();
+		const results = await evaluateEditRulesBatch(
+			[exactRule],
+			[
+				{ artist: 'Daft Pnk', track: 'One More Time', album: 'Discovery', album_artist: '' },
+				{ artist: 'Other', track: 'Song', album: 'Album', album_artist: '' }
+			]
+		);
+		const statsAfter = getEditRuleWorkerStats();
+
+		expect(statsAfter.jobCount).toBe(statsBefore.jobCount);
+		expect(statsAfter.spawnCount).toBe(statsBefore.spawnCount);
+		expect(results[0].matched).toBe(true);
+		expect(results[0].after.artist).toBe('Daft Punk');
+		expect(results[0].appliedRuleIds).toEqual([exactRule.id]);
+		expect(results[1].matched).toBe(false);
+	});
+
+	it('respects per-row skipEditRules in recordScrobblesBatch while preserving indices and rule match counts', async () => {
+		const remasterRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Batch Remaster Strip',
+			priority: 10,
+			regex_pattern: '\\s*\\(Remastered\\)$',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: ''
+		});
+
+		const baseTime = Date.now() - 600_000;
+		const batchRes = await recordScrobblesBatch(
+			actorId,
+			[
+				{
+					artistName: 'Batch Artist 1',
+					trackName: 'First Song (Remastered)',
+					albumName: 'Album 1',
+					listenedAt: new Date(baseTime),
+					skipFederation: true,
+					skipStream: true
+				},
+				{
+					artistName: 'Batch Artist 2',
+					trackName: 'Skipped Song (Remastered)',
+					albumName: 'Album 2',
+					listenedAt: new Date(baseTime + 60_000),
+					skipEditRules: true,
+					skipFederation: true,
+					skipStream: true
+				},
+				{
+					artistName: 'Batch Artist 3',
+					trackName: 'Third Song (Remastered)',
+					albumName: 'Album 3',
+					listenedAt: new Date(baseTime + 120_000),
+					skipFederation: true,
+					skipStream: true
+				}
+			],
+			{ skipArtworkLookup: true }
+		);
+
+		expect(batchRes.recorded).toBe(3);
+		expect(batchRes.results).toHaveLength(3);
+
+		const savedTracks = await Promise.all(
+			batchRes.results.map(async (r) => {
+				const [row] = await db
+					.select({ trackName: scrobbles.trackName })
+					.from(scrobbles)
+					.where(eq(scrobbles.id, r.scrobbleId!))
+					.limit(1);
+				return row?.trackName;
+			})
+		);
+
+		expect(savedTracks).toEqual(['First Song', 'Skipped Song (Remastered)', 'Third Song']);
+
+		const refreshedRule = listActorEditRules(actorId).find((r) => r.id === remasterRule.id);
+		expect(refreshedRule?.match_count).toBeGreaterThanOrEqual(1);
+	});
+
+	it('falls back safely on slow regex timeout, auto-disables only the offending rule, and applies legit rules to all rows', async () => {
+		const slowRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Batch Slow Rule',
+			priority: 10,
+			regex_pattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: 'BAD'
+		});
+		const legitRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Batch Legit Remaster Rule',
+			priority: 20,
+			regex_pattern: '\\s*\\(2024 Remaster\\)$',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: ''
+		});
+
+		const rules = [slowRule, legitRule];
+		const craftedBase = 'ab'.repeat(130);
+		const samples = [
+			{ artist: 'Artist 0', track: `${craftedBase} (2024 Remaster)`, album: 'A', album_artist: '' },
+			{ artist: 'Artist 1', track: 'Normal Song 1 (2024 Remaster)', album: 'A', album_artist: '' },
+			{ artist: 'Artist 2', track: 'Normal Song 2 (2024 Remaster)', album: 'A', album_artist: '' },
+			{ artist: 'Artist 3', track: `${craftedBase} (2024 Remaster)`, album: 'A', album_artist: '' },
+			{ artist: 'Artist 4', track: 'Normal Song 4 (2024 Remaster)', album: 'A', album_artist: '' }
+		];
+
+		const statsBefore = getEditRuleWorkerStats();
+		const results = await evaluateEditRulesBatch(rules, samples, { chunkSize: 3 });
+		const statsAfter = getEditRuleWorkerStats();
+
+		expect(statsAfter.timeoutCount).toBeGreaterThan(statsBefore.timeoutCount);
+		expect(results).toHaveLength(samples.length);
+		expect(results[0].after.track).toBe(craftedBase);
+		expect(results[0].appliedRuleIds).toEqual([legitRule.id]);
+		expect(results[1].after.track).toBe('Normal Song 1');
+		expect(results[1].appliedRuleIds).toEqual([legitRule.id]);
+		expect(results[2].after.track).toBe('Normal Song 2');
+		expect(results[2].appliedRuleIds).toEqual([legitRule.id]);
+		expect(results[3].after.track).toBe(craftedBase);
+		expect(results[3].appliedRuleIds).toEqual([legitRule.id]);
+		expect(results[4].after.track).toBe('Normal Song 4');
+		expect(results[4].appliedRuleIds).toEqual([legitRule.id]);
+
+		const refreshedRules = listActorEditRules(actorId);
+		expect(refreshedRules.find((r) => r.id === slowRule.id)?.enabled).toBe(false);
+		expect(refreshedRules.find((r) => r.id === legitRule.id)?.enabled).toBe(true);
+	});
+
+	it('evaluates 2,000 rows against 10 regex rules in at most 10 worker IPC round-trips and under 100 ms', async () => {
+		const rules = Array.from({ length: 10 }, (_, idx) =>
+			createActorEditRule(actorId, {
+				kind: 'regex',
+				name: `Perf Regex Rule ${idx}`,
+				priority: 10 + idx,
+				regex_pattern: idx === 0 ? '\\s*\\(\\d{4}\\s+Remaster(?:ed)?\\)$' : `\\s*\\[Tag${idx}\\]$`,
+				regex_flags: 'i',
+				regex_fields: ['track', 'album'],
+				replace_track: '',
+				replace_album: ''
+			})
+		);
+
+		const samples = Array.from({ length: 2000 }, (_, idx) => ({
+			artist: `Perf Artist ${idx % 50}`,
+			track: `Perf Track ${idx} (2021 Remaster)`,
+			album: `Perf Album ${idx % 20} [Tag${(idx % 9) + 1}]`,
+			album_artist: ''
+		}));
+
+		// Warm worker pool with one tiny call so thread startup is not counted
+		await evaluateEditRulesBatch(rules, [samples[0]]);
+
+		const statsBefore = getEditRuleWorkerStats();
+		const startedAt = performance.now();
+		const results = await evaluateEditRulesBatch(rules, samples);
+		const elapsedMs = performance.now() - startedAt;
+		const statsAfter = getEditRuleWorkerStats();
+
+		const ipcCalls = statsAfter.jobCount - statsBefore.jobCount;
+		expect(results).toHaveLength(2000);
+		expect(results[0].after.track).toBe('Perf Track 0');
+		expect(results[0].after.album).toBe('Perf Album 0');
+		expect(results[1999].after.track).toBe('Perf Track 1999');
+		expect(ipcCalls).toBeLessThanOrEqual(10);
+		expect(elapsedMs).toBeLessThan(100);
 	});
 });

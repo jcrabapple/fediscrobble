@@ -5,6 +5,7 @@ import {
 	EditRuleWorkerLease,
 	REGEX_EVAL_TIMEOUT_MS,
 	REGEX_EVAL_TOTAL_BUDGET_MS,
+	type BatchWorkerRule,
 	type ReplaceRegexJobItem
 } from './edit-rule-worker';
 import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
@@ -1251,27 +1252,178 @@ function getValidatedRuleRegexSpec(
 	}
 }
 
-export async function evaluateEditRulesOnSample(
-	rules: EditRuleDto[],
-	sample: RuleSampleFields
-): Promise<{
+export const DEFAULT_EDIT_RULE_BATCH_CHUNK_SIZE = 200;
+
+export interface EditRuleEvaluationResult {
 	matched: boolean;
 	appliedRuleIds: string[];
 	before: RuleSampleFields;
 	after: RuleSampleFields;
-}> {
-	const before: RuleSampleFields = {
+}
+
+export interface EvaluateEditRulesBatchOptions {
+	chunkSize?: number;
+}
+
+interface PreparedBatchRule {
+	rule: EditRuleDto;
+	workerRule: BatchWorkerRule;
+}
+
+function normalizeSampleFields(sample: RuleSampleFields): RuleSampleFields {
+	return {
 		artist: sample.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
 		track: sample.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
 		album: sample.album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
 		album_artist: sample.album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
 	};
+}
+
+function applyExactRule(rule: EditRuleDto, current: RuleSampleFields): boolean {
+	const curArtistKey = normalizeKeyPart(current.artist);
+	const curTrackKey = normalizeKeyPart(current.track);
+	const curAlbumKey = current.album ? normalizeKeyPart(current.album) : '';
+	if (
+		curArtistKey !== rule.match_artist ||
+		curTrackKey !== rule.match_track ||
+		(rule.match_album && curAlbumKey !== rule.match_album)
+	) {
+		return false;
+	}
+
+	let changed = false;
+	if (rule.replace_artist && rule.replace_artist.trim()) {
+		const next = rule.replace_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+		if (next !== current.artist) {
+			current.artist = next;
+			changed = true;
+		}
+	}
+	if (rule.replace_track && rule.replace_track.trim()) {
+		const next = rule.replace_track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+		if (next !== current.track) {
+			current.track = next;
+			changed = true;
+		}
+	}
+	if (rule.replace_album !== null) {
+		const next = rule.replace_album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+		if (next !== current.album) {
+			current.album = next;
+			changed = true;
+		}
+	}
+	if (rule.replace_album_artist !== null) {
+		const next = rule.replace_album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+		if (next !== current.album_artist) {
+			current.album_artist = next;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+function evaluateExactRulesOnlyOnSample(
+	orderedExactRules: EditRuleDto[],
+	before: RuleSampleFields
+): EditRuleEvaluationResult {
 	const current: RuleSampleFields = { ...before };
 	const appliedRuleIds: string[] = [];
 
+	for (const rule of orderedExactRules) {
+		if (applyExactRule(rule, current)) {
+			appliedRuleIds.push(rule.id);
+			if (rule.stop_after_match) {
+				break;
+			}
+		}
+	}
+
+	return {
+		matched: appliedRuleIds.length > 0,
+		appliedRuleIds,
+		before,
+		after: current
+	};
+}
+
+function prepareBatchRules(rules: EditRuleDto[]): PreparedBatchRule[] {
 	const ordered = [...rules]
 		.filter((r) => r.enabled)
 		.sort((a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at));
+
+	const prepared: PreparedBatchRule[] = [];
+	for (const rule of ordered) {
+		if (rule.kind === 'exact') {
+			prepared.push({
+				rule,
+				workerRule: {
+					id: rule.id,
+					kind: 'exact',
+					match_artist: rule.match_artist,
+					match_track: rule.match_track,
+					match_album: rule.match_album,
+					replace_artist: rule.replace_artist,
+					replace_track: rule.replace_track,
+					replace_album: rule.replace_album,
+					replace_album_artist: rule.replace_album_artist,
+					stop_after_match: rule.stop_after_match
+				}
+			});
+		} else if (rule.regex_pattern) {
+			if (disabledRuleIds.has(rule.id)) continue;
+			if (rule.extract_mode) {
+				const spec = getValidatedRuleRegexSpec(rule.regex_pattern, rule.regex_flags, true);
+				if (!spec) continue;
+				prepared.push({
+					rule,
+					workerRule: {
+						id: rule.id,
+						kind: 'regex_extract',
+						pattern: spec.pattern,
+						flags: spec.flags,
+						extract_source_field: rule.extract_source_field,
+						stop_after_match: rule.stop_after_match
+					}
+				});
+			} else {
+				if (rule.regex_fields.length === 0) continue;
+				const spec = getValidatedRuleRegexSpec(rule.regex_pattern, rule.regex_flags, false);
+				if (!spec) continue;
+				prepared.push({
+					rule,
+					workerRule: {
+						id: rule.id,
+						kind: 'regex_replace',
+						pattern: spec.pattern,
+						flags: spec.flags,
+						regex_fields: rule.regex_fields,
+						replace_artist: rule.replace_artist,
+						replace_track: rule.replace_track,
+						replace_album: rule.replace_album,
+						replace_album_artist: rule.replace_album_artist,
+						stop_after_match: rule.stop_after_match
+					}
+				});
+			}
+		}
+	}
+
+	return prepared;
+}
+
+function computeBatchChunkTimeoutMs(rowCount: number, regexRuleCount: number): number {
+	const scaled = Math.ceil(rowCount * regexRuleCount * 0.25) + REGEX_EVAL_TIMEOUT_MS;
+	return Math.min(REGEX_EVAL_TOTAL_BUDGET_MS, Math.max(REGEX_EVAL_TIMEOUT_MS, scaled));
+}
+
+async function evaluateOrderedRulesOnSample(
+	ordered: EditRuleDto[],
+	before: RuleSampleFields,
+	sharedLease?: EditRuleWorkerLease
+): Promise<EditRuleEvaluationResult> {
+	const current: RuleSampleFields = { ...before };
+	const appliedRuleIds: string[] = [];
 
 	if (ordered.length === 0) {
 		return {
@@ -1285,53 +1437,15 @@ export async function evaluateEditRulesOnSample(
 	const evalStartedAt = Date.now();
 	let budgetExhausted = false;
 	const timedOutSignatures = new Set<string>();
-	let lease: EditRuleWorkerLease | null = null;
+	let localLease: EditRuleWorkerLease | null = null;
 
 	try {
 		for (const rule of ordered) {
 			let ruleMatched = false;
 
 			if (rule.kind === 'exact') {
-				const curArtistKey = normalizeKeyPart(current.artist);
-				const curTrackKey = normalizeKeyPart(current.track);
-				const curAlbumKey = current.album ? normalizeKeyPart(current.album) : '';
-				if (
-					curArtistKey === rule.match_artist &&
-					curTrackKey === rule.match_track &&
-					(!rule.match_album || curAlbumKey === rule.match_album)
-				) {
-					let changed = false;
-					if (rule.replace_artist && rule.replace_artist.trim()) {
-						const next = rule.replace_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-						if (next !== current.artist) {
-							current.artist = next;
-							changed = true;
-						}
-					}
-					if (rule.replace_track && rule.replace_track.trim()) {
-						const next = rule.replace_track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-						if (next !== current.track) {
-							current.track = next;
-							changed = true;
-						}
-					}
-					if (rule.replace_album !== null) {
-						const next = rule.replace_album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-						if (next !== current.album) {
-							current.album = next;
-							changed = true;
-						}
-					}
-					if (rule.replace_album_artist !== null) {
-						const next = rule.replace_album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-						if (next !== current.album_artist) {
-							current.album_artist = next;
-							changed = true;
-						}
-					}
-					if (changed) {
-						ruleMatched = true;
-					}
+				if (applyExactRule(rule, current)) {
+					ruleMatched = true;
 				}
 			} else if (rule.regex_pattern) {
 				if (disabledRuleIds.has(rule.id)) continue;
@@ -1364,8 +1478,8 @@ export async function evaluateEditRulesOnSample(
 					const ruleTimeoutMs = Math.min(REGEX_EVAL_TIMEOUT_MS, remainingBudgetMs);
 					const givenFullRuleBudget = ruleTimeoutMs >= REGEX_EVAL_TIMEOUT_MS;
 
-					lease ??= new EditRuleWorkerLease();
-					const outcome = await lease.run(
+					const activeLease = sharedLease ?? (localLease ??= new EditRuleWorkerLease());
+					const outcome = await activeLease.run(
 						{
 							mode: 'extract',
 							pattern: spec.pattern,
@@ -1471,8 +1585,8 @@ export async function evaluateEditRulesOnSample(
 					const ruleTimeoutMs = Math.min(REGEX_EVAL_TIMEOUT_MS, remainingBudgetMs);
 					const givenFullRuleBudget = ruleTimeoutMs >= REGEX_EVAL_TIMEOUT_MS;
 
-					lease ??= new EditRuleWorkerLease();
-					const outcome = await lease.run(
+					const activeLease = sharedLease ?? (localLease ??= new EditRuleWorkerLease());
+					const outcome = await activeLease.run(
 						{
 							mode: 'replace',
 							pattern: spec.pattern,
@@ -1539,7 +1653,7 @@ export async function evaluateEditRulesOnSample(
 			}
 		}
 	} finally {
-		lease?.release();
+		localLease?.release();
 	}
 
 	return {
@@ -1548,6 +1662,130 @@ export async function evaluateEditRulesOnSample(
 		before,
 		after: current
 	};
+}
+
+export async function evaluateEditRulesOnSample(
+	rules: EditRuleDto[],
+	sample: RuleSampleFields
+): Promise<EditRuleEvaluationResult> {
+	const before = normalizeSampleFields(sample);
+	const ordered = [...rules]
+		.filter((r) => r.enabled)
+		.sort((a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at));
+	return evaluateOrderedRulesOnSample(ordered, before);
+}
+
+export async function evaluateEditRulesBatch(
+	rules: EditRuleDto[],
+	samples: RuleSampleFields[],
+	options?: EvaluateEditRulesBatchOptions
+): Promise<EditRuleEvaluationResult[]> {
+	if (samples.length === 0) {
+		return [];
+	}
+
+	const beforeList = samples.map(normalizeSampleFields);
+	const prepared = prepareBatchRules(rules);
+
+	if (prepared.length === 0) {
+		return beforeList.map((before) => ({
+			matched: false,
+			appliedRuleIds: [],
+			before,
+			after: { ...before }
+		}));
+	}
+
+	const initialRegexCount = prepared.reduce(
+		(count, item) => count + (item.rule.kind === 'regex' ? 1 : 0),
+		0
+	);
+
+	if (initialRegexCount === 0) {
+		const exactRules = prepared.map((item) => item.rule);
+		return beforeList.map((before) => evaluateExactRulesOnlyOnSample(exactRules, before));
+	}
+
+	const requestedChunkSize = options?.chunkSize ?? DEFAULT_EDIT_RULE_BATCH_CHUNK_SIZE;
+	const chunkSize = Number.isFinite(requestedChunkSize)
+		? Math.max(1, Math.floor(requestedChunkSize))
+		: DEFAULT_EDIT_RULE_BATCH_CHUNK_SIZE;
+
+	const results = new Array<EditRuleEvaluationResult>(beforeList.length);
+	let lease: EditRuleWorkerLease | null = null;
+
+	try {
+		for (let chunkStart = 0; chunkStart < beforeList.length; chunkStart += chunkSize) {
+			const chunkEnd = Math.min(chunkStart + chunkSize, beforeList.length);
+			const activePrepared = prepared.filter(
+				(item) => item.rule.kind === 'exact' || !disabledRuleIds.has(item.rule.id)
+			);
+
+			if (activePrepared.length === 0) {
+				for (let i = chunkStart; i < chunkEnd; i += 1) {
+					const before = beforeList[i];
+					results[i] = {
+						matched: false,
+						appliedRuleIds: [],
+						before,
+						after: { ...before }
+					};
+				}
+				continue;
+			}
+
+			const activeRegexCount = activePrepared.reduce(
+				(count, item) => count + (item.rule.kind === 'regex' ? 1 : 0),
+				0
+			);
+			if (activeRegexCount === 0) {
+				const exactRules = activePrepared.map((item) => item.rule);
+				for (let i = chunkStart; i < chunkEnd; i += 1) {
+					results[i] = evaluateExactRulesOnlyOnSample(exactRules, beforeList[i]);
+				}
+				continue;
+			}
+
+			lease ??= new EditRuleWorkerLease();
+			const chunkRows = beforeList.slice(chunkStart, chunkEnd);
+			const chunkTimeoutMs = computeBatchChunkTimeoutMs(chunkRows.length, activeRegexCount);
+			const outcome = await lease.run(
+				{
+					mode: 'batch',
+					rules: activePrepared.map((item) => item.workerRule),
+					rows: chunkRows,
+					maxFieldLen: MAX_SCROBBLE_FIELD_LEN
+				},
+				chunkTimeoutMs
+			);
+
+			if (
+				outcome.status === 'ok' &&
+				outcome.results &&
+				outcome.results.length === chunkRows.length
+			) {
+				for (let offset = 0; offset < chunkRows.length; offset += 1) {
+					const before = beforeList[chunkStart + offset];
+					const rowResult = outcome.results[offset];
+					results[chunkStart + offset] = {
+						matched: rowResult.appliedRuleIds.length > 0,
+						appliedRuleIds: rowResult.appliedRuleIds,
+						before,
+						after: rowResult.after
+					};
+				}
+			} else {
+				const fallbackRules = activePrepared.map((item) => item.rule);
+				for (let i = chunkStart; i < chunkEnd; i += 1) {
+					results[i] = await evaluateOrderedRulesOnSample(fallbackRules, beforeList[i], lease);
+				}
+			}
+		}
+	} finally {
+		lease?.release();
+	}
+
+	return results;
 }
 
 export async function testEditRulePayload(params: {
@@ -1744,16 +1982,21 @@ export async function applyEditRulesRetroactively(params: {
 		ruleIds: string[];
 	}> = [];
 
-	for (const row of rows) {
-		const outcome = await evaluateEditRulesOnSample(rulesToRun, {
+	const evaluations = await evaluateEditRulesBatch(
+		rulesToRun,
+		rows.map((row) => ({
 			artist: row.artistName,
 			track: row.trackName,
 			album: row.albumName,
 			album_artist: row.albumArtist ?? ''
-		});
+		}))
+	);
+
+	for (let i = 0; i < rows.length; i += 1) {
+		const outcome = evaluations[i];
 		if (outcome.matched) {
 			matches.push({
-				id: row.id,
+				id: rows[i].id,
 				before: outcome.before,
 				after: outcome.after,
 				ruleIds: outcome.appliedRuleIds
