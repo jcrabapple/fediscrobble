@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	lte,
+	ne,
+	or,
+	sql,
+	type SQL
+} from 'drizzle-orm';
 import { db } from './db';
 import {
 	actors,
@@ -624,6 +637,180 @@ async function resolveEntityTagFields(params: {
 	return { tags: merged, viewerTags: personal.viewerTags };
 }
 
+function normalizeEntityInfoOptions(options?: {
+	period?: StatsPeriod;
+	recentLimit?: number;
+	viewerActorId?: string | null;
+	origin?: string;
+}) {
+	const origin = getPublicOrigin(options?.origin);
+	const period = parseEntityPeriod(options?.period);
+	const since = getStatsPeriodSince(period);
+	const recentLimit = clampLimit(options?.recentLimit, 1, 50, 20);
+	return { origin, period, since, recentLimit };
+}
+
+function queryEntitySummaryCounts(periodFilter: SQL | undefined) {
+	return db
+		.select({
+			totalPlays: sql<number>`count(*)`,
+			totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
+		})
+		.from(scrobbles)
+		.where(periodFilter)
+		.then((r) => r[0]);
+}
+
+function queryEntityTopListeners(periodFilter: SQL | undefined) {
+	return db
+		.select({
+			handle: actors.handle,
+			username: localAccounts.username,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			uri: actors.uri,
+			isLocal: actors.isLocal,
+			plays: sql<number>`count(*)`.as('plays')
+		})
+		.from(scrobbles)
+		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
+		.where(periodFilter)
+		.groupBy(actors.id)
+		.orderBy(desc(sql`count(*)`), asc(actors.handle))
+		.limit(10);
+}
+
+function queryEntityTopTracks(periodFilter: SQL | undefined, limit: number) {
+	return db
+		.select({
+			trackName: scrobbles.trackName,
+			artistName: scrobbles.artistName,
+			albumName: scrobbles.albumName,
+			normalizedTrackKey: scrobbles.normalizedTrackKey,
+			durationMs: scrobbles.durationMs,
+			plays: sql<number>`count(*)`.as('plays')
+		})
+		.from(scrobbles)
+		.where(periodFilter)
+		.groupBy(scrobbles.normalizedTrackKey)
+		.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
+		.limit(limit);
+}
+
+function queryEntityRecentPlays(periodFilter: SQL | undefined, limit: number) {
+	return db
+		.select({
+			id: scrobbles.id,
+			trackName: scrobbles.trackName,
+			artistName: scrobbles.artistName,
+			albumName: scrobbles.albumName,
+			listenedAt: scrobbles.listenedAt,
+			atprotoUri: scrobbles.atprotoUri,
+			releaseId: scrobbles.releaseId,
+			coverUrl: releases.coverUrl,
+			actorHandle: actors.handle,
+			username: localAccounts.username,
+			displayName: actors.displayName,
+			avatarUrl: actors.avatarUrl,
+			actorUri: actors.uri,
+			isLocal: actors.isLocal
+		})
+		.from(scrobbles)
+		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
+		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+		.where(periodFilter)
+		.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
+		.limit(limit);
+}
+
+function queryEntityViewerPlayCount(
+	entityMatch: SQL | undefined,
+	viewerActorId: string | null | undefined,
+	since: Date | null
+): Promise<number | null> {
+	if (!viewerActorId) return Promise.resolve(null);
+	return db
+		.select({ total: sql<number>`count(*)` })
+		.from(scrobbles)
+		.where(
+			and(
+				entityMatch,
+				eq(scrobbles.actorId, viewerActorId),
+				...(since ? [gte(scrobbles.listenedAt, since)] : [])
+			)
+		)
+		.then((r) => Number(r[0]?.total ?? 0));
+}
+
+type EntityTopListenerRow = Awaited<ReturnType<typeof queryEntityTopListeners>>[number];
+type EntityTopTrackRow = Awaited<ReturnType<typeof queryEntityTopTracks>>[number];
+type EntityRecentPlayRow = Awaited<ReturnType<typeof queryEntityRecentPlays>>[number];
+
+function mapEntityBioDto(meta: ResolvedEntityMeta | null): EntityInfoDto['bio'] {
+	return meta?.summary
+		? {
+				summary: meta.summary,
+				source: meta.summarySource,
+				url: meta.summaryUrl
+			}
+		: null;
+}
+
+function mapEntityTopListenersDto(rows: EntityTopListenerRow[]): EntityListenerItem[] {
+	return rows.map((l) => ({
+		handle: l.handle,
+		username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
+		display_name: l.displayName || l.handle,
+		avatar_url: l.avatarUrl,
+		plays: Number(l.plays)
+	}));
+}
+
+function mapEntityTopTracksDto(rows: EntityTopTrackRow[]): EntityTopTrackItem[] {
+	return rows.map((t) => ({
+		track: t.trackName,
+		artist: t.artistName,
+		album: t.albumName,
+		normalized_track_key: t.normalizedTrackKey,
+		duration_ms: t.durationMs ?? null,
+		plays: Number(t.plays)
+	}));
+}
+
+function mapEntityRecentPlaysDto(
+	rows: EntityRecentPlayRow[],
+	origin: string,
+	fallbackCoverUrl: string | null
+): EntityPlayItem[] {
+	return rows.map((r) => {
+		const username = r.username ?? extractLocalUsernameFromUri(r.actorUri, r.isLocal);
+		return {
+			id: r.id,
+			track: r.trackName,
+			artist: r.artistName,
+			album: r.albumName,
+			cover_url: r.coverUrl ?? fallbackCoverUrl,
+			listened_at: r.listenedAt.toISOString(),
+			listen_url: buildListenUrlForRow(origin, {
+				id: r.id,
+				username,
+				actorHandle: r.actorHandle,
+				actorUri: r.actorUri,
+				isLocal: r.isLocal,
+				atprotoUri: r.atprotoUri
+			}),
+			actor: {
+				handle: r.actorHandle,
+				username,
+				display_name: r.displayName || r.actorHandle,
+				avatar_url: r.avatarUrl
+			}
+		};
+	});
+}
+
 export async function getArtistEntityInfo(
 	rawArtist: string,
 	options?: {
@@ -636,10 +823,7 @@ export async function getArtistEntityInfo(
 	const decodedArtist = safeDecodeParam(rawArtist);
 	if (!decodedArtist) return null;
 
-	const origin = getPublicOrigin(options?.origin);
-	const period = parseEntityPeriod(options?.period);
-	const since = getStatsPeriodSince(period);
-	const recentLimit = clampLimit(options?.recentLimit, 1, 50, 20);
+	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normArtistKey = normalizeKeyPart(decodedArtist);
 
 	const artistMatch = normArtistKey
@@ -666,31 +850,8 @@ export async function getArtistEntityInfo(
 
 	const [summaryRow, topListenersRows, topAlbumsRows, topTracksRows, recentRows, viewerPlayRow] =
 		await Promise.all([
-			db
-				.select({
-					totalPlays: sql<number>`count(*)`,
-					totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
-				})
-				.from(scrobbles)
-				.where(periodFilter)
-				.then((r) => r[0]),
-			db
-				.select({
-					handle: actors.handle,
-					username: localAccounts.username,
-					displayName: actors.displayName,
-					avatarUrl: actors.avatarUrl,
-					uri: actors.uri,
-					isLocal: actors.isLocal,
-					plays: sql<number>`count(*)`.as('plays')
-				})
-				.from(scrobbles)
-				.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-				.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-				.where(periodFilter)
-				.groupBy(actors.id)
-				.orderBy(desc(sql`count(*)`), asc(actors.handle))
-				.limit(10),
+			queryEntitySummaryCounts(periodFilter),
+			queryEntityTopListeners(periodFilter),
 			db
 				.select({
 					releaseId: releases.id,
@@ -706,57 +867,9 @@ export async function getArtistEntityInfo(
 				.groupBy(releases.id)
 				.orderBy(desc(sql`count(*)`), asc(releases.albumName))
 				.limit(12),
-			db
-				.select({
-					trackName: scrobbles.trackName,
-					artistName: scrobbles.artistName,
-					albumName: scrobbles.albumName,
-					normalizedTrackKey: scrobbles.normalizedTrackKey,
-					durationMs: scrobbles.durationMs,
-					plays: sql<number>`count(*)`.as('plays')
-				})
-				.from(scrobbles)
-				.where(periodFilter)
-				.groupBy(scrobbles.normalizedTrackKey)
-				.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
-				.limit(15),
-			db
-				.select({
-					id: scrobbles.id,
-					trackName: scrobbles.trackName,
-					artistName: scrobbles.artistName,
-					albumName: scrobbles.albumName,
-					listenedAt: scrobbles.listenedAt,
-					atprotoUri: scrobbles.atprotoUri,
-					releaseId: scrobbles.releaseId,
-					coverUrl: releases.coverUrl,
-					actorHandle: actors.handle,
-					username: localAccounts.username,
-					displayName: actors.displayName,
-					avatarUrl: actors.avatarUrl,
-					actorUri: actors.uri,
-					isLocal: actors.isLocal
-				})
-				.from(scrobbles)
-				.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-				.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-				.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
-				.where(periodFilter)
-				.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
-				.limit(recentLimit),
-			options?.viewerActorId
-				? db
-						.select({ total: sql<number>`count(*)` })
-						.from(scrobbles)
-						.where(
-							and(
-								artistMatch,
-								eq(scrobbles.actorId, options.viewerActorId),
-								...(since ? [gte(scrobbles.listenedAt, since)] : [])
-							)
-						)
-						.then((r) => Number(r[0]?.total ?? 0))
-				: Promise.resolve(null)
+			queryEntityTopTracks(periodFilter, 15),
+			queryEntityRecentPlays(periodFilter, recentLimit),
+			queryEntityViewerPlayCount(artistMatch, options?.viewerActorId, since)
 		]);
 
 	const missingIds = [
@@ -804,13 +917,7 @@ export async function getArtistEntityInfo(
 			recording_mbid: null
 		},
 		isrc: null,
-		bio: meta?.summary
-			? {
-					summary: meta.summary,
-					source: meta.summarySource,
-					url: meta.summaryUrl
-				}
-			: null,
+		bio: mapEntityBioDto(meta),
 		external_urls: meta?.externalUrls ?? {},
 		stats: {
 			total_plays: Number(summaryRow?.totalPlays ?? 0),
@@ -820,13 +927,7 @@ export async function getArtistEntityInfo(
 		},
 		tags: entityTags,
 		viewer_tags: viewerTags,
-		top_listeners: topListenersRows.map((l) => ({
-			handle: l.handle,
-			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
-			display_name: l.displayName || l.handle,
-			avatar_url: l.avatarUrl,
-			plays: Number(l.plays)
-		})),
+		top_listeners: mapEntityTopListenersDto(topListenersRows),
 		top_albums: topAlbumsRows.map((a) => ({
 			release_id: a.releaseId,
 			album: a.albumName,
@@ -835,39 +936,8 @@ export async function getArtistEntityInfo(
 			cover_url: a.coverUrl ?? null,
 			plays: Number(a.plays)
 		})),
-		top_tracks: topTracksRows.map((t) => ({
-			track: t.trackName,
-			artist: t.artistName,
-			album: t.albumName,
-			normalized_track_key: t.normalizedTrackKey,
-			duration_ms: t.durationMs ?? null,
-			plays: Number(t.plays)
-		})),
-		recent_plays: recentRows.map((r) => {
-			const username = r.username ?? extractLocalUsernameFromUri(r.actorUri, r.isLocal);
-			return {
-				id: r.id,
-				track: r.trackName,
-				artist: r.artistName,
-				album: r.albumName,
-				cover_url: r.coverUrl ?? null,
-				listened_at: r.listenedAt.toISOString(),
-				listen_url: buildListenUrlForRow(origin, {
-					id: r.id,
-					username,
-					actorHandle: r.actorHandle,
-					actorUri: r.actorUri,
-					isLocal: r.isLocal,
-					atprotoUri: r.atprotoUri
-				}),
-				actor: {
-					handle: r.actorHandle,
-					username,
-					display_name: r.displayName || r.actorHandle,
-					avatar_url: r.avatarUrl
-				}
-			};
-		})
+		top_tracks: mapEntityTopTracksDto(topTracksRows),
+		recent_plays: mapEntityRecentPlaysDto(recentRows, origin, null)
 	};
 }
 
@@ -885,10 +955,7 @@ export async function getAlbumEntityInfo(
 	const decodedAlbum = safeDecodeParam(rawAlbum);
 	if (!decodedArtist || !decodedAlbum) return null;
 
-	const origin = getPublicOrigin(options?.origin);
-	const period = parseEntityPeriod(options?.period);
-	const since = getStatsPeriodSince(period);
-	const recentLimit = clampLimit(options?.recentLimit, 1, 50, 20);
+	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normAlbumKey = normalizeAlbumKey(decodedArtist, decodedAlbum);
 	const normArtistKey = normalizeKeyPart(decodedArtist);
 
@@ -927,82 +994,11 @@ export async function getAlbumEntityInfo(
 
 	const [summaryRow, topListenersRows, topTracksRows, recentRows, viewerPlayRow] =
 		await Promise.all([
-			db
-				.select({
-					totalPlays: sql<number>`count(*)`,
-					totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
-				})
-				.from(scrobbles)
-				.where(periodFilter)
-				.then((r) => r[0]),
-			db
-				.select({
-					handle: actors.handle,
-					username: localAccounts.username,
-					displayName: actors.displayName,
-					avatarUrl: actors.avatarUrl,
-					uri: actors.uri,
-					isLocal: actors.isLocal,
-					plays: sql<number>`count(*)`.as('plays')
-				})
-				.from(scrobbles)
-				.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-				.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-				.where(periodFilter)
-				.groupBy(actors.id)
-				.orderBy(desc(sql`count(*)`), asc(actors.handle))
-				.limit(10),
-			db
-				.select({
-					trackName: scrobbles.trackName,
-					artistName: scrobbles.artistName,
-					albumName: scrobbles.albumName,
-					normalizedTrackKey: scrobbles.normalizedTrackKey,
-					durationMs: scrobbles.durationMs,
-					plays: sql<number>`count(*)`.as('plays')
-				})
-				.from(scrobbles)
-				.where(periodFilter)
-				.groupBy(scrobbles.normalizedTrackKey)
-				.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
-				.limit(30),
-			db
-				.select({
-					id: scrobbles.id,
-					trackName: scrobbles.trackName,
-					artistName: scrobbles.artistName,
-					albumName: scrobbles.albumName,
-					listenedAt: scrobbles.listenedAt,
-					atprotoUri: scrobbles.atprotoUri,
-					releaseId: scrobbles.releaseId,
-					coverUrl: releases.coverUrl,
-					actorHandle: actors.handle,
-					username: localAccounts.username,
-					displayName: actors.displayName,
-					avatarUrl: actors.avatarUrl,
-					actorUri: actors.uri,
-					isLocal: actors.isLocal
-				})
-				.from(scrobbles)
-				.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-				.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-				.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
-				.where(periodFilter)
-				.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
-				.limit(recentLimit),
-			options?.viewerActorId
-				? db
-						.select({ total: sql<number>`count(*)` })
-						.from(scrobbles)
-						.where(
-							and(
-								albumScrobbleMatch,
-								eq(scrobbles.actorId, options.viewerActorId),
-								...(since ? [gte(scrobbles.listenedAt, since)] : [])
-							)
-						)
-						.then((r) => Number(r[0]?.total ?? 0))
-				: Promise.resolve(null)
+			queryEntitySummaryCounts(periodFilter),
+			queryEntityTopListeners(periodFilter),
+			queryEntityTopTracks(periodFilter, 30),
+			queryEntityRecentPlays(periodFilter, recentLimit),
+			queryEntityViewerPlayCount(albumScrobbleMatch, options?.viewerActorId, since)
 		]);
 
 	if (releaseRow && !releaseRow.coverUrl) {
@@ -1056,13 +1052,7 @@ export async function getAlbumEntityInfo(
 			recording_mbid: null
 		},
 		isrc: null,
-		bio: meta?.summary
-			? {
-					summary: meta.summary,
-					source: meta.summarySource,
-					url: meta.summaryUrl
-				}
-			: null,
+		bio: mapEntityBioDto(meta),
 		external_urls: meta?.externalUrls ?? {},
 		stats: {
 			total_plays: Number(summaryRow?.totalPlays ?? 0),
@@ -1072,47 +1062,10 @@ export async function getAlbumEntityInfo(
 		},
 		tags: entityTags,
 		viewer_tags: viewerTags,
-		top_listeners: topListenersRows.map((l) => ({
-			handle: l.handle,
-			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
-			display_name: l.displayName || l.handle,
-			avatar_url: l.avatarUrl,
-			plays: Number(l.plays)
-		})),
+		top_listeners: mapEntityTopListenersDto(topListenersRows),
 		top_albums: [],
-		top_tracks: topTracksRows.map((t) => ({
-			track: t.trackName,
-			artist: t.artistName,
-			album: t.albumName,
-			normalized_track_key: t.normalizedTrackKey,
-			duration_ms: t.durationMs ?? null,
-			plays: Number(t.plays)
-		})),
-		recent_plays: recentRows.map((r) => {
-			const username = r.username ?? extractLocalUsernameFromUri(r.actorUri, r.isLocal);
-			return {
-				id: r.id,
-				track: r.trackName,
-				artist: r.artistName,
-				album: r.albumName,
-				cover_url: r.coverUrl ?? coverUrl,
-				listened_at: r.listenedAt.toISOString(),
-				listen_url: buildListenUrlForRow(origin, {
-					id: r.id,
-					username,
-					actorHandle: r.actorHandle,
-					actorUri: r.actorUri,
-					isLocal: r.isLocal,
-					atprotoUri: r.atprotoUri
-				}),
-				actor: {
-					handle: r.actorHandle,
-					username,
-					display_name: r.displayName || r.actorHandle,
-					avatar_url: r.avatarUrl
-				}
-			};
-		})
+		top_tracks: mapEntityTopTracksDto(topTracksRows),
+		recent_plays: mapEntityRecentPlaysDto(recentRows, origin, coverUrl)
 	};
 }
 
@@ -1130,10 +1083,7 @@ export async function getTrackEntityInfo(
 	const decodedTrack = safeDecodeParam(rawTrack);
 	if (!decodedArtist || !decodedTrack) return null;
 
-	const origin = getPublicOrigin(options?.origin);
-	const period = parseEntityPeriod(options?.period);
-	const since = getStatsPeriodSince(period);
-	const recentLimit = clampLimit(options?.recentLimit, 1, 50, 20);
+	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normTrackKey = normalizeTrackKey(decodedArtist, decodedTrack);
 
 	const visibleBase = and(
@@ -1166,14 +1116,7 @@ export async function getTrackEntityInfo(
 		recentRows,
 		viewerPlayRow
 	] = await Promise.all([
-		db
-			.select({
-				totalPlays: sql<number>`count(*)`,
-				totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
-			})
-			.from(scrobbles)
-			.where(periodFilter)
-			.then((r) => r[0]),
+		queryEntitySummaryCounts(periodFilter),
 		db
 			.select({ loveCount: sql<number>`count(*)` })
 			.from(trackFeedback)
@@ -1215,60 +1158,13 @@ export async function getTrackEntityInfo(
 			.orderBy(desc(sql`count(*)`))
 			.limit(1)
 			.then((r) => r[0] ?? null),
-		db
-			.select({
-				handle: actors.handle,
-				username: localAccounts.username,
-				displayName: actors.displayName,
-				avatarUrl: actors.avatarUrl,
-				uri: actors.uri,
-				isLocal: actors.isLocal,
-				plays: sql<number>`count(*)`.as('plays')
-			})
-			.from(scrobbles)
-			.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-			.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-			.where(periodFilter)
-			.groupBy(actors.id)
-			.orderBy(desc(sql`count(*)`), asc(actors.handle))
-			.limit(10),
-		db
-			.select({
-				id: scrobbles.id,
-				trackName: scrobbles.trackName,
-				artistName: scrobbles.artistName,
-				albumName: scrobbles.albumName,
-				listenedAt: scrobbles.listenedAt,
-				atprotoUri: scrobbles.atprotoUri,
-				releaseId: scrobbles.releaseId,
-				coverUrl: releases.coverUrl,
-				actorHandle: actors.handle,
-				username: localAccounts.username,
-				displayName: actors.displayName,
-				avatarUrl: actors.avatarUrl,
-				actorUri: actors.uri,
-				isLocal: actors.isLocal
-			})
-			.from(scrobbles)
-			.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-			.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
-			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(periodFilter)
-			.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
-			.limit(recentLimit),
-		options?.viewerActorId
-			? db
-					.select({ total: sql<number>`count(*)` })
-					.from(scrobbles)
-					.where(
-						and(
-							eq(scrobbles.normalizedTrackKey, normTrackKey),
-							eq(scrobbles.actorId, options.viewerActorId),
-							...(since ? [gte(scrobbles.listenedAt, since)] : [])
-						)
-					)
-					.then((r) => Number(r[0]?.total ?? 0))
-			: Promise.resolve(null)
+		queryEntityTopListeners(periodFilter),
+		queryEntityRecentPlays(periodFilter, recentLimit),
+		queryEntityViewerPlayCount(
+			eq(scrobbles.normalizedTrackKey, normTrackKey),
+			options?.viewerActorId,
+			since
+		)
 	]);
 
 	if (topAlbumRow && !topAlbumRow.coverUrl) {
@@ -1314,13 +1210,7 @@ export async function getTrackEntityInfo(
 			recording_mbid: canonicalRow.recordingMbid ?? meta?.mbid ?? null
 		},
 		isrc: null,
-		bio: meta?.summary
-			? {
-					summary: meta.summary,
-					source: meta.summarySource,
-					url: meta.summaryUrl
-				}
-			: null,
+		bio: mapEntityBioDto(meta),
 		external_urls: meta?.externalUrls ?? {},
 		stats: {
 			total_plays: Number(summaryRow?.totalPlays ?? 0),
@@ -1331,40 +1221,10 @@ export async function getTrackEntityInfo(
 		},
 		tags: entityTags,
 		viewer_tags: viewerTags,
-		top_listeners: topListenersRows.map((l) => ({
-			handle: l.handle,
-			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
-			display_name: l.displayName || l.handle,
-			avatar_url: l.avatarUrl,
-			plays: Number(l.plays)
-		})),
+		top_listeners: mapEntityTopListenersDto(topListenersRows),
 		top_albums: [],
 		top_tracks: [],
-		recent_plays: recentRows.map((r) => {
-			const username = r.username ?? extractLocalUsernameFromUri(r.actorUri, r.isLocal);
-			return {
-				id: r.id,
-				track: r.trackName,
-				artist: r.artistName,
-				album: r.albumName,
-				cover_url: r.coverUrl ?? coverUrl,
-				listened_at: r.listenedAt.toISOString(),
-				listen_url: buildListenUrlForRow(origin, {
-					id: r.id,
-					username,
-					actorHandle: r.actorHandle,
-					actorUri: r.actorUri,
-					isLocal: r.isLocal,
-					atprotoUri: r.atprotoUri
-				}),
-				actor: {
-					handle: r.actorHandle,
-					username,
-					display_name: r.displayName || r.actorHandle,
-					avatar_url: r.avatarUrl
-				}
-			};
-		})
+		recent_plays: mapEntityRecentPlaysDto(recentRows, origin, coverUrl)
 	};
 }
 
