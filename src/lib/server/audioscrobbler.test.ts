@@ -1,7 +1,9 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { actors, localAccounts } from './db/schema';
+import { actors, localAccounts, scrobbles } from './db/schema';
 import { generateScrobbleToken, hashScrobbleToken } from './auth';
+import { registerScrobbleFederationHook } from './scrobble';
 import { POST as audioscrobblerPost, GET as audioscrobblerGet } from '../../routes/2.0/+server';
 
 let lfmToken: string;
@@ -156,5 +158,151 @@ describe('Legacy Last.fm Audioscrobbler /2.0/ endpoint', () => {
 			url: new URL(badMethodReq.url)
 		} as Parameters<typeof audioscrobblerPost>[0]);
 		expect(((await badMethodRes.json()) as { error: number }).error).toBe(3);
+	});
+
+	it('commits a 50-track batch in one transaction, returns before federation completes, and skips duplicates', async () => {
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION = '0';
+
+		let releaseFederation!: () => void;
+		const federationGate = new Promise<void>((resolve) => {
+			releaseFederation = resolve;
+		});
+		let federationFinished = false;
+		const federatedPayloads: Array<{ scrobbleId: string; trackName: string }> = [];
+
+		const restoreHook = registerScrobbleFederationHook(
+			async (payload) => {
+				await federationGate;
+				return `https://fediscrobble.app/users/lfmuser/listens/${payload.scrobbleId}`;
+			},
+			async (payloads) => {
+				for (const p of payloads) {
+					federatedPayloads.push({ scrobbleId: p.scrobbleId, trackName: p.trackName });
+				}
+				await federationGate;
+				federationFinished = true;
+				return payloads.map((p) => ({
+					scrobbleId: p.scrobbleId,
+					apActivityUri: `https://fediscrobble.app/users/lfmuser/listens/${p.scrobbleId}`
+				}));
+			}
+		);
+
+		const txSpy = vi.spyOn(db, 'transaction');
+
+		try {
+			const baseSec = Math.floor(new Date('2026-07-01T12:00:00Z').getTime() / 1000);
+			const fields: Record<string, string> = {
+				method: 'track.scrobble',
+				sk: lfmToken,
+				format: 'json'
+			};
+			// 48 unique tracks + 2 duplicates (index 1 duplicates index 0; index 25 duplicates index 24)
+			for (let i = 0; i < 50; i++) {
+				const isDup = i === 1 || i === 25;
+				const trackIdx = isDup ? i - 1 : i;
+				const ts = isDup ? baseSec + (i - 1) * 300 + 30 : baseSec + i * 300;
+				fields[`artist[${i}]`] = `Batch50 Artist ${trackIdx % 5}`;
+				fields[`track[${i}]`] = `Batch50 Track ${trackIdx}`;
+				fields[`album[${i}]`] = `Batch50 Album ${trackIdx % 3}`;
+				fields[`timestamp[${i}]`] = String(ts);
+			}
+
+			const req = makeFormRequest(fields);
+			const res = await audioscrobblerPost({
+				request: req,
+				url: new URL(req.url)
+			} as Parameters<typeof audioscrobblerPost>[0]);
+
+			expect(res.status).toBe(200);
+			// Must return immediately before background federation finishes
+			expect(federationFinished).toBe(false);
+			// Must commit all 50 tracks in a single IMMEDIATE transaction
+			expect(txSpy).toHaveBeenCalledTimes(1);
+
+			const body = (await res.json()) as {
+				scrobbles: {
+					'@attr': { accepted: number; ignored: number };
+					scrobble: Array<{
+						track: { '#text': string };
+						ignoredMessage: { code: string; '#text': string };
+					}>;
+				};
+			};
+			expect(body.scrobbles['@attr']).toEqual({ accepted: 48, ignored: 2 });
+			expect(body.scrobbles.scrobble).toHaveLength(50);
+			expect(body.scrobbles.scrobble[0]?.ignoredMessage['#text']).toBe('');
+			expect(body.scrobbles.scrobble[1]?.ignoredMessage['#text']).toBe(
+				'Duplicate within dedup window'
+			);
+			expect(body.scrobbles.scrobble[24]?.ignoredMessage['#text']).toBe('');
+			expect(body.scrobbles.scrobble[25]?.ignoredMessage['#text']).toBe(
+				'Duplicate within dedup window'
+			);
+
+			// Release background federation and wait for async apActivityUri persistence
+			releaseFederation();
+			await vi.waitFor(async () => {
+				expect(federationFinished).toBe(true);
+				expect(federatedPayloads).toHaveLength(48);
+				const firstId = federatedPayloads[0].scrobbleId;
+				const [row] = await db
+					.select({ apActivityUri: scrobbles.apActivityUri })
+					.from(scrobbles)
+					.where(eq(scrobbles.id, firstId));
+				expect(row?.apActivityUri).toBe(
+					`https://fediscrobble.app/users/lfmuser/listens/${firstId}`
+				);
+			});
+		} finally {
+			releaseFederation();
+			txSpy.mockRestore();
+			restoreHook();
+			if (prevDisable === undefined) {
+				delete process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+			} else {
+				process.env.FEDISCROBBLE_DISABLE_FEDERATION = prevDisable;
+			}
+		}
+	});
+
+	it('preserves exact XML ordering and duplicate messages for mixed track.scrobble batches', async () => {
+		const ts = Math.floor(new Date('2026-07-02T12:00:00Z').getTime() / 1000);
+		const xmlReq = makeFormRequest({
+			method: 'track.scrobble',
+			sk: lfmToken,
+			'artist[0]': 'Alvvays',
+			'track[0]': 'Archie, Marry Me',
+			'album[0]': 'Alvvays',
+			'timestamp[0]': String(ts),
+			'artist[1]': 'Alvvays',
+			'track[1]': 'Archie, Marry Me',
+			'album[1]': 'Alvvays',
+			'timestamp[1]': String(ts + 60),
+			'artist[2]': 'Alvvays',
+			'track[2]': 'Adult Diversion',
+			'album[2]': 'Alvvays',
+			'timestamp[2]': String(ts + 300)
+		});
+
+		const res = await audioscrobblerPost({
+			request: xmlReq,
+			url: new URL(xmlReq.url)
+		} as Parameters<typeof audioscrobblerPost>[0]);
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toContain('application/xml');
+		const xml = await res.text();
+		expect(xml).toContain('<scrobbles accepted="2" ignored="1">');
+		expect(xml).toContain(
+			'<ignoredMessage code="0">Duplicate within dedup window</ignoredMessage>'
+		);
+		const firstIdx = xml.indexOf('Archie, Marry Me');
+		const dupIdx = xml.indexOf('Duplicate within dedup window');
+		const thirdIdx = xml.indexOf('Adult Diversion');
+		expect(firstIdx).toBeGreaterThan(-1);
+		expect(dupIdx).toBeGreaterThan(firstIdx);
+		expect(thirdIdx).toBeGreaterThan(dupIdx);
 	});
 });

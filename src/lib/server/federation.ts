@@ -734,7 +734,18 @@ federation
 			actorRow.ed25519PublicKeyJwk &&
 			actorRow.ed25519PrivateKeyJwk
 		) {
-			return [
+			const fingerprint = buildKeyPairFingerprint(
+				actorRow.rsaPublicKeyJwk,
+				actorRow.rsaPrivateKeyJwk,
+				actorRow.ed25519PublicKeyJwk,
+				actorRow.ed25519PrivateKeyJwk
+			);
+			const cached = keyPairCache.get(actorRow.id);
+			if (cached && cached.fingerprint === fingerprint) {
+				return cached.pairs;
+			}
+
+			const pairs: ActorKeyPairs = [
 				{
 					publicKey: await importJwk(JSON.parse(actorRow.rsaPublicKeyJwk) as JsonWebKey, 'public'),
 					privateKey: await importJwk(
@@ -753,28 +764,43 @@ federation
 					)
 				}
 			];
+			setCachedActorKeyPairs(actorRow.id, fingerprint, pairs);
+			return pairs;
 		}
 
 		let pending = keyGenInFlight.get(actorRow.id);
 		if (!pending) {
+			invalidateActorKeyPairCache(actorRow.id);
 			pending = (async () => {
 				const rsa = await generateCryptoKeyPair('RSASSA-PKCS1-v1_5');
 				const ed25519 = await generateCryptoKeyPair('Ed25519');
+				const rsaPublicKeyJwk = JSON.stringify(await exportJwk(rsa.publicKey));
+				const rsaPrivateKeyJwk = encryptSecret(JSON.stringify(await exportJwk(rsa.privateKey)));
+				const ed25519PublicKeyJwk = JSON.stringify(await exportJwk(ed25519.publicKey));
+				const ed25519PrivateKeyJwk = encryptSecret(
+					JSON.stringify(await exportJwk(ed25519.privateKey))
+				);
 
 				await db
 					.update(actors)
 					.set({
-						rsaPublicKeyJwk: JSON.stringify(await exportJwk(rsa.publicKey)),
-						rsaPrivateKeyJwk: encryptSecret(JSON.stringify(await exportJwk(rsa.privateKey))),
-						ed25519PublicKeyJwk: JSON.stringify(await exportJwk(ed25519.publicKey)),
-						ed25519PrivateKeyJwk: encryptSecret(
-							JSON.stringify(await exportJwk(ed25519.privateKey))
-						),
+						rsaPublicKeyJwk,
+						rsaPrivateKeyJwk,
+						ed25519PublicKeyJwk,
+						ed25519PrivateKeyJwk,
 						updatedAt: new Date()
 					})
 					.where(eq(actors.id, actorRow.id));
 
-				return [rsa, ed25519];
+				const pairs: ActorKeyPairs = [rsa, ed25519];
+				const fingerprint = buildKeyPairFingerprint(
+					rsaPublicKeyJwk,
+					rsaPrivateKeyJwk,
+					ed25519PublicKeyJwk,
+					ed25519PrivateKeyJwk
+				);
+				setCachedActorKeyPairs(actorRow.id, fingerprint, pairs);
+				return pairs;
 			})().finally(() => {
 				keyGenInFlight.delete(actorRow.id);
 			});
@@ -783,10 +809,45 @@ federation
 		return pending;
 	});
 
-const keyGenInFlight = new Map<
-	string,
-	Promise<Array<{ publicKey: CryptoKey; privateKey: CryptoKey }>>
->();
+type ActorKeyPairs = Array<{ publicKey: CryptoKey; privateKey: CryptoKey }>;
+
+interface CachedActorKeyPairs {
+	fingerprint: string;
+	pairs: ActorKeyPairs;
+}
+
+const MAX_KEY_PAIR_CACHE_SIZE = 500;
+const keyPairCache = new Map<string, CachedActorKeyPairs>();
+const keyGenInFlight = new Map<string, Promise<ActorKeyPairs>>();
+
+function buildKeyPairFingerprint(
+	rsaPublicKeyJwk: string,
+	rsaPrivateKeyJwk: string,
+	ed25519PublicKeyJwk: string,
+	ed25519PrivateKeyJwk: string
+): string {
+	return `${rsaPublicKeyJwk}\0${rsaPrivateKeyJwk}\0${ed25519PublicKeyJwk}\0${ed25519PrivateKeyJwk}`;
+}
+
+function setCachedActorKeyPairs(actorId: string, fingerprint: string, pairs: ActorKeyPairs): void {
+	if (keyPairCache.has(actorId)) {
+		keyPairCache.delete(actorId);
+	} else if (keyPairCache.size >= MAX_KEY_PAIR_CACHE_SIZE) {
+		const oldestKey = keyPairCache.keys().next().value;
+		if (oldestKey !== undefined) {
+			keyPairCache.delete(oldestKey);
+		}
+	}
+	keyPairCache.set(actorId, { fingerprint, pairs });
+}
+
+export function invalidateActorKeyPairCache(actorId?: string): void {
+	if (actorId === undefined) {
+		keyPairCache.clear();
+		return;
+	}
+	keyPairCache.delete(actorId);
+}
 
 federation.setObjectDispatcher(
 	Listen,
@@ -1386,7 +1447,76 @@ export async function emitListenForScrobble(
 	return activity.id?.href ?? null;
 }
 
-registerScrobbleFederationHook(emitListenForScrobble);
+export async function emitListensForScrobblesBatch(
+	payloads: FederatedScrobblePayload[]
+): Promise<Array<{ scrobbleId: string; apActivityUri: string | null }>> {
+	if (payloads.length === 0) return [];
+
+	const actorIds = [...new Set(payloads.map((p) => p.actorId))];
+	const accountRows = await db
+		.select({ actorId: localAccounts.actorId, username: localAccounts.username })
+		.from(localAccounts)
+		.where(
+			actorIds.length === 1
+				? eq(localAccounts.actorId, actorIds[0])
+				: inArray(localAccounts.actorId, actorIds)
+		);
+	const usernameByActorId = new Map(accountRows.map((r) => [r.actorId, r.username]));
+	if (usernameByActorId.size === 0) {
+		return payloads.map((p) => ({ scrobbleId: p.scrobbleId, apActivityUri: null }));
+	}
+
+	const hasPublic = payloads.some((p) => p.visibility === 'public');
+	let relayRecipients: Recipient[] = [];
+	if (hasPublic) {
+		const relays = await db
+			.select()
+			.from(relaySubscriptions)
+			.where(eq(relaySubscriptions.enabled, true));
+		relayRecipients = relays.map((r) => ({
+			id: new URL(r.relayUri),
+			inboxId: new URL(r.inboxUri)
+		}));
+	}
+
+	const origin = getPublicOrigin();
+	const ctx = federation.createContext(new URL(origin), undefined);
+	const results: Array<{ scrobbleId: string; apActivityUri: string | null }> = [];
+
+	for (const payload of payloads) {
+		const username = usernameByActorId.get(payload.actorId);
+		if (!username) {
+			results.push({ scrobbleId: payload.scrobbleId, apActivityUri: null });
+			continue;
+		}
+
+		try {
+			const activity = buildListenActivity(origin, username, payload);
+			await ctx.sendActivity({ identifier: username }, 'followers', activity, {
+				preferSharedInbox: true
+			});
+
+			if (payload.visibility === 'public' && relayRecipients.length > 0) {
+				await ctx.sendActivity({ identifier: username }, relayRecipients, activity);
+			}
+
+			results.push({
+				scrobbleId: payload.scrobbleId,
+				apActivityUri: activity.id?.href ?? null
+			});
+		} catch (err) {
+			console.error(`[federation] failed to emit Listen for scrobble ${payload.scrobbleId}:`, err);
+			results.push({ scrobbleId: payload.scrobbleId, apActivityUri: null });
+		}
+
+		// Yield between serialized sendActivity calls so concurrent HTTP requests aren't starved
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+
+	return results;
+}
+
+registerScrobbleFederationHook(emitListenForScrobble, emitListensForScrobblesBatch);
 
 export async function followActorByHandleOrUri(
 	localActorId: string,

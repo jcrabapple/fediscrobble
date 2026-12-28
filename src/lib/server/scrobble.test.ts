@@ -9,9 +9,13 @@ import {
 	getProfileStats,
 	recordScrobble,
 	recordScrobblesBatch,
+	registerScrobbleFederationHook,
+	registerScrobbleMirrorHook,
 	updateNowPlaying,
-	updateScrobbleMetadata
+	updateScrobbleMetadata,
+	type FederatedScrobblePayload
 } from './scrobble';
+import { subscribePublicListens, type PublicListenEvent } from './stream';
 import * as metadataMod from './metadata';
 import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 import { GET as validateToken } from '../../routes/1/validate-token/+server';
@@ -812,5 +816,155 @@ describe('updateScrobbleMetadata', () => {
 				albumName: ''
 			})
 		).toEqual({ status: 'forbidden' });
+	});
+});
+
+describe('async federation, mirroring, and stream side effects', () => {
+	it('dispatches federation asynchronously in recordScrobble, updates apActivityUri, and catches errors', async () => {
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION = '0';
+
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let settled = false;
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		const restoreHook = registerScrobbleFederationHook(async (payload) => {
+			await gate;
+			settled = true;
+			return `https://fediscrobble.app/users/testlistener/listens/${payload.scrobbleId}`;
+		});
+
+		try {
+			const res = await recordScrobble(testActorId, {
+				artistName: 'Async Band',
+				trackName: 'Non Blocking Track',
+				listenedAt: new Date('2026-06-01T10:00:00Z'),
+				visibility: 'public'
+			});
+			expect(res.status).toBe('recorded');
+			expect(settled).toBe(false);
+
+			release();
+			await vi.waitFor(async () => {
+				const [row] = await db
+					.select({ apActivityUri: scrobbles.apActivityUri })
+					.from(scrobbles)
+					.where(eq(scrobbles.id, res.scrobbleId!));
+				expect(row?.apActivityUri).toBe(
+					`https://fediscrobble.app/users/testlistener/listens/${res.scrobbleId}`
+				);
+			});
+
+			// Errors in background federation must be caught and logged without failing storage
+			const restoreFailing = registerScrobbleFederationHook(() =>
+				Promise.reject(new Error('simulated federation outage'))
+			);
+			try {
+				const res2 = await recordScrobble(testActorId, {
+					artistName: 'Async Band',
+					trackName: 'Error Resilient Track',
+					listenedAt: new Date('2026-06-01T10:10:00Z'),
+					visibility: 'public'
+				});
+				expect(res2.status).toBe('recorded');
+				await vi.waitFor(() => {
+					expect(errorSpy).toHaveBeenCalled();
+				});
+			} finally {
+				restoreFailing();
+			}
+		} finally {
+			release();
+			errorSpy.mockRestore();
+			restoreHook();
+			if (prevDisable === undefined) {
+				delete process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+			} else {
+				process.env.FEDISCROBBLE_DISABLE_FEDERATION = prevDisable;
+			}
+		}
+	});
+
+	it('triggers federation, ATProto mirroring, and live stream in recordScrobblesBatch while honoring skip flags', async () => {
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION = '0';
+
+		const batchFedSpy = vi.fn((payloads: FederatedScrobblePayload[]) =>
+			Promise.resolve(
+				payloads.map((p) => ({
+					scrobbleId: p.scrobbleId,
+					apActivityUri: `https://fediscrobble.app/users/testlistener/listens/${p.scrobbleId}`
+				}))
+			)
+		);
+		const mirrorSpy = vi.fn((payload: FederatedScrobblePayload & { source: string }) => {
+			void payload;
+			return Promise.resolve();
+		});
+		const streamedEvents: PublicListenEvent[] = [];
+
+		const restoreFed = registerScrobbleFederationHook(() => Promise.resolve(null), batchFedSpy);
+		const restoreMirror = registerScrobbleMirrorHook(mirrorSpy);
+		const unsubscribe = subscribePublicListens((ev) => streamedEvents.push(ev));
+
+		try {
+			const nowMs = Date.now();
+			const batch = await recordScrobblesBatch(testActorId, [
+				{
+					artistName: 'Batch Effects Artist',
+					trackName: 'Public Recent Track',
+					albumName: 'Effects Album',
+					listenedAt: new Date(nowMs - 60_000),
+					source: 'audioscrobbler-2.0',
+					visibility: 'public',
+					skipFederation: false,
+					skipStream: false
+				},
+				{
+					artistName: 'Batch Effects Artist',
+					trackName: 'Followers Recent Track',
+					albumName: 'Effects Album',
+					listenedAt: new Date(nowMs - 30_000),
+					source: 'audioscrobbler-2.0',
+					visibility: 'followers',
+					skipFederation: false,
+					skipStream: false
+				},
+				{
+					artistName: 'Batch Effects Artist',
+					trackName: 'Skipped Import Track',
+					albumName: 'Effects Album',
+					listenedAt: new Date(nowMs - 10_000),
+					source: 'listenbrainz',
+					visibility: 'public',
+					skipFederation: true,
+					skipStream: true
+				}
+			]);
+
+			expect(batch.recorded).toBe(3);
+			// Only the non-skipped public recent play should publish to live stream
+			expect(streamedEvents.map((e) => e.track)).toEqual(['Public Recent Track']);
+
+			await vi.waitFor(() => {
+				expect(batchFedSpy).toHaveBeenCalledTimes(1);
+				expect(batchFedSpy.mock.calls[0]?.[0]).toHaveLength(2);
+				// Mirror only receives public non-atproto tracks with !skipFederation
+				expect(mirrorSpy).toHaveBeenCalledTimes(1);
+				expect(mirrorSpy.mock.calls[0]?.[0]?.trackName).toBe('Public Recent Track');
+			});
+		} finally {
+			unsubscribe();
+			restoreMirror();
+			restoreFed();
+			if (prevDisable === undefined) {
+				delete process.env.FEDISCROBBLE_DISABLE_FEDERATION;
+			} else {
+				process.env.FEDISCROBBLE_DISABLE_FEDERATION = prevDisable;
+			}
+		}
 	});
 });
