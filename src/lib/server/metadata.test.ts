@@ -17,7 +17,8 @@ import {
 	runArtworkBackfillPass,
 	scoreAlbumCandidate,
 	setMusicBrainzRateLimitMsForTest,
-	stripEditionSuffixes
+	stripEditionSuffixes,
+	waitMusicBrainzRateLimit
 } from './metadata';
 import { getProfileStats } from './scrobble';
 
@@ -650,5 +651,52 @@ describe('multi-provider artwork resolver and backfill pipeline', () => {
 		expect(stats.nowPlaying?.coverUrl).toBe(
 			'https://coverartarchive.org/release/biophilia/500.jpg'
 		);
+	});
+});
+
+describe('waitMusicBrainzRateLimit AbortSignal support', () => {
+	it('rejects promptly on an already-aborted signal without delaying later callers', async () => {
+		setMusicBrainzRateLimitMsForTest(200);
+		try {
+			const controller = new AbortController();
+			controller.abort();
+
+			await expect(waitMusicBrainzRateLimit(controller.signal)).rejects.toThrow();
+
+			// Subsequent caller should acquire immediately because the aborted caller did not take a slot
+			const start = performance.now();
+			await waitMusicBrainzRateLimit();
+			expect(performance.now() - start).toBeLessThan(50);
+		} finally {
+			setMusicBrainzRateLimitMsForTest(0);
+		}
+	});
+
+	it('releases queued and sleeping waiters immediately on abort without holding a slot', async () => {
+		setMusicBrainzRateLimitMsForTest(220);
+		try {
+			// Slot 1 acquires immediately
+			await waitMusicBrainzRateLimit();
+
+			const start = performance.now();
+			const abortedController = new AbortController();
+			const waiter2 = waitMusicBrainzRateLimit(abortedController.signal);
+			const waiter3 = waitMusicBrainzRateLimit();
+
+			// Abort waiter2 while it is sleeping for its slot
+			setTimeout(() => abortedController.abort(), 30);
+
+			await expect(waiter2).rejects.toThrow();
+			const abortElapsed = performance.now() - start;
+			expect(abortElapsed).toBeLessThan(120);
+
+			// waiter3 should complete after ~1 interval (220ms), NOT ~2 intervals (440ms)
+			await waiter3;
+			const waiter3Elapsed = performance.now() - start;
+			expect(waiter3Elapsed).toBeGreaterThanOrEqual(190);
+			expect(waiter3Elapsed).toBeLessThan(360);
+		} finally {
+			setMusicBrainzRateLimitMsForTest(0);
+		}
 	});
 });

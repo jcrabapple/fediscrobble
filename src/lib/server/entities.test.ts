@@ -16,12 +16,14 @@ import {
 	resolveCachedEntityMetadata,
 	sanitizeHttpsUrl,
 	searchAll,
-	stripHtmlTags
+	stripHtmlTags,
+	waitForPendingEntityMetadataRefreshesForTest
 } from './entities';
 import { recordLbFeedback } from './listenbrainz';
-import { setMusicBrainzRateLimitMsForTest } from './metadata';
+import { normalizeKeyPart, setMusicBrainzRateLimitMsForTest } from './metadata';
 import { getActorCalendarMonths, recordScrobble } from './scrobble';
 import { getGlobalDiscovery } from './social';
+import { actions as trackPageActions } from '../../routes/track/[artist]/[track]/+page.server';
 import {
 	GET as getArtistApi,
 	OPTIONS as optionsArtistApi
@@ -606,5 +608,321 @@ describe('Global /listens, /leaderboard, /search, and calendar months', () => {
 		expect(source).toContain('aria-activedescendant=');
 		expect(source).toContain('role="listbox"');
 		expect(source).toContain('role="option"');
+	});
+});
+
+describe('Non-blocking background entity metadata refresh & transient error handling', () => {
+	it('returns immediately on cold misses, deduplicates 4 concurrent requests into 1 background refresh, and serves cached metadata next', async () => {
+		const artistName = 'Async Refresh Artist 4x';
+		await recordScrobble(aliceActorId, {
+			artistName,
+			trackName: 'Async Refresh Track',
+			albumName: 'Async Refresh Album',
+			visibility: 'public',
+			listenedAt: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = '0';
+		setMusicBrainzRateLimitMsForTest(0);
+
+		let searchCalls = 0;
+		let detailCalls = 0;
+		let wikiCalls = 0;
+		let releaseFetch!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseFetch = resolve;
+		});
+
+		const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('musicbrainz.org/ws/2/artist/?query=')) {
+				searchCalls += 1;
+				await gate;
+				return new Response(
+					JSON.stringify({
+						artists: [{ id: 'mbid-async-4x', name: artistName, score: 100 }]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.includes('musicbrainz.org/ws/2/artist/mbid-async-4x')) {
+				detailCalls += 1;
+				return new Response(
+					JSON.stringify({
+						tags: [{ name: 'ambient', count: 9 }],
+						relations: [
+							{
+								type: 'wikipedia',
+								url: { resource: 'https://en.wikipedia.org/wiki/Async_Refresh_Artist' }
+							}
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.includes('en.wikipedia.org/api/rest_v1/page/summary/')) {
+				wikiCalls += 1;
+				return new Response(
+					JSON.stringify({
+						type: 'standard',
+						extract: 'Background refreshed artist bio.',
+						content_urls: {
+							desktop: { page: 'https://en.wikipedia.org/wiki/Async_Refresh_Artist' }
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		});
+
+		try {
+			const start = performance.now();
+			const results = await Promise.all([
+				getArtistEntityInfo(artistName),
+				getArtistEntityInfo(artistName),
+				getArtistEntityInfo(artistName),
+				getArtistEntityInfo(artistName)
+			]);
+			const elapsedMs = performance.now() - start;
+
+			expect(elapsedMs).toBeLessThan(150);
+			for (const res of results) {
+				expect(res).not.toBeNull();
+				expect(res!.artist).toBe(artistName);
+				expect(res!.bio).toBeNull();
+			}
+
+			// Allow background refresh to finish
+			releaseFetch();
+			await waitForPendingEntityMetadataRefreshesForTest();
+
+			expect(searchCalls).toBe(1);
+			expect(detailCalls).toBe(1);
+			expect(wikiCalls).toBe(1);
+
+			// Subsequent call serves cached metadata without triggering fetch
+			fetchSpy.mockClear();
+			const warm = await getArtistEntityInfo(artistName);
+			expect(warm?.mbids.artist_mbid).toBe('mbid-async-4x');
+			expect(warm?.bio?.summary).toBe('Background refreshed artist bio.');
+			expect(warm?.tags.map((t) => t.tag)).toContain('ambient');
+			expect(fetchSpy).not.toHaveBeenCalled();
+		} finally {
+			releaseFetch();
+			await waitForPendingEntityMetadataRefreshesForTest();
+			process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable ?? '1';
+			fetchSpy.mockRestore();
+		}
+	});
+
+	it('serves stale metadata immediately, preserves stale rows on transient errors, and only caches confirmed misses', async () => {
+		const staleArtist = 'Stale Preserved Artist';
+		const staleKey = normalizeKeyPart(staleArtist);
+		await recordScrobble(aliceActorId, {
+			artistName: staleArtist,
+			trackName: 'Stale Song',
+			albumName: 'Stale Album',
+			visibility: 'public',
+			listenedAt: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const pastFetched = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+		const pastExpired = new Date(Date.now() - 24 * 60 * 60 * 1000);
+		await db
+			.insert(entityMetadata)
+			.values({
+				entityType: 'artist',
+				normalizedKey: staleKey,
+				displayName: staleArtist,
+				secondaryName: '',
+				mbid: 'mbid-stale-1',
+				summary: 'Existing stale summary',
+				summarySource: 'wikipedia',
+				summaryUrl: 'https://en.wikipedia.org/wiki/Stale_Preserved_Artist',
+				imageUrl: null,
+				externalUrlsJson: '{}',
+				mbTagsJson: JSON.stringify(['shoegaze']),
+				fetchedAt: pastFetched,
+				expiresAt: pastExpired
+			})
+			.onConflictDoUpdate({
+				target: [entityMetadata.entityType, entityMetadata.normalizedKey],
+				set: {
+					summary: 'Existing stale summary',
+					fetchedAt: pastFetched,
+					expiresAt: pastExpired
+				}
+			});
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = '0';
+		setMusicBrainzRateLimitMsForTest(0);
+
+		const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('musicbrainz.org/ws/2/artist/mbid-stale-1')) {
+				return Promise.resolve(new Response('Service Unavailable', { status: 503 }));
+			}
+			if (url.includes('transient-429-artist')) {
+				return Promise.resolve(new Response('Too Many Requests', { status: 429 }));
+			}
+			if (url.includes('transient-net-artist')) {
+				return Promise.reject(new TypeError('fetch failed'));
+			}
+			if (url.includes('confirmed-miss-artist')) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ artists: [] }), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				);
+			}
+			return Promise.resolve(new Response('{}', { status: 404 }));
+		});
+
+		try {
+			// Stale row is returned immediately; background 503 leaves stale row intact
+			const staleInfo = await getArtistEntityInfo(staleArtist);
+			expect(staleInfo?.bio?.summary).toBe('Existing stale summary');
+			await waitForPendingEntityMetadataRefreshesForTest();
+
+			const [preservedRow] = await db
+				.select()
+				.from(entityMetadata)
+				.where(
+					and(eq(entityMetadata.entityType, 'artist'), eq(entityMetadata.normalizedKey, staleKey))
+				)
+				.limit(1);
+			expect(preservedRow?.summary).toBe('Existing stale summary');
+			expect(preservedRow?.expiresAt.getTime()).toBe(pastExpired.getTime());
+
+			// Cold miss with HTTP 429 must not write negative cache entry
+			const rateLimited = await resolveCachedEntityMetadata({
+				entityType: 'artist',
+				normalizedKey: 'transient-429-key',
+				displayName: 'transient-429-artist'
+			});
+			expect(rateLimited).toBeNull();
+			const [row429] = await db
+				.select()
+				.from(entityMetadata)
+				.where(
+					and(
+						eq(entityMetadata.entityType, 'artist'),
+						eq(entityMetadata.normalizedKey, 'transient-429-key')
+					)
+				)
+				.limit(1);
+			expect(row429).toBeUndefined();
+
+			// Cold miss with network error must not write negative cache entry
+			const netErr = await resolveCachedEntityMetadata({
+				entityType: 'artist',
+				normalizedKey: 'transient-net-key',
+				displayName: 'transient-net-artist'
+			});
+			expect(netErr).toBeNull();
+			const [rowNet] = await db
+				.select()
+				.from(entityMetadata)
+				.where(
+					and(
+						eq(entityMetadata.entityType, 'artist'),
+						eq(entityMetadata.normalizedKey, 'transient-net-key')
+					)
+				)
+				.limit(1);
+			expect(rowNet).toBeUndefined();
+
+			// Confirmed miss (empty MusicBrainz result) persists 3-day negative cache entry
+			const confirmedMiss = await resolveCachedEntityMetadata({
+				entityType: 'artist',
+				normalizedKey: 'confirmed-miss-key',
+				displayName: 'confirmed-miss-artist'
+			});
+			expect(confirmedMiss?.summary).toBeNull();
+			const [rowMiss] = await db
+				.select()
+				.from(entityMetadata)
+				.where(
+					and(
+						eq(entityMetadata.entityType, 'artist'),
+						eq(entityMetadata.normalizedKey, 'confirmed-miss-key')
+					)
+				)
+				.limit(1);
+			expect(rowMiss).toBeDefined();
+			const ttlMs = rowMiss.expiresAt.getTime() - rowMiss.fetchedAt.getTime();
+			expect(ttlMs).toBeGreaterThanOrEqual(2 * 24 * 60 * 60 * 1000);
+			expect(ttlMs).toBeLessThanOrEqual(4 * 24 * 60 * 60 * 1000);
+		} finally {
+			await waitForPendingEntityMetadataRefreshesForTest();
+			process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable ?? '1';
+			fetchSpy.mockRestore();
+		}
+	});
+
+	it('completes track toggleLove action immediately without blocking on upstream metadata fetches', async () => {
+		const artistName = 'Love Fast Artist';
+		const trackName = 'Love Fast Track';
+		await recordScrobble(aliceActorId, {
+			artistName,
+			trackName,
+			albumName: 'Love Fast Album',
+			recordingMbid: '11111111-1111-4111-8111-111111111111',
+			visibility: 'public',
+			listenedAt: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = '0';
+		setMusicBrainzRateLimitMsForTest(0);
+
+		let releaseFetch!: () => void;
+		const fetchGate = new Promise<void>((resolve) => {
+			releaseFetch = resolve;
+		});
+
+		const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+			await fetchGate;
+			return new Response(JSON.stringify({ relations: [], tags: [] }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			});
+		});
+
+		try {
+			const formData = new FormData();
+			formData.set('score', '1');
+			const start = performance.now();
+			const res = await trackPageActions.toggleLove({
+				params: { artist: artistName, track: trackName },
+				request: new Request(
+					'https://fediscrobble.app/track/Love%20Fast%20Artist/Love%20Fast%20Track',
+					{
+						method: 'POST',
+						body: formData
+					}
+				),
+				locals: aliceLocals
+			} as Parameters<typeof trackPageActions.toggleLove>[0]);
+			const elapsedMs = performance.now() - start;
+
+			expect(elapsedMs).toBeLessThan(150);
+			expect(res).toEqual({ ok: true, loved: true });
+		} finally {
+			releaseFetch();
+			await waitForPendingEntityMetadataRefreshesForTest();
+			process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable ?? '1';
+			fetchSpy.mockRestore();
+		}
 	});
 });

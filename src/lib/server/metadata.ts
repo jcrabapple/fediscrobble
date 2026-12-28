@@ -303,27 +303,114 @@ let artworkBackfillInFlight: Promise<ArtworkBackfillSummary> | null = null;
 
 export function setMusicBrainzRateLimitMsForTest(ms: number): void {
 	musicBrainzMinIntervalMs = Math.max(0, ms);
+	lastMusicBrainzCall = 0;
 }
 
 function escapeLucenePhrase(raw: string): string {
 	return raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim();
 }
 
-export function waitMusicBrainzRateLimit(): Promise<void> {
-	const next = rateLimitChain.then(async () => {
-		if (musicBrainzMinIntervalMs <= 0) {
-			lastMusicBrainzCall = Date.now();
-			return;
-		}
-		const now = Date.now();
-		const waitMs = Math.max(0, musicBrainzMinIntervalMs - (now - lastMusicBrainzCall));
-		if (waitMs > 0) {
-			await new Promise((resolve) => setTimeout(resolve, waitMs));
-		}
-		lastMusicBrainzCall = Date.now();
+function createAbortError(signal: AbortSignal): Error {
+	if (signal.reason instanceof Error) return signal.reason;
+	const err = new Error(
+		typeof signal.reason === 'string' ? signal.reason : 'The operation was aborted.'
+	);
+	err.name = 'AbortError';
+	return err;
+}
+
+export function waitMusicBrainzRateLimit(signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) {
+		return Promise.reject(createAbortError(signal));
+	}
+
+	const prev = rateLimitChain;
+	let releaseChain!: () => void;
+	const nextChain = new Promise<void>((resolve) => {
+		releaseChain = resolve;
 	});
-	rateLimitChain = next.catch(() => {});
-	return next;
+	rateLimitChain = nextChain;
+
+	return new Promise<void>((resolve, reject) => {
+		let settled = false;
+		let isHead = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+
+		const cleanup = () => {
+			if (timer !== null) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			if (signal) {
+				signal.removeEventListener('abort', onAbort);
+			}
+		};
+
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			if (isHead) {
+				releaseChain();
+			}
+			reject(createAbortError(signal!));
+		};
+
+		if (signal) {
+			signal.addEventListener('abort', onAbort, { once: true });
+		}
+
+		void prev.then(() => {
+			isHead = true;
+			if (settled || signal?.aborted) {
+				if (!settled) {
+					settled = true;
+					cleanup();
+					reject(createAbortError(signal!));
+				}
+				releaseChain();
+				return;
+			}
+
+			if (musicBrainzMinIntervalMs <= 0) {
+				settled = true;
+				cleanup();
+				lastMusicBrainzCall = Date.now();
+				releaseChain();
+				resolve();
+				return;
+			}
+
+			const now = Date.now();
+			const waitMs = Math.max(0, musicBrainzMinIntervalMs - (now - lastMusicBrainzCall));
+			if (waitMs <= 0) {
+				settled = true;
+				cleanup();
+				lastMusicBrainzCall = Date.now();
+				releaseChain();
+				resolve();
+				return;
+			}
+
+			timer = setTimeout(() => {
+				timer = null;
+				if (settled || signal?.aborted) {
+					if (!settled) {
+						settled = true;
+						cleanup();
+						reject(createAbortError(signal!));
+					}
+					releaseChain();
+					return;
+				}
+				settled = true;
+				cleanup();
+				lastMusicBrainzCall = Date.now();
+				releaseChain();
+				resolve();
+			}, waitMs);
+		});
+	});
 }
 
 interface ProviderResult<T> {
