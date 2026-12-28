@@ -1,6 +1,12 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { editRules, releases, scrobbles } from './db/schema';
+import {
+	EditRuleWorkerLease,
+	REGEX_EVAL_TIMEOUT_MS,
+	REGEX_EVAL_TOTAL_BUDGET_MS,
+	type ReplaceRegexJobItem
+} from './edit-rule-worker';
 import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 
 export type RuleKind = 'exact' | 'regex';
@@ -1060,6 +1066,7 @@ export function updateActorEditRule(
 		.returning()
 		.get();
 
+	clearDisabledEditRuleCache(ruleId);
 	return ruleRowToDto(updated);
 }
 
@@ -1081,6 +1088,7 @@ export function deleteActorEditRule(actorId: string, ruleId: string): void {
 	db.delete(editRules)
 		.where(and(eq(editRules.id, ruleId), eq(editRules.actorId, actorId)))
 		.run();
+	clearDisabledEditRuleCache(ruleId);
 }
 
 export function upsertRememberedExactRule(params: {
@@ -1185,42 +1193,73 @@ export function upsertRememberedExactRule(params: {
 	);
 }
 
-const safeRegexCache = new Map<string, RegExp>();
+const PREVIEW_RULE_ID = 'preview-rule';
+const MAX_DISABLED_RULE_CACHE = 5000;
+const disabledRuleIds = new Set<string>();
+const safeRegexCache = new Map<string, { pattern: string; flags: string }>();
 
-function compileValidatedRuleRegex(
+export function clearDisabledEditRuleCache(ruleId?: string): void {
+	if (ruleId) {
+		disabledRuleIds.delete(ruleId);
+	} else {
+		disabledRuleIds.clear();
+	}
+}
+
+function disableTimedOutRule(rule: EditRuleDto): void {
+	if (!rule.id || rule.id === PREVIEW_RULE_ID) return;
+	if (!disabledRuleIds.has(rule.id)) {
+		if (disabledRuleIds.size >= MAX_DISABLED_RULE_CACHE) {
+			const oldestId = disabledRuleIds.values().next().value;
+			if (oldestId !== undefined) disabledRuleIds.delete(oldestId);
+		}
+		disabledRuleIds.add(rule.id);
+	}
+	try {
+		db.update(editRules)
+			.set({
+				enabled: false,
+				updatedAt: new Date()
+			})
+			.where(and(eq(editRules.id, rule.id), eq(editRules.enabled, true)))
+			.run();
+	} catch {
+		// In-memory disabledRuleIds cache still prevents repeat worker spawns if DB is busy
+	}
+}
+
+function getValidatedRuleRegexSpec(
 	pattern: string,
 	flags: string,
 	extractMode: boolean
-): RegExp | null {
+): { pattern: string; flags: string } | null {
 	const key = `${flags}\0${extractMode ? 1 : 0}\0${pattern}`;
 	const cached = safeRegexCache.get(key);
 	if (cached) {
-		cached.lastIndex = 0;
 		return cached;
 	}
 	try {
 		const validated = validateSafeRegexPattern(pattern, flags, extractMode);
-		const compiled = new RegExp(validated.pattern, validated.flags);
 		if (safeRegexCache.size >= 500) {
 			const oldestKey = safeRegexCache.keys().next().value;
 			if (oldestKey !== undefined) safeRegexCache.delete(oldestKey);
 		}
-		safeRegexCache.set(key, compiled);
-		return compiled;
+		safeRegexCache.set(key, validated);
+		return validated;
 	} catch {
 		return null;
 	}
 }
 
-export function evaluateEditRulesOnSample(
+export async function evaluateEditRulesOnSample(
 	rules: EditRuleDto[],
 	sample: RuleSampleFields
-): {
+): Promise<{
 	matched: boolean;
 	appliedRuleIds: string[];
 	before: RuleSampleFields;
 	after: RuleSampleFields;
-} {
+}> {
 	const before: RuleSampleFields = {
 		artist: sample.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
 		track: sample.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
@@ -1234,91 +1273,57 @@ export function evaluateEditRulesOnSample(
 		.filter((r) => r.enabled)
 		.sort((a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at));
 
-	for (const rule of ordered) {
-		let ruleMatched = false;
+	if (ordered.length === 0) {
+		return {
+			matched: false,
+			appliedRuleIds,
+			before,
+			after: current
+		};
+	}
 
-		if (rule.kind === 'exact') {
-			const curArtistKey = normalizeKeyPart(current.artist);
-			const curTrackKey = normalizeKeyPart(current.track);
-			const curAlbumKey = current.album ? normalizeKeyPart(current.album) : '';
-			if (
-				curArtistKey === rule.match_artist &&
-				curTrackKey === rule.match_track &&
-				(!rule.match_album || curAlbumKey === rule.match_album)
-			) {
-				let changed = false;
-				if (rule.replace_artist && rule.replace_artist.trim()) {
-					const next = rule.replace_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-					if (next !== current.artist) {
-						current.artist = next;
-						changed = true;
-					}
-				}
-				if (rule.replace_track && rule.replace_track.trim()) {
-					const next = rule.replace_track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-					if (next !== current.track) {
-						current.track = next;
-						changed = true;
-					}
-				}
-				if (rule.replace_album !== null) {
-					const next = rule.replace_album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-					if (next !== current.album) {
-						current.album = next;
-						changed = true;
-					}
-				}
-				if (rule.replace_album_artist !== null) {
-					const next = rule.replace_album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
-					if (next !== current.album_artist) {
-						current.album_artist = next;
-						changed = true;
-					}
-				}
-				if (changed) {
-					ruleMatched = true;
-				}
-			}
-		} else if (rule.regex_pattern) {
-			if (rule.extract_mode) {
-				const re = compileValidatedRuleRegex(rule.regex_pattern, rule.regex_flags, true);
-				if (!re) continue;
-				const sourceText =
-					rule.extract_source_field === 'artist'
-						? current.artist
-						: rule.extract_source_field === 'album'
-							? current.album
-							: rule.extract_source_field === 'combined'
-								? `${current.artist} — ${current.track}`
-								: current.track;
+	const evalStartedAt = Date.now();
+	let budgetExhausted = false;
+	const timedOutSignatures = new Set<string>();
+	let lease: EditRuleWorkerLease | null = null;
 
-				const execRes = re.exec(sourceText);
-				const groups = execRes?.groups;
-				if (groups) {
+	try {
+		for (const rule of ordered) {
+			let ruleMatched = false;
+
+			if (rule.kind === 'exact') {
+				const curArtistKey = normalizeKeyPart(current.artist);
+				const curTrackKey = normalizeKeyPart(current.track);
+				const curAlbumKey = current.album ? normalizeKeyPart(current.album) : '';
+				if (
+					curArtistKey === rule.match_artist &&
+					curTrackKey === rule.match_track &&
+					(!rule.match_album || curAlbumKey === rule.match_album)
+				) {
 					let changed = false;
-					if (typeof groups.artist === 'string' && groups.artist.trim()) {
-						const next = groups.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+					if (rule.replace_artist && rule.replace_artist.trim()) {
+						const next = rule.replace_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 						if (next !== current.artist) {
 							current.artist = next;
 							changed = true;
 						}
 					}
-					if (typeof groups.track === 'string' && groups.track.trim()) {
-						const next = groups.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+					if (rule.replace_track && rule.replace_track.trim()) {
+						const next = rule.replace_track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 						if (next !== current.track) {
 							current.track = next;
 							changed = true;
 						}
 					}
-					if (typeof groups.album === 'string') {
-						const next = groups.album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+					if (rule.replace_album !== null) {
+						const next = rule.replace_album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 						if (next !== current.album) {
 							current.album = next;
 							changed = true;
 						}
 					}
-					if (typeof groups.albumArtist === 'string') {
-						const next = groups.albumArtist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+					if (rule.replace_album_artist !== null) {
+						const next = rule.replace_album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 						if (next !== current.album_artist) {
 							current.album_artist = next;
 							changed = true;
@@ -1328,77 +1333,213 @@ export function evaluateEditRulesOnSample(
 						ruleMatched = true;
 					}
 				}
-			} else {
-				const baseRe = compileValidatedRuleRegex(rule.regex_pattern, rule.regex_flags, false);
-				if (!baseRe) continue;
-				const globalFlags = baseRe.flags.includes('g') ? baseRe.flags : `${baseRe.flags}g`;
-				let globalRe: RegExp;
-				try {
-					globalRe = new RegExp(baseRe.source, globalFlags);
-				} catch {
-					continue;
-				}
+			} else if (rule.regex_pattern) {
+				if (disabledRuleIds.has(rule.id)) continue;
+				if (budgetExhausted) continue;
 
-				let changed = false;
-				for (const field of rule.regex_fields) {
-					if (field === 'track') {
-						const rep = rule.replace_track ?? '';
-						if (globalRe.test(current.track)) {
-							globalRe.lastIndex = 0;
-							const next = current.track.replace(globalRe, rep).replace(/\s+/g, ' ').trim();
-							if (next && next !== current.track) {
-								current.track = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+				if (rule.extract_mode) {
+					const spec = getValidatedRuleRegexSpec(rule.regex_pattern, rule.regex_flags, true);
+					if (!spec) continue;
+
+					const sourceText =
+						rule.extract_source_field === 'artist'
+							? current.artist
+							: rule.extract_source_field === 'album'
+								? current.album
+								: rule.extract_source_field === 'combined'
+									? `${current.artist} — ${current.track}`
+									: current.track;
+
+					const sigKey = `E\0${spec.flags}\0${spec.pattern}\0${sourceText}`;
+					if (timedOutSignatures.has(sigKey)) {
+						disableTimedOutRule(rule);
+						continue;
+					}
+
+					const remainingBudgetMs = REGEX_EVAL_TOTAL_BUDGET_MS - (Date.now() - evalStartedAt);
+					if (remainingBudgetMs <= 0) {
+						budgetExhausted = true;
+						continue;
+					}
+					const ruleTimeoutMs = Math.min(REGEX_EVAL_TIMEOUT_MS, remainingBudgetMs);
+					const givenFullRuleBudget = ruleTimeoutMs >= REGEX_EVAL_TIMEOUT_MS;
+
+					lease ??= new EditRuleWorkerLease();
+					const outcome = await lease.run(
+						{
+							mode: 'extract',
+							pattern: spec.pattern,
+							flags: spec.flags,
+							sourceText
+						},
+						ruleTimeoutMs
+					);
+
+					if (outcome.status === 'timeout') {
+						if (givenFullRuleBudget) {
+							timedOutSignatures.add(sigKey);
+							disableTimedOutRule(rule);
+						} else {
+							budgetExhausted = true;
+						}
+						continue;
+					}
+					if (outcome.status !== 'ok') {
+						continue;
+					}
+
+					const groups = outcome.groups;
+					if (groups) {
+						let changed = false;
+						if (typeof groups.artist === 'string' && groups.artist.trim()) {
+							const next = groups.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+							if (next !== current.artist) {
+								current.artist = next;
 								changed = true;
 							}
 						}
-						globalRe.lastIndex = 0;
-					} else if (field === 'artist') {
-						const rep = rule.replace_artist ?? '';
-						if (globalRe.test(current.artist)) {
-							globalRe.lastIndex = 0;
-							const next = current.artist.replace(globalRe, rep).replace(/\s+/g, ' ').trim();
-							if (next && next !== current.artist) {
-								current.artist = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+						if (typeof groups.track === 'string' && groups.track.trim()) {
+							const next = groups.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
+							if (next !== current.track) {
+								current.track = next;
 								changed = true;
 							}
 						}
-						globalRe.lastIndex = 0;
-					} else if (field === 'album') {
-						const rep = rule.replace_album ?? '';
-						if (current.album && globalRe.test(current.album)) {
-							globalRe.lastIndex = 0;
-							const next = current.album.replace(globalRe, rep).replace(/\s+/g, ' ').trim();
+						if (typeof groups.album === 'string') {
+							const next = groups.album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 							if (next !== current.album) {
-								current.album = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+								current.album = next;
 								changed = true;
 							}
 						}
-						globalRe.lastIndex = 0;
-					} else if (field === 'album_artist') {
-						const rep = rule.replace_album_artist ?? '';
-						if (current.album_artist && globalRe.test(current.album_artist)) {
-							globalRe.lastIndex = 0;
-							const next = current.album_artist.replace(globalRe, rep).replace(/\s+/g, ' ').trim();
+						if (typeof groups.albumArtist === 'string') {
+							const next = groups.albumArtist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN);
 							if (next !== current.album_artist) {
-								current.album_artist = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+								current.album_artist = next;
 								changed = true;
 							}
 						}
-						globalRe.lastIndex = 0;
+						if (changed) {
+							ruleMatched = true;
+						}
+					}
+				} else {
+					const spec = getValidatedRuleRegexSpec(rule.regex_pattern, rule.regex_flags, false);
+					if (!spec) continue;
+
+					const items: ReplaceRegexJobItem[] = [];
+					for (const field of rule.regex_fields) {
+						if (field === 'track') {
+							items.push({
+								field: 'track',
+								text: current.track,
+								replace: rule.replace_track ?? ''
+							});
+						} else if (field === 'artist') {
+							items.push({
+								field: 'artist',
+								text: current.artist,
+								replace: rule.replace_artist ?? ''
+							});
+						} else if (field === 'album' && current.album) {
+							items.push({
+								field: 'album',
+								text: current.album,
+								replace: rule.replace_album ?? ''
+							});
+						} else if (field === 'album_artist' && current.album_artist) {
+							items.push({
+								field: 'album_artist',
+								text: current.album_artist,
+								replace: rule.replace_album_artist ?? ''
+							});
+						}
+					}
+					if (items.length === 0) continue;
+
+					const sigKey = `R\0${spec.flags}\0${spec.pattern}\0${items.map((it) => it.text).join('\x01')}`;
+					if (timedOutSignatures.has(sigKey)) {
+						disableTimedOutRule(rule);
+						continue;
+					}
+
+					const remainingBudgetMs = REGEX_EVAL_TOTAL_BUDGET_MS - (Date.now() - evalStartedAt);
+					if (remainingBudgetMs <= 0) {
+						budgetExhausted = true;
+						continue;
+					}
+					const ruleTimeoutMs = Math.min(REGEX_EVAL_TIMEOUT_MS, remainingBudgetMs);
+					const givenFullRuleBudget = ruleTimeoutMs >= REGEX_EVAL_TIMEOUT_MS;
+
+					lease ??= new EditRuleWorkerLease();
+					const outcome = await lease.run(
+						{
+							mode: 'replace',
+							pattern: spec.pattern,
+							flags: spec.flags,
+							items
+						},
+						ruleTimeoutMs
+					);
+
+					if (outcome.status === 'timeout') {
+						if (givenFullRuleBudget) {
+							timedOutSignatures.add(sigKey);
+							disableTimedOutRule(rule);
+						} else {
+							budgetExhausted = true;
+						}
+						continue;
+					}
+					if (outcome.status !== 'ok') {
+						continue;
+					}
+
+					const updates = outcome.updates ?? {};
+					let changed = false;
+					if (updates.track !== undefined) {
+						const next = updates.track.replace(/\s+/g, ' ').trim();
+						if (next && next !== current.track) {
+							current.track = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+							changed = true;
+						}
+					}
+					if (updates.artist !== undefined) {
+						const next = updates.artist.replace(/\s+/g, ' ').trim();
+						if (next && next !== current.artist) {
+							current.artist = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+							changed = true;
+						}
+					}
+					if (updates.album !== undefined) {
+						const next = updates.album.replace(/\s+/g, ' ').trim();
+						if (next !== current.album) {
+							current.album = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+							changed = true;
+						}
+					}
+					if (updates.album_artist !== undefined) {
+						const next = updates.album_artist.replace(/\s+/g, ' ').trim();
+						if (next !== current.album_artist) {
+							current.album_artist = next.slice(0, MAX_SCROBBLE_FIELD_LEN);
+							changed = true;
+						}
+					}
+					if (changed) {
+						ruleMatched = true;
 					}
 				}
-				if (changed) {
-					ruleMatched = true;
+			}
+
+			if (ruleMatched) {
+				appliedRuleIds.push(rule.id);
+				if (rule.stop_after_match) {
+					break;
 				}
 			}
 		}
-
-		if (ruleMatched) {
-			appliedRuleIds.push(rule.id);
-			if (rule.stop_after_match) {
-				break;
-			}
-		}
+	} finally {
+		lease?.release();
 	}
 
 	return {
@@ -1409,18 +1550,18 @@ export function evaluateEditRulesOnSample(
 	};
 }
 
-export function testEditRulePayload(params: {
+export async function testEditRulePayload(params: {
 	actorId: string;
 	rule?: CreateOrUpdateRuleInput;
 	useSavedRules?: boolean;
 	sample: Partial<RuleSampleFields>;
-}): {
+}): Promise<{
 	matched: boolean;
 	applied_rule_ids: string[];
 	applied_rule_names: string[];
 	before: RuleSampleFields;
 	after: RuleSampleFields;
-} {
+}> {
 	const sample: RuleSampleFields = {
 		artist:
 			typeof params.sample.artist === 'string'
@@ -1448,7 +1589,7 @@ export function testEditRulePayload(params: {
 		const validated = normalizeAndValidateRuleInput(params.rule);
 		const nowIso = new Date().toISOString();
 		rulesToRun.push({
-			id: 'preview-rule',
+			id: PREVIEW_RULE_ID,
 			kind: validated.kind,
 			name: validated.name,
 			enabled: true,
@@ -1474,7 +1615,7 @@ export function testEditRulePayload(params: {
 	}
 
 	const nameById = new Map(rulesToRun.map((r) => [r.id, r.name]));
-	const outcome = evaluateEditRulesOnSample(rulesToRun, sample);
+	const outcome = await evaluateEditRulesOnSample(rulesToRun, sample);
 	return {
 		matched: outcome.matched,
 		applied_rule_ids: outcome.appliedRuleIds,
@@ -1554,17 +1695,17 @@ export interface RetroactiveApplySample {
 	after: RuleSampleFields;
 }
 
-export function applyEditRulesRetroactively(params: {
+export async function applyEditRulesRetroactively(params: {
 	actorId: string;
 	ruleId?: string | null;
 	dryRun?: boolean;
 	limit?: number;
-}): {
+}): Promise<{
 	scanned: number;
 	matched: number;
 	updated: number;
 	samples: RetroactiveApplySample[];
-} {
+}> {
 	const limit = Math.min(MAX_BULK_EDIT_ROWS, Math.max(1, Math.floor(params.limit ?? 2000)));
 	const dryRun = params.dryRun !== false;
 
@@ -1604,7 +1745,7 @@ export function applyEditRulesRetroactively(params: {
 	}> = [];
 
 	for (const row of rows) {
-		const outcome = evaluateEditRulesOnSample(rulesToRun, {
+		const outcome = await evaluateEditRulesOnSample(rulesToRun, {
 			artist: row.artistName,
 			track: row.trackName,
 			album: row.albumName,

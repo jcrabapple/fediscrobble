@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isActionFailure } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { db } from './db';
@@ -7,6 +7,7 @@ import { hashScrobbleToken } from './auth';
 import {
 	EditRuleError,
 	applyEditRulesRetroactively,
+	clearDisabledEditRuleCache,
 	createActorEditRule,
 	deleteActorEditRule,
 	evaluateEditRulesOnSample,
@@ -16,6 +17,7 @@ import {
 	upsertRememberedExactRule,
 	validateSafeRegexPattern
 } from './edit-rules';
+import { getEditRuleWorkerStats } from './edit-rule-worker';
 import {
 	bulkDeleteScrobbles,
 	bulkEditScrobbles,
@@ -67,6 +69,11 @@ beforeAll(async () => {
 		name: 'Rules Test'
 	});
 	locals = { user: { actor, account } };
+});
+
+afterEach(async () => {
+	await db.delete(editRules).where(eq(editRules.actorId, actorId));
+	clearDisabledEditRuleCache();
 });
 
 describe('ReDoS static validation', () => {
@@ -189,7 +196,7 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 		expect(() => deleteActorEditRule(actorId, created.id)).toThrow(/not found/);
 	});
 
-	it('applies regex cleanup rules with priority, stop_after_match and album_artist replacement', () => {
+	it('applies regex cleanup rules with priority, stop_after_match and album_artist replacement', async () => {
 		const strip = createActorEditRule(actorId, {
 			kind: 'regex',
 			name: 'Strip remaster suffix',
@@ -200,7 +207,7 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 			replace_album: ''
 		});
 
-		const outcome = evaluateEditRulesOnSample(listActorEditRules(actorId), {
+		const outcome = await evaluateEditRulesOnSample(listActorEditRules(actorId), {
 			artist: 'The Band',
 			track: 'Song (2020 Remaster)',
 			album: 'Album (2015 Remastered)',
@@ -220,7 +227,7 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 			extract_mode: true,
 			extract_source_field: 'track'
 		});
-		const extracted = evaluateEditRulesOnSample([extract], {
+		const extracted = await evaluateEditRulesOnSample([extract], {
 			artist: 'Unknown',
 			track: 'Mystery — Deep Cut',
 			album: '',
@@ -239,7 +246,7 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 			extract_mode: true,
 			extract_source_field: 'combined'
 		});
-		const combinedOutcome = evaluateEditRulesOnSample([combinedRule], {
+		const combinedOutcome = await evaluateEditRulesOnSample([combinedRule], {
 			artist: 'Combo Artist',
 			track: 'Combo Track',
 			album: '',
@@ -256,7 +263,7 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 			extract_mode: true,
 			extract_source_field: 'track'
 		});
-		const aaOutcome = evaluateEditRulesOnSample([albumArtistRule], {
+		const aaOutcome = await evaluateEditRulesOnSample([albumArtistRule], {
 			artist: 'Various',
 			track: '[Comp Artist] Comp Track',
 			album: '',
@@ -270,14 +277,14 @@ describe('edit rule CRUD and deterministic pipeline', () => {
 		deleteActorEditRule(actorId, albumArtistRule.id);
 	});
 
-	it('exposes dry-run rule testing with saved rules and preview payloads', () => {
+	it('exposes dry-run rule testing with saved rules and preview payloads', async () => {
 		const rule = createActorEditRule(actorId, {
 			kind: 'exact',
 			match_artist: 'Preview Artist',
 			match_track: 'Preview Track',
 			replace_track: 'Preview Track Fixed'
 		});
-		const preview = testEditRulePayload({
+		const preview = await testEditRulePayload({
 			actorId,
 			useSavedRules: true,
 			sample: { artist: 'Preview Artist', track: 'Preview Track', album: '' }
@@ -371,11 +378,11 @@ describe('ingest rule application, retroactive apply and bulk hygiene', () => {
 			replaceTrack: 'Retro Song (Fixed)'
 		});
 
-		const dry = applyEditRulesRetroactively({ actorId, ruleId: rule.id, dryRun: true });
+		const dry = await applyEditRulesRetroactively({ actorId, ruleId: rule.id, dryRun: true });
 		expect(dry.matched).toBeGreaterThanOrEqual(2);
 		expect(dry.updated).toBe(0);
 
-		const real = applyEditRulesRetroactively({ actorId, ruleId: rule.id, dryRun: false });
+		const real = await applyEditRulesRetroactively({ actorId, ruleId: rule.id, dryRun: false });
 		expect(real.updated).toBeGreaterThanOrEqual(2);
 
 		const rows = await db
@@ -698,7 +705,7 @@ describe('ReDoS eval guards and remember-rule pre-edit snapshots', () => {
 
 		const hugeTrack = 'x'.repeat(2 * 1024 * 1024);
 		const started = Date.now();
-		const payload = testEditRulePayload({
+		const payload = await testEditRulePayload({
 			actorId,
 			rule: {
 				kind: 'regex',
@@ -866,5 +873,228 @@ describe('ReDoS eval guards and remember-rule pre-edit snapshots', () => {
 		expect(rewrittenRow.albumName).toBe('Remember Mobile New Album');
 
 		await db.delete(editRules).where(eq(editRules.id, patchBody.rule_id!));
+	});
+});
+
+describe('worker-thread regex eval timeout hardening', () => {
+	it('enforces single-rule eval timeout, auto-disables offending rule, and avoids worker re-spawns on repeat scrobbles', async () => {
+		const slowRule = createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Slow 3-wildcard rule',
+			regex_pattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x',
+			regex_flags: 'i',
+			regex_fields: ['track', 'artist', 'album', 'album_artist'],
+			replace_track: 'SHOULD_NOT_REPLACE'
+		});
+
+		const craftedTrack = 'ab'.repeat(150);
+		const statsBefore = getEditRuleWorkerStats();
+		const startedFirst = Date.now();
+		const firstRes = await recordScrobble(actorId, {
+			artistName: 'Worker Single Artist',
+			trackName: craftedTrack,
+			albumName: 'Worker Single Album',
+			listenedAt: new Date(Date.now() - 180_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		const elapsedFirst = Date.now() - startedFirst;
+
+		expect(elapsedFirst).toBeLessThan(1000);
+		expect(firstRes.status).toBe('recorded');
+		const [firstRow] = await db
+			.select({ trackName: scrobbles.trackName })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, firstRes.scrobbleId!))
+			.limit(1);
+		expect(firstRow?.trackName).toBe(craftedTrack);
+
+		const statsAfterFirst = getEditRuleWorkerStats();
+		expect(statsAfterFirst.timeoutCount).toBeGreaterThan(statsBefore.timeoutCount);
+
+		const refreshed = listActorEditRules(actorId).find((r) => r.id === slowRule.id);
+		expect(refreshed?.enabled).toBe(false);
+
+		// Repeat scrobble must not re-spawn workers or time out again
+		const startedRepeat = Date.now();
+		const repeatRes = await recordScrobble(actorId, {
+			artistName: 'Worker Single Artist Repeat',
+			trackName: craftedTrack,
+			albumName: 'Worker Single Album',
+			listenedAt: new Date(Date.now() - 120_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		const elapsedRepeat = Date.now() - startedRepeat;
+		expect(elapsedRepeat).toBeLessThan(250);
+		expect(repeatRes.status).toBe('recorded');
+
+		// Even with a stale DTO where enabled=true, the in-memory disabled cache skips worker execution
+		const staleOutcome = await evaluateEditRulesOnSample([slowRule], {
+			artist: 'Worker Single Artist Stale',
+			track: craftedTrack,
+			album: 'Worker Single Album',
+			album_artist: ''
+		});
+		expect(staleOutcome.matched).toBe(false);
+		const statsAfterRepeat = getEditRuleWorkerStats();
+		expect(statsAfterRepeat.spawnCount).toBe(statsAfterFirst.spawnCount);
+		expect(statsAfterRepeat.timeoutCount).toBe(statsAfterFirst.timeoutCount);
+
+		// Explicit re-enable clears the cached disable so edited rules can run again
+		const reenabled = updateActorEditRule(actorId, slowRule.id, {
+			enabled: true,
+			regex_pattern: '\\s*\\(Live\\)$',
+			replace_track: ''
+		});
+		expect(reenabled.enabled).toBe(true);
+		const afterFixOutcome = await evaluateEditRulesOnSample([reenabled], {
+			artist: 'Worker Single Artist',
+			track: 'Song (Live)',
+			album: 'Album',
+			album_artist: ''
+		});
+		expect(afterFixOutcome.matched).toBe(true);
+		expect(afterFixOutcome.after.track).toBe('Song');
+	});
+
+	it('bounds 50 identical slow regex rules targeting all 4 fields to <2s on crafted 300-char input', async () => {
+		const createdIds: string[] = [];
+		for (let i = 0; i < 50; i += 1) {
+			const rule = createActorEditRule(actorId, {
+				kind: 'regex',
+				name: `Slow Identical ${i}`,
+				priority: 100 + i,
+				regex_pattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x',
+				regex_flags: 'i',
+				regex_fields: ['track', 'artist', 'album', 'album_artist'],
+				replace_track: 'HACKED'
+			});
+			createdIds.push(rule.id);
+		}
+		expect(createdIds.length).toBe(50);
+
+		const craftedTrack = 'ab'.repeat(150);
+		const started = Date.now();
+		const res = await recordScrobble(actorId, {
+			artistName: 'Stack50 Artist',
+			trackName: craftedTrack,
+			albumName: 'Stack50 Album',
+			albumArtist: 'Stack50 Album Artist',
+			listenedAt: new Date(Date.now() - 240_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		const elapsed = Date.now() - started;
+
+		expect(elapsed).toBeLessThan(2000);
+		expect(res.status).toBe('recorded');
+		const [row] = await db
+			.select({ trackName: scrobbles.trackName })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, res.scrobbleId!))
+			.limit(1);
+		expect(row?.trackName).toBe(craftedTrack);
+		expect(listActorEditRules(actorId).every((r) => r.enabled === false)).toBe(true);
+	});
+
+	it('bounds 50 distinct slow regex rules targeting all 4 fields to <2s via total eval budget', async () => {
+		for (let i = 0; i < 50; i += 1) {
+			createActorEditRule(actorId, {
+				kind: 'regex',
+				name: `Slow Distinct ${i}`,
+				priority: 100 + i,
+				regex_pattern: `[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x${i}`,
+				regex_flags: 'i',
+				regex_fields: ['track', 'artist', 'album', 'album_artist'],
+				replace_track: 'HACKED'
+			});
+		}
+
+		const craftedTrack = 'ab'.repeat(150);
+		const started = Date.now();
+		const res = await recordScrobble(actorId, {
+			artistName: 'Distinct50 Artist',
+			trackName: craftedTrack,
+			albumName: 'Distinct50 Album',
+			albumArtist: 'Distinct50 Album Artist',
+			listenedAt: new Date(Date.now() - 300_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		const elapsed = Date.now() - started;
+
+		expect(elapsed).toBeLessThan(2000);
+		expect(res.status).toBe('recorded');
+		const [row] = await db
+			.select({ trackName: scrobbles.trackName })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, res.scrobbleId!))
+			.limit(1);
+		expect(row?.trackName).toBe(craftedTrack);
+	});
+
+	it('preserves legit rules after a slow rule breach and keeps preview-rule unpoisoned', async () => {
+		createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Slow First Rule',
+			priority: 10,
+			regex_pattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: 'BAD'
+		});
+		createActorEditRule(actorId, {
+			kind: 'regex',
+			name: 'Legit Remaster Rule',
+			priority: 20,
+			regex_pattern: '\\s*\\(\\d{4}\\s+Remaster(?:ed)?\\)$',
+			regex_flags: 'i',
+			regex_fields: ['track'],
+			replace_track: ''
+		});
+
+		const trackInput = `${'ab'.repeat(130)} (2022 Remaster)`;
+		const res = await recordScrobble(actorId, {
+			artistName: 'Mixed Pipeline Artist',
+			trackName: trackInput,
+			albumName: 'Mixed Album',
+			listenedAt: new Date(Date.now() - 360_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(res.status).toBe('recorded');
+		const [row] = await db
+			.select({ trackName: scrobbles.trackName })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, res.scrobbleId!))
+			.limit(1);
+		expect(row?.trackName).toBe('ab'.repeat(130));
+
+		// Preview slow rule does not poison preview-rule ID for subsequent fast preview tests
+		const slowPreview = await testEditRulePayload({
+			actorId,
+			rule: {
+				kind: 'regex',
+				regex_pattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x',
+				regex_fields: ['track'],
+				replace_track: 'BAD'
+			},
+			sample: { artist: 'A', track: 'ab'.repeat(150), album: '' }
+		});
+		expect(slowPreview.matched).toBe(false);
+
+		const fastPreview = await testEditRulePayload({
+			actorId,
+			rule: {
+				kind: 'regex',
+				regex_pattern: '\\s*\\(Remastered\\)$',
+				regex_fields: ['track'],
+				replace_track: ''
+			},
+			sample: { artist: 'A', track: 'Good Song (Remastered)', album: '' }
+		});
+		expect(fastPreview.matched).toBe(true);
+		expect(fastPreview.after.track).toBe('Good Song');
 	});
 });

@@ -430,19 +430,19 @@ function sanitizeArtistMbids(raw: ArtistMbidCredit[] | null | undefined): {
 	return { list: cleaned, json: JSON.stringify(cleaned) };
 }
 
-function normalizeScrobbleInput(
+async function normalizeScrobbleInput(
 	input: ScrobbleInput,
 	nowMs: number,
 	rules?: EditRuleDto[],
 	matchedRuleIds?: string[]
-): NormalizedScrobbleInput {
+): Promise<NormalizedScrobbleInput> {
 	let trackName = input.trackName.trim().slice(0, 300);
 	let artistName = input.artistName.trim().slice(0, 300);
 	let albumName = (input.albumName ?? '').trim().slice(0, 300);
 	let albumArtist = input.albumArtist?.trim().slice(0, 300) || '';
 
 	if (rules && rules.length > 0 && !input.skipEditRules) {
-		const evaluated = evaluateEditRulesOnSample(rules, {
+		const evaluated = await evaluateEditRulesOnSample(rules, {
 			artist: artistName,
 			track: trackName,
 			album: albumName,
@@ -900,7 +900,7 @@ export async function recordScrobble(
 ): Promise<ScrobbleResult> {
 	const rules = input.skipEditRules ? [] : getEnabledEditRulesForActor(actorId);
 	const matchedRuleIds: string[] = [];
-	const normalized = normalizeScrobbleInput(input, Date.now(), rules, matchedRuleIds);
+	const normalized = await normalizeScrobbleInput(input, Date.now(), rules, matchedRuleIds);
 	const {
 		trackName,
 		artistName,
@@ -1765,16 +1765,26 @@ export async function recordScrobblesBatch(
 		const chunkMirrors: Array<FederatedScrobblePayload & { source: string }> = [];
 		const chunkStreamPublishes: typeof pendingStreamPublishes = [];
 
+		const nowMs = Date.now();
+		const chunkNormalized: Array<{
+			rowIndex: number;
+			input: ScrobbleInput;
+			normalized: NormalizedScrobbleInput;
+			rowMatchedIds: string[];
+		}> = [];
+		for (let rowIndex = chunkStart; rowIndex < chunkEnd; rowIndex += 1) {
+			const input = inputs[rowIndex];
+			const rowMatchedIds: string[] = [];
+			const normalized = await normalizeScrobbleInput(input, nowMs, rules, rowMatchedIds);
+			chunkNormalized.push({ rowIndex, input, normalized, rowMatchedIds });
+		}
+
 		const chunkResults = db.transaction(
 			(tx) => {
 				const releaseCache = new Map<string, CachedRelease>();
 				const perRowResults: ScrobbleResult[] = [];
-				const nowMs = Date.now();
 
-				for (let rowIndex = chunkStart; rowIndex < chunkEnd; rowIndex += 1) {
-					const input = inputs[rowIndex];
-					const rowMatchedIds: string[] = [];
-					const normalized = normalizeScrobbleInput(input, nowMs, rules, rowMatchedIds);
+				for (const { rowIndex, input, normalized, rowMatchedIds } of chunkNormalized) {
 					let rowOutcome: InsertScrobbleInTxResult;
 					try {
 						rowOutcome = insertScrobbleInTx(tx, actorId, normalized, releaseCache);

@@ -86,7 +86,7 @@ export async function handleTestEditRule(actorId: string, request: Request): Pro
 	}
 
 	try {
-		const result = testEditRulePayload({
+		const result = await testEditRulePayload({
 			actorId,
 			rule: ruleRaw ?? undefined,
 			useSavedRules: Boolean(body.use_saved_rules),
@@ -114,7 +114,7 @@ export async function handleApplyEditRules(actorId: string, request: Request): P
 	const rawLimit = typeof body.limit === 'number' ? body.limit : 2000;
 
 	try {
-		const result = applyEditRulesRetroactively({
+		const result = await applyEditRulesRetroactively({
 			actorId,
 			ruleId,
 			dryRun,
