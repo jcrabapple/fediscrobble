@@ -19,6 +19,7 @@ import { GET as getMobileHome } from '../../routes/api/v1/mobile/home/+server';
 import { POST as postMobileLogout } from '../../routes/api/v1/mobile/logout/+server';
 import { POST as postMobileShareSpin } from '../../routes/api/v1/mobile/share-spin/+server';
 import { POST as postMobileToken } from '../../routes/api/v1/mobile/token/+server';
+import { PATCH as patchMobileScrobble } from '../../routes/api/v1/mobile/scrobbles/[id]/+server';
 import { PATCH as patchMobileVisibility } from '../../routes/api/v1/mobile/visibility/+server';
 import {
 	actions as mobileAuthActions,
@@ -497,5 +498,215 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 		expect(loginFailRes.status).toBe(400);
 		expect(loginFailRes.data.error).toMatch(/Invalid Fediverse instance domain/i);
 		expect(loginFailRes.data.handle).toBe('not-a-valid-handle');
+	});
+
+	it('updates scrobble metadata via PATCH /api/v1/mobile/scrobbles/[id] with ownership, validation, and no-store headers', async () => {
+		const { verifier, challenge } = makePkcePair();
+		const code = await createMobileAuthCode(mobileActorId, challenge, MOBILE_CALLBACK_URI);
+		const tokenRes = await postMobileToken({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code, code_verifier: verifier, device_name: 'Edit Phone' })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+		const { token } = (await tokenRes.json()) as { token: string };
+
+		// Create a second actor + account to verify 403 forbidden
+		const [otherActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/otheredituser',
+				handle: '@otheredituser@fediscrobble.app',
+				displayName: 'Other User',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+		const otherToken = 'fs_mobile_other_edit_token_001';
+		await db.insert(localAccounts).values({
+			actorId: otherActor.id,
+			username: 'otheredituser',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@otheredituser',
+			accessToken: encryptSecret('tok_other'),
+			scrobbleTokenHash: hashScrobbleToken(otherToken),
+			defaultVisibility: 'public'
+		});
+
+		// Submit a scrobble owned by mobileuser
+		const listenedAtSec = Math.floor(Date.now() / 1000) - 120;
+		const singleRes = await submitListens({
+			request: new Request('https://fediscrobble.app/1/submit-listens', {
+				method: 'POST',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					listen_type: 'single',
+					payload: [
+						{
+							listened_at: listenedAtSec,
+							track_metadata: {
+								artist_name: 'Radiohead',
+								track_name: 'Karma Police (2017 Remastered)',
+								release_name: 'OK Computer OKNOTOK'
+							}
+						}
+					]
+				})
+			}),
+			url: new URL('https://fediscrobble.app/1/submit-listens')
+		} as Parameters<typeof submitListens>[0]);
+		expect(singleRes.status).toBe(200);
+		const { recording_msid: scrobbleId } = (await singleRes.json()) as { recording_msid: string };
+
+		// 1. Happy path edit
+		const editRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					track: 'Karma Police',
+					artist: 'Radiohead',
+					album: 'OK Computer'
+				})
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(editRes.status).toBe(200);
+		expect(editRes.headers.get('cache-control')).toBe('private, no-store');
+		const editJson = (await editRes.json()) as {
+			id: string;
+			track: string;
+			artist: string;
+			album: string | null;
+			cover_url: string | null;
+		};
+		expect(editJson).toMatchObject({
+			id: scrobbleId,
+			track: 'Karma Police',
+			artist: 'Radiohead',
+			album: 'OK Computer'
+		});
+
+		const [updatedRow] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, scrobbleId))
+			.limit(1);
+		expect(updatedRow.trackName).toBe('Karma Police');
+		expect(updatedRow.artistName).toBe('Radiohead');
+		expect(updatedRow.albumName).toBe('OK Computer');
+
+		// 2. Clearing album returns album: null
+		const clearAlbumRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					track: 'Karma Police',
+					artist: 'Radiohead',
+					album: ''
+				})
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(clearAlbumRes.status).toBe(200);
+		expect(clearAlbumRes.headers.get('cache-control')).toBe('private, no-store');
+		const clearAlbumJson = (await clearAlbumRes.json()) as { album: string | null };
+		expect(clearAlbumJson.album).toBeNull();
+
+		// 3. 400 on blank track or >300 chars
+		const blankTrackRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ track: '   ', artist: 'Radiohead', album: '' })
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(blankTrackRes.status).toBe(400);
+		expect(blankTrackRes.headers.get('cache-control')).toBe('private, no-store');
+
+		const tooLongRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ track: 'A'.repeat(301), artist: 'Radiohead', album: '' })
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(tooLongRes.status).toBe(400);
+		expect(tooLongRes.headers.get('cache-control')).toBe('private, no-store');
+
+		// 4. 403 for another actor's scrobble
+		const forbiddenRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${otherToken}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ track: 'Hijack', artist: 'Other', album: '' })
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(forbiddenRes.status).toBe(403);
+		expect(forbiddenRes.headers.get('cache-control')).toBe('private, no-store');
+
+		// 5. 404 for unknown scrobble ID
+		const notFoundRes = await patchMobileScrobble({
+			params: { id: 'nonexistent-scrobble-id' },
+			request: new Request(
+				'https://fediscrobble.app/api/v1/mobile/scrobbles/nonexistent-scrobble-id',
+				{
+					method: 'PATCH',
+					headers: {
+						Authorization: `Token ${token}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({ track: 'Karma Police', artist: 'Radiohead', album: '' })
+				}
+			),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/scrobbles/nonexistent-scrobble-id')
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(notFoundRes.status).toBe(404);
+		expect(notFoundRes.headers.get('cache-control')).toBe('private, no-store');
+
+		// 6. 401 when unauthenticated
+		let unauthStatus = 0;
+		try {
+			await patchMobileScrobble({
+				params: { id: scrobbleId },
+				request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+					method: 'PATCH',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ track: 'Karma Police', artist: 'Radiohead', album: '' })
+				}),
+				url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+			} as Parameters<typeof patchMobileScrobble>[0]);
+		} catch (err) {
+			unauthStatus = (err as { status?: number }).status ?? 0;
+		}
+		expect(unauthStatus).toBe(401);
 	});
 });
