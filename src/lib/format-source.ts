@@ -8,7 +8,9 @@ const KNOWN_SOURCE_LABELS: Record<string, string> = {
 	'import:archive': 'Archive import',
 	'lastfm-import': 'Last.fm import',
 	'audioscrobbler-2.0': 'Last.fm scrobbler',
+	lastfm: 'Last.fm',
 	listenbrainz: 'ListenBrainz',
+	spotify: 'Spotify',
 	atproto: 'Bluesky / teal.fm',
 	activitypub: 'Fediverse',
 	plex: 'Plex'

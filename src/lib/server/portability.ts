@@ -16,8 +16,17 @@ export interface LastFmTrackEntry {
 	recordingMbid?: string | null;
 }
 
+export interface LastFmNowPlayingEntry {
+	artistName: string;
+	albumName: string;
+	trackName: string;
+	releaseMbid?: string | null;
+	recordingMbid?: string | null;
+}
+
 export interface LastFmApiPageResult {
 	entries: LastFmTrackEntry[];
+	nowPlaying: LastFmNowPlayingEntry | null;
 	page: number;
 	totalPages: number;
 	totalTracks: number;
@@ -52,6 +61,7 @@ export async function fetchLastFmApiPage(params: {
 	apiKey: string;
 	page?: number;
 	limit?: number;
+	from?: number;
 }): Promise<LastFmApiPageResult> {
 	const username = params.username.trim();
 	const apiKey = params.apiKey.trim();
@@ -68,6 +78,9 @@ export async function fetchLastFmApiPage(params: {
 	url.searchParams.set('format', 'json');
 	url.searchParams.set('limit', String(limit));
 	url.searchParams.set('page', String(page));
+	if (typeof params.from === 'number' && Number.isFinite(params.from) && params.from > 0) {
+		url.searchParams.set('from', String(Math.floor(params.from)));
+	}
 
 	const res = await fetch(url.href, {
 		headers: { 'User-Agent': 'FediScrobble/0.3.0 (https://fediscrobble.app)' },
@@ -129,13 +142,27 @@ export async function fetchLastFmApiPage(params: {
 			: [];
 
 	const entries: LastFmTrackEntry[] = [];
+	let nowPlaying: LastFmNowPlayingEntry | null = null;
 	let invalid = 0;
 
 	for (const item of tracks) {
-		if (item['@attr']?.nowplaying === 'true') continue;
 		const artistName = item.artist?.['#text']?.trim() || '';
 		const trackName = item.name?.trim() || '';
 		const albumName = item.album?.['#text']?.trim() || '';
+
+		if (item['@attr']?.nowplaying === 'true') {
+			if (artistName && trackName && !nowPlaying) {
+				nowPlaying = {
+					artistName,
+					albumName,
+					trackName,
+					releaseMbid: item.album?.mbid?.trim() || null,
+					recordingMbid: item.mbid?.trim() || null
+				};
+			}
+			continue;
+		}
+
 		const listenedAt = parseImportTimestamp(item.date?.uts);
 		if (!artistName || !trackName || !listenedAt) {
 			invalid += 1;
@@ -165,6 +192,7 @@ export async function fetchLastFmApiPage(params: {
 
 	return {
 		entries,
+		nowPlaying,
 		page,
 		totalPages,
 		totalTracks,
