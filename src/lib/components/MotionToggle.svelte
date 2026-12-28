@@ -9,17 +9,17 @@
 
 	let {
 		class:
-			className = 'fs-btn-ghost min-h-11 gap-1 px-2! py-1.5! text-xs! whitespace-nowrap sm:gap-1.5 sm:px-2.5!'
+			className = 'inline-flex cursor-pointer items-center gap-1.5 rounded-md py-1 text-[var(--fs-muted)] transition-colors hover:text-[var(--fs-ink)] aria-pressed:font-medium aria-pressed:text-[var(--fs-accent)] aria-pressed:underline aria-pressed:underline-offset-4'
 	}: Props = $props();
 
 	function handleToggle() {
 		const isReduced = toggleMotion();
-		announcePolite(isReduced ? 'Motion paused' : 'Motion resumed');
+		announcePolite(isReduced ? 'Reduced motion enabled' : 'Reduced motion disabled');
 	}
 </script>
 
 <ToggleButton
-	label="Pause motion"
+	label="Reduce motion"
 	pressed={motion.reduced}
 	onclick={handleToggle}
 	class={className}

@@ -2,6 +2,7 @@
 	import { invalidateAll, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { announcePolite } from '#lib/announcer.svelte';
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
@@ -10,6 +11,7 @@
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import StreamingSyncPanel from '#lib/components/StreamingSyncPanel.svelte';
+	import { motion, setMotionReduced } from '#lib/motion.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import EditRulesPanel from '#lib/components/EditRulesPanel.svelte';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
@@ -22,6 +24,16 @@
 
 	let activeTab = $derived<SettingsTab>(parseSettingsTab(page.url.searchParams.get('tab')));
 	let neighborOptOutStatus = $state<string | null>(null);
+	let motionStatus = $state<string | null>(null);
+
+	function handleReducedMotionChange(nextReduced: boolean) {
+		setMotionReduced(nextReduced);
+		const message = nextReduced
+			? 'Reduced motion enabled in this browser.'
+			: 'Full motion enabled in this browser.';
+		motionStatus = message;
+		announcePolite(message);
+	}
 
 	async function saveNeighborOptOut(hide: boolean) {
 		neighborOptOutStatus = null;
@@ -899,6 +911,36 @@
 				</label>
 				{#if neighborOptOutStatus}
 					<p class="fs-meta mt-2 text-[var(--fs-muted)]" role="status">{neighborOptOutStatus}</p>
+				{/if}
+			</section>
+			<section
+				class="mt-6 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 p-4"
+			>
+				<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Display &amp; motion</h3>
+				<p
+					id="settings-reduce-motion-desc"
+					class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]"
+				>
+					Pause decorative animations such as the spinning vinyl disc, now-playing equalizer bars,
+					and drawer slide-in transitions. Defaults to your device's reduced motion setting and is
+					saved locally in this browser.
+				</p>
+				<label
+					for="settings-reduce-motion"
+					class="fs-meta mt-3 flex cursor-pointer items-center gap-2 text-[var(--fs-ink)]"
+				>
+					<input
+						id="settings-reduce-motion"
+						type="checkbox"
+						aria-describedby="settings-reduce-motion-desc"
+						checked={motion.reduced}
+						onchange={(e) => handleReducedMotionChange(e.currentTarget.checked)}
+						class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
+					/>
+					Reduce motion
+				</label>
+				{#if motionStatus}
+					<p class="fs-meta mt-2 text-[var(--fs-muted)]" role="status">{motionStatus}</p>
 				{/if}
 			</section>
 		</div>

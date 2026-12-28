@@ -144,7 +144,6 @@
 
 			<div class="flex shrink-0 items-center gap-1 sm:gap-2.5">
 				<SearchTypeahead isSignedIn={Boolean(data.viewer)} />
-				<MotionToggle />
 				{#if data.viewer}
 					<div bind:this={avatarDisclosureEl} class="relative">
 						<button
@@ -301,6 +300,7 @@
 				>
 					GitHub
 				</a>
+				<MotionToggle />
 			</div>
 		</div>
 	</footer>

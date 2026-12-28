@@ -320,22 +320,23 @@ describe('layout.css inline link styling (.fs-link)', () => {
 		expect(arrowViolations).toEqual([]);
 	});
 
-	it('keeps mobile header controls at >=44px touch target height and compact width', () => {
+	it('keeps mobile header controls at >=44px touch target height and places motion control in settings and footer', () => {
 		const routesDir = dirname(fileURLToPath(import.meta.url));
 		const layoutSource = readFileSync(resolve(routesDir, '+layout.svelte'), 'utf8');
-		const motionToggleSource = readFileSync(
-			resolve(routesDir, '../lib/components/MotionToggle.svelte'),
-			'utf8'
-		);
+		const settingsSource = readFileSync(resolve(routesDir, 'settings/+page.svelte'), 'utf8');
 		const searchSource = readFileSync(
 			resolve(routesDir, '../lib/components/SearchTypeahead.svelte'),
 			'utf8'
 		);
 
+		const headerMatch = layoutSource.match(/<header[\s\S]*?<\/header>/);
+		const footerMatch = layoutSource.match(/<footer[\s\S]*?<\/footer>/);
+
 		expect(layoutCss).toMatch(/\.fs-nav-link\s*\{[\s\S]*?min-height:\s*2\.75rem;/);
-		expect(motionToggleSource).toContain('min-h-11');
-		expect(motionToggleSource).toContain('px-2!');
-		expect(motionToggleSource).toContain('text-xs!');
+		expect(headerMatch?.[0]).not.toContain('<MotionToggle');
+		expect(footerMatch?.[0]).toContain('<MotionToggle');
+		expect(settingsSource).toContain('id="settings-reduce-motion"');
+		expect(settingsSource).toContain('setMotionReduced');
 		expect(searchSource).toContain('min-h-11 min-w-11');
 		expect(layoutSource).toContain('fs-btn-primary min-h-11 whitespace-nowrap');
 	});

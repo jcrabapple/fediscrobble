@@ -8,13 +8,13 @@ describe('MotionToggle', () => {
 		resetMotionState();
 	});
 
-	it('renders a native button with static Pause motion label and aria-pressed="false" by default', () => {
+	it('renders a native button with static Reduce motion label and aria-pressed="false" by default', () => {
 		const result = render(MotionToggle);
 
 		expect(result.body).toContain('<button');
 		expect(result.body).toContain('type="button"');
 		expect(result.body).toContain('aria-pressed="false"');
-		expect(result.body).toContain('<span>Pause motion</span>');
+		expect(result.body).toContain('<span>Reduce motion</span>');
 		expect(result.body).toContain('aria-hidden="true"');
 	});
 
@@ -23,6 +23,6 @@ describe('MotionToggle', () => {
 		const result = render(MotionToggle);
 
 		expect(result.body).toContain('aria-pressed="true"');
-		expect(result.body).toContain('<span>Pause motion</span>');
+		expect(result.body).toContain('<span>Reduce motion</span>');
 	});
 });
