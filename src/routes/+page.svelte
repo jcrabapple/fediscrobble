@@ -3,6 +3,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
@@ -31,7 +32,7 @@
 	let activeChart = $state<'artists' | 'tracks' | 'listeners'>('artists');
 	let livePaused = $state(false);
 	let streamError = $state(false);
-	let rotateDialog = $state<HTMLDialogElement | null>(null);
+	let rotateConfirmOpen = $state(false);
 
 	type LivePlayItem = PageData['discovery']['justPlayed'][number];
 	let streamedPlays = $state<LivePlayItem[]>([]);
@@ -127,14 +128,14 @@
 
 	function requestTokenGeneration() {
 		if (data.user?.hasScrobbleToken) {
-			rotateDialog?.showModal();
+			rotateConfirmOpen = true;
 		} else {
 			void rotateToken();
 		}
 	}
 
 	async function rotateToken() {
-		rotateDialog?.close();
+		rotateConfirmOpen = false;
 		generating = true;
 		tokenError = null;
 		const hadToken = Boolean(data.user?.hasScrobbleToken);
@@ -692,6 +693,7 @@
 						id="club-panel-artists"
 						role="tabpanel"
 						aria-labelledby="club-tab-artists"
+						tabindex="0"
 						hidden={activeChart !== 'artists'}
 					>
 						<div class="p-4">
@@ -735,6 +737,7 @@
 						id="club-panel-tracks"
 						role="tabpanel"
 						aria-labelledby="club-tab-tracks"
+						tabindex="0"
 						hidden={activeChart !== 'tracks'}
 					>
 						<div class="p-4">
@@ -780,6 +783,7 @@
 						id="club-panel-listeners"
 						role="tabpanel"
 						aria-labelledby="club-tab-listeners"
+						tabindex="0"
 						hidden={activeChart !== 'listeners'}
 					>
 						<div class="p-4">
@@ -895,21 +899,16 @@
 </main>
 
 {#if showSetupPanel}
-	<dialog
-		bind:this={rotateDialog}
-		aria-labelledby="home-rotate-title"
-		class="fs-panel m-auto w-[calc(100%-2rem)] max-w-md border border-[var(--fs-control-border)] bg-[var(--fs-surface)] p-6 text-[var(--fs-ink)] backdrop:bg-black/70"
-	>
-		<h2 id="home-rotate-title" class="fs-h2">Rotate scrobble token?</h2>
-		<p class="fs-body mt-2 text-[var(--fs-muted)]">
-			Generating a new token immediately invalidates your current ListenBrainz, Audioscrobbler, and
-			Plex webhook token. Update your music players afterward.
-		</p>
-		<div class="mt-5 flex justify-end gap-2.5">
-			<button type="button" onclick={() => rotateDialog?.close()} class="fs-btn-ghost">
-				Cancel
-			</button>
-			<button type="button" onclick={rotateToken} class="fs-btn-primary">Rotate token</button>
-		</div>
-	</dialog>
+	<ConfirmDialog
+		open={rotateConfirmOpen}
+		title="Rotate scrobble token?"
+		body="Generating a new token immediately invalidates your current ListenBrainz, Audioscrobbler, and Plex webhook token. Update your music players afterward."
+		confirmLabel="Rotate token"
+		titleId="home-rotate-title"
+		confirmClass="fs-btn-primary"
+		oncancel={() => {
+			rotateConfirmOpen = false;
+		}}
+		onconfirm={rotateToken}
+	/>
 {/if}
