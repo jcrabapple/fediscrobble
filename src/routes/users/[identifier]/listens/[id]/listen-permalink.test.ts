@@ -433,21 +433,62 @@ describe('Single-listen permalinks, visibility, ATProto resolver, and Fedify hoo
 		}
 
 		// Non-HTML, non-ActivityPub Accept headers still receive 406 Not acceptable on 404
-		const nonHtmlRes = await guardedFedifyHandle({
-			event: {
-				request: new Request('https://fediscrobble.app/users/nobody-here', {
-					method: 'GET',
-					headers: { Accept: 'text/plain' }
-				}),
-				url: new URL('https://fediscrobble.app/users/nobody-here'),
-				locals: anonLocals,
-				cookies: { get: () => undefined } as never
-			} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
-			resolve: html404Resolve
-		});
-		expect(nonHtmlRes.status).toBe(406);
-		expect(nonHtmlRes.headers.get('content-type')).toContain('text/plain');
-		expect(await nonHtmlRes.text()).toBe('Not acceptable');
+		for (const rejectAccept of [
+			'text/plain',
+			'text/html;q=0, */*;q=0.8',
+			'text/*;q=0, */*;q=0.8'
+		]) {
+			const nonHtmlRes = await guardedFedifyHandle({
+				event: {
+					request: new Request('https://fediscrobble.app/users/nobody-here', {
+						method: 'GET',
+						headers: { Accept: rejectAccept }
+					}),
+					url: new URL('https://fediscrobble.app/users/nobody-here'),
+					locals: anonLocals,
+					cookies: { get: () => undefined } as never
+				} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+				resolve: html404Resolve
+			});
+			expect(nonHtmlRes.status, `Accept: ${rejectAccept}`).toBe(406);
+			expect(nonHtmlRes.headers.get('content-type')).toContain('text/plain');
+			expect(await nonHtmlRes.text()).toBe('Not acceptable');
+		}
+
+		// RFC 9110 Accept headers (*/*, text/*, */*;q=0.8, or missing Accept) also receive branded 404 text/html
+		const htmlAcceptableHeaders: Array<{ label: string; headers: Record<string, string> }> = [
+			{ label: 'Accept: */*', headers: { Accept: '*/*' } },
+			{ label: 'Accept: text/*', headers: { Accept: 'text/*' } },
+			{ label: 'Accept: */*;q=0.8', headers: { Accept: '*/*;q=0.8' } },
+			{ label: 'missing Accept', headers: {} }
+		];
+
+		for (const path of [
+			'/users/nobody-here',
+			'/users/permowner/listens/does-not-exist',
+			`/users/permowner/listens/${followersScrobbleId}`
+		]) {
+			for (const { label, headers } of htmlAcceptableHeaders) {
+				const res = await guardedFedifyHandle({
+					event: {
+						request: new Request(`https://fediscrobble.app${path}`, {
+							method: 'GET',
+							headers
+						}),
+						url: new URL(`https://fediscrobble.app${path}`),
+						locals: anonLocals,
+						cookies: { get: () => undefined } as never
+					} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+					resolve: html404Resolve
+				});
+				expect(res.status, `${path} (${label}) status`).toBe(404);
+				expect(res.headers.get('content-type'), `${path} (${label}) content-type`).toContain(
+					'text/html'
+				);
+				expect(res.headers.get('vary'), `${path} (${label}) vary`).toContain('Accept');
+				expect(await res.text(), `${path} (${label}) body`).toContain('Not found');
+			}
+		}
 
 		// ActivityPub clients still get AP JSON-LD for public listens and 404 for followers-only listens via guardedFedifyHandle
 		const apPublicRes = await guardedFedifyHandle({

@@ -783,4 +783,88 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 			}
 		}
 	});
+
+	it('returns JSON errors with private, no-store on token, visibility, and share-spin error paths', async () => {
+		const assertJsonError = async (res: Response, expectedStatus: number, label: string) => {
+			expect(res.status, `${label} status`).toBe(expectedStatus);
+			expect(res.headers.get('cache-control'), `${label} cache-control`).toBe('private, no-store');
+			expect(res.headers.get('content-type'), `${label} content-type`).toContain(
+				'application/json'
+			);
+			const jsonBody = (await res.json()) as { error?: unknown };
+			expect(typeof jsonBody.error, `${label} error key`).toBe('string');
+			expect((jsonBody.error as string).length, `${label} error message`).toBeGreaterThan(0);
+		};
+
+		// POST /api/v1/mobile/token {} -> 400 with no Accept header
+		const tokenEmptyReq = new Request('https://fediscrobble.app/api/v1/mobile/token', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({})
+		});
+		expect(tokenEmptyReq.headers.get('accept')).toBeNull();
+		const tokenEmptyRes = await postMobileToken({
+			request: tokenEmptyReq,
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+		await assertJsonError(tokenEmptyRes, 400, 'POST /token {}');
+
+		// POST /api/v1/mobile/token bad code -> 401 with no Accept header
+		const tokenBadReq = new Request('https://fediscrobble.app/api/v1/mobile/token', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				code: 'bad_mobile_code',
+				code_verifier: 'bad_code_verifier_value'
+			})
+		});
+		expect(tokenBadReq.headers.get('accept')).toBeNull();
+		const tokenBadRes = await postMobileToken({
+			request: tokenBadReq,
+			url: new URL('https://fediscrobble.app/api/v1/mobile/token')
+		} as Parameters<typeof postMobileToken>[0]);
+		await assertJsonError(tokenBadRes, 401, 'POST /token bad code');
+
+		// PATCH /api/v1/mobile/visibility bogus visibility -> 400
+		const visBogusRes = await patchMobileVisibility({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/visibility', {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Bearer ${WEB_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ visibility: 'friends_of_friends' })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/visibility')
+		} as Parameters<typeof patchMobileVisibility>[0]);
+		await assertJsonError(visBogusRes, 400, 'PATCH /visibility bogus');
+
+		// POST /api/v1/mobile/share-spin {} -> 400
+		const shareEmptyRes = await postMobileShareSpin({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${WEB_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({})
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
+		} as Parameters<typeof postMobileShareSpin>[0]);
+		await assertJsonError(shareEmptyRes, 400, 'POST /share-spin {}');
+
+		// POST /api/v1/mobile/share-spin unknown scrobble_id -> 404
+		const shareUnknownRes = await postMobileShareSpin({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${WEB_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ scrobble_id: 'unknown-scrobble-id-999' })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
+		} as Parameters<typeof postMobileShareSpin>[0]);
+		await assertJsonError(shareUnknownRes, 404, 'POST /share-spin unknown id');
+	});
 });

@@ -132,21 +132,21 @@ describe('shareAccountSpin & web/mobile share-spin adapters', () => {
 			body: { message: 'Provide scrobbleId or useNowPlaying' }
 		});
 
-		await expect(
-			mobileShareSpinPost({
-				request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${HELPER_TOKEN}`,
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify({})
-				}),
-				url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
-			} as Parameters<typeof mobileShareSpinPost>[0])
-		).rejects.toMatchObject({
-			status: 400,
-			body: { message: 'Provide scrobble_id or use_now_playing' }
+		const mobileMissingTargetRes = await mobileShareSpinPost({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/share-spin', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${HELPER_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({})
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/share-spin')
+		} as Parameters<typeof mobileShareSpinPost>[0]);
+		expect(mobileMissingTargetRes.status).toBe(400);
+		expect(mobileMissingTargetRes.headers.get('cache-control')).toBe('private, no-store');
+		expect(await mobileMissingTargetRes.json()).toEqual({
+			error: 'Provide scrobble_id or use_now_playing'
 		});
 
 		await expect(

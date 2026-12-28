@@ -1,4 +1,4 @@
-import { error, json } from '@sveltejs/kit';
+import { json } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { consumeMobileAuthCode, issueDeviceApiToken } from '#lib/server/auth';
@@ -23,12 +23,18 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			: 'FediScrobble Android';
 
 	if (!code || !verifier) {
-		error(400, 'code and code_verifier are required');
+		return json(
+			{ error: 'code and code_verifier are required' },
+			{ status: 400, headers: PRIVATE_NO_STORE }
+		);
 	}
 
 	const consumed = await consumeMobileAuthCode(code, verifier);
 	if (!consumed) {
-		error(401, 'Invalid, expired, or unverified mobile authorization code');
+		return json(
+			{ error: 'Invalid, expired, or unverified mobile authorization code' },
+			{ status: 401, headers: PRIVATE_NO_STORE }
+		);
 	}
 
 	const [row] = await db
@@ -42,7 +48,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		.limit(1);
 
 	if (!row) {
-		error(404, 'Account not found');
+		return json({ error: 'Account not found' }, { status: 404, headers: PRIVATE_NO_STORE });
 	}
 
 	const token = await issueDeviceApiToken(row.actor.id, deviceName);

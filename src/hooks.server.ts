@@ -204,9 +204,55 @@ const sessionHandle: HookHandle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-function acceptsHtmlResponse(request: Request): boolean {
-	const accept = (request.headers.get('accept') ?? '').toLowerCase();
-	return accept.includes('text/html') || accept.includes('application/xhtml+xml');
+function parseAcceptQ(params: string[]): number {
+	for (const rawParam of params) {
+		const eqIdx = rawParam.indexOf('=');
+		if (eqIdx === -1) continue;
+		const key = rawParam.slice(0, eqIdx).trim().toLowerCase();
+		if (key !== 'q') continue;
+		const val = rawParam.slice(eqIdx + 1).trim();
+		if (!/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(val)) {
+			return 0;
+		}
+		return Number(val);
+	}
+	return 1;
+}
+
+export function acceptsHtmlResponse(request: Request): boolean {
+	const rawAccept = request.headers.get('accept');
+	if (!rawAccept || !rawAccept.trim()) {
+		return true;
+	}
+
+	let htmlQ: number | null = null;
+	let xhtmlQ: number | null = null;
+	let textWildcardQ: number | null = null;
+	let anyWildcardQ: number | null = null;
+
+	for (const entry of rawAccept.split(',')) {
+		const parts = entry.split(';');
+		const mediaType = (parts[0] ?? '').trim().toLowerCase();
+		if (!mediaType) continue;
+		const q = parseAcceptQ(parts.slice(1));
+
+		if (mediaType === 'text/html') {
+			htmlQ = htmlQ === null ? q : Math.max(htmlQ, q);
+		} else if (mediaType === 'application/xhtml+xml') {
+			xhtmlQ = xhtmlQ === null ? q : Math.max(xhtmlQ, q);
+		} else if (mediaType === 'text/*') {
+			textWildcardQ = textWildcardQ === null ? q : Math.max(textWildcardQ, q);
+		} else if (mediaType === '*/*') {
+			anyWildcardQ = anyWildcardQ === null ? q : Math.max(anyWildcardQ, q);
+		}
+	}
+
+	// RFC 9110 §12.5.1 specificity: exact media type > type/* > */*
+	if (xhtmlQ !== null && xhtmlQ > 0) return true;
+	if (htmlQ !== null) return htmlQ > 0;
+	if (textWildcardQ !== null) return textWildcardQ > 0;
+	if (anyWildcardQ !== null) return anyWildcardQ > 0;
+	return false;
 }
 
 const rawFedifyHandle: HookHandle = async ({ event, resolve }) => {

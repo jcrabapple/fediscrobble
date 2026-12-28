@@ -1,4 +1,4 @@
-import { json } from '@sveltejs/kit';
+import { isHttpError, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { decryptSecret } from '#lib/server/crypto';
 import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
@@ -18,18 +18,25 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		post_to_mastodon?: boolean;
 	} | null;
 
-	const result = await shareAccountSpin({
-		actorId: match.actor.id,
-		username: match.account.username,
-		instanceDomain: match.account.instanceDomain,
-		accessToken: decryptSecret(match.account.accessToken),
-		scrobbleId: body?.scrobble_id,
-		useNowPlaying: body?.use_now_playing,
-		comment: typeof body?.comment === 'string' ? body.comment : undefined,
-		postToMastodon: Boolean(body?.post_to_mastodon),
-		fallbackNowPlayingReleaseCover: true,
-		missingTargetMessage: 'Provide scrobble_id or use_now_playing'
-	});
+	try {
+		const result = await shareAccountSpin({
+			actorId: match.actor.id,
+			username: match.account.username,
+			instanceDomain: match.account.instanceDomain,
+			accessToken: decryptSecret(match.account.accessToken),
+			scrobbleId: body?.scrobble_id,
+			useNowPlaying: body?.use_now_playing,
+			comment: typeof body?.comment === 'string' ? body.comment : undefined,
+			postToMastodon: Boolean(body?.post_to_mastodon),
+			fallbackNowPlayingReleaseCover: true,
+			missingTargetMessage: 'Provide scrobble_id or use_now_playing'
+		});
 
-	return json(result, { headers: PRIVATE_NO_STORE });
+		return json(result, { headers: PRIVATE_NO_STORE });
+	} catch (err) {
+		if (isHttpError(err)) {
+			return json({ error: err.body.message }, { status: err.status, headers: PRIVATE_NO_STORE });
+		}
+		throw err;
+	}
 };
