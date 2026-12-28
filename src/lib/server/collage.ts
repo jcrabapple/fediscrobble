@@ -82,6 +82,94 @@ const TILE_PALETTE = [
 ];
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
+const COVER_CACHE_TTL_MS = 15 * 60 * 1000;
+const COVER_CACHE_MAX_ENTRIES = 128;
+const COVER_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_CONCURRENT_COVER_FETCHES = 12;
+
+function createSemaphore(maxConcurrent: number) {
+	let active = 0;
+	const waitQueue: Array<() => void> = [];
+
+	return {
+		async acquire(): Promise<void> {
+			if (active < maxConcurrent) {
+				active += 1;
+				return;
+			}
+			await new Promise<void>((resolve) => {
+				waitQueue.push(() => {
+					active += 1;
+					resolve();
+				});
+			});
+		},
+		release(): void {
+			active = Math.max(0, active - 1);
+			const next = waitQueue.shift();
+			if (next) next();
+		}
+	};
+}
+
+const coverCache = new Map<string, { dataUri: string; bytes: number; expiresAt: number }>();
+let coverCacheBytes = 0;
+const inFlightCovers = new Map<string, Promise<string | null>>();
+const coverFetchSemaphore = createSemaphore(MAX_CONCURRENT_COVER_FETCHES);
+
+function getCachedCover(url: string): string | null {
+	const entry = coverCache.get(url);
+	if (!entry) return null;
+	if (entry.expiresAt <= Date.now()) {
+		coverCache.delete(url);
+		coverCacheBytes = Math.max(0, coverCacheBytes - entry.bytes);
+		return null;
+	}
+	// Refresh LRU position
+	coverCache.delete(url);
+	coverCache.set(url, entry);
+	return entry.dataUri;
+}
+
+function setCachedCover(url: string, dataUri: string): void {
+	const bytes = Buffer.byteLength(dataUri, 'utf8');
+	if (bytes > COVER_CACHE_MAX_BYTES) return;
+
+	const existing = coverCache.get(url);
+	if (existing) {
+		coverCache.delete(url);
+		coverCacheBytes = Math.max(0, coverCacheBytes - existing.bytes);
+	}
+
+	const now = Date.now();
+	if (
+		coverCache.size >= COVER_CACHE_MAX_ENTRIES ||
+		coverCacheBytes + bytes > COVER_CACHE_MAX_BYTES
+	) {
+		for (const [key, entry] of coverCache) {
+			if (entry.expiresAt <= now) {
+				coverCache.delete(key);
+				coverCacheBytes = Math.max(0, coverCacheBytes - entry.bytes);
+			}
+		}
+	}
+
+	while (
+		coverCache.size >= COVER_CACHE_MAX_ENTRIES ||
+		coverCacheBytes + bytes > COVER_CACHE_MAX_BYTES
+	) {
+		const oldestKey = coverCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = coverCache.get(oldestKey);
+		coverCache.delete(oldestKey);
+		if (oldest) {
+			coverCacheBytes = Math.max(0, coverCacheBytes - oldest.bytes);
+		}
+	}
+
+	coverCache.set(url, { dataUri, bytes, expiresAt: now + COVER_CACHE_TTL_MS });
+	coverCacheBytes += bytes;
+}
 
 function detectSatoriSupportedMime(buf: Buffer): string | null {
 	if (buf.length < 12) return null;
@@ -100,10 +188,7 @@ function detectSatoriSupportedMime(buf: Buffer): string | null {
 	return null;
 }
 
-async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
-	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
-		return null;
-	}
+async function downloadCoverAsDataUri(rawUrl: string): Promise<string | null> {
 	try {
 		const res = await safePublicFetch(rawUrl, {
 			headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)' },
@@ -143,6 +228,40 @@ async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
 		return `data:${mime};base64,${buf.toString('base64')}`;
 	} catch {
 		return null;
+	}
+}
+
+async function fetchCoverAsDataUri(rawUrl: string): Promise<string | null> {
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH === '1') {
+		return null;
+	}
+
+	const cached = getCachedCover(rawUrl);
+	if (cached) return cached;
+
+	const existing = inFlightCovers.get(rawUrl);
+	if (existing) return existing;
+
+	const fetchPromise = (async (): Promise<string | null> => {
+		await coverFetchSemaphore.acquire();
+		try {
+			const dataUri = await downloadCoverAsDataUri(rawUrl);
+			if (dataUri) {
+				setCachedCover(rawUrl, dataUri);
+			}
+			return dataUri;
+		} finally {
+			coverFetchSemaphore.release();
+		}
+	})();
+
+	inFlightCovers.set(rawUrl, fetchPromise);
+	try {
+		return await fetchPromise;
+	} finally {
+		if (inFlightCovers.get(rawUrl) === fetchPromise) {
+			inFlightCovers.delete(rawUrl);
+		}
 	}
 }
 
@@ -220,26 +339,14 @@ const MAX_CONCURRENT_COLLAGE_RENDERS = 2;
 
 const collageCache = new Map<string, { result: CollageResult; expiresAt: number }>();
 const inFlightCollages = new Map<string, Promise<CollageResult>>();
-let activeCollageRenders = 0;
-const renderWaitQueue: Array<() => void> = [];
+const collageRenderSemaphore = createSemaphore(MAX_CONCURRENT_COLLAGE_RENDERS);
 
-async function acquireCollageRenderSlot(): Promise<void> {
-	if (activeCollageRenders < MAX_CONCURRENT_COLLAGE_RENDERS) {
-		activeCollageRenders += 1;
-		return;
-	}
-	await new Promise<void>((resolve) => {
-		renderWaitQueue.push(() => {
-			activeCollageRenders += 1;
-			resolve();
-		});
-	});
+function acquireCollageRenderSlot(): Promise<void> {
+	return collageRenderSemaphore.acquire();
 }
 
 function releaseCollageRenderSlot(): void {
-	activeCollageRenders = Math.max(0, activeCollageRenders - 1);
-	const next = renderWaitQueue.shift();
-	if (next) next();
+	collageRenderSemaphore.release();
 }
 
 function getCachedCollage(key: string): CollageResult | null {
@@ -265,6 +372,8 @@ function setCachedCollage(key: string, result: CollageResult): void {
 
 export function clearCollageCache(): void {
 	collageCache.clear();
+	coverCache.clear();
+	coverCacheBytes = 0;
 }
 
 export async function generateAlbumCollage(options: {
@@ -296,23 +405,34 @@ export async function generateAlbumCollage(options: {
 		publicOnly
 	);
 
-	const albumSig = albums.map((a) => `${a.releaseId}:${a.playCount}:${a.coverUrl ?? ''}`).join('|');
+	const albumSig = showLabels
+		? albums.map((a) => `${a.releaseId}:${a.playCount}:${a.coverUrl ?? ''}`).join('|')
+		: albums.map((a) => `${a.releaseId}:${a.coverUrl ?? ''}`).join('|');
 	const cacheKey = `${options.actorId}:${handle}:${size}:${period}:${showLabels ? 1 : 0}:${publicOnly ? 'p' : includeFollowersOnly ? 'a' : 'pu'}:${albumSig}`;
 
 	const cached = getCachedCollage(cacheKey);
-	if (cached) return cached;
+	if (cached) {
+		return showLabels
+			? cached
+			: {
+					...cached,
+					albums,
+					altText: buildCollageAltText(handle, albums, size, period)
+				};
+	}
 
 	const existing = inFlightCollages.get(cacheKey);
-	if (existing) return existing;
+	if (existing) {
+		return showLabels
+			? existing
+			: existing.then((result) => ({
+					...result,
+					albums,
+					altText: buildCollageAltText(handle, albums, size, period)
+				}));
+	}
 
-	const renderPromise = (async (): Promise<CollageResult> => {
-		await acquireCollageRenderSlot();
-		try {
-			return await renderCollageImage({ handle, albums, size, period, showLabels });
-		} finally {
-			releaseCollageRenderSlot();
-		}
-	})();
+	const renderPromise = renderCollageImage({ handle, albums, size, period, showLabels });
 
 	inFlightCollages.set(cacheKey, renderPromise);
 	try {
@@ -338,9 +458,12 @@ async function renderCollageImage(params: {
 	const width = tileSize * size;
 	const height = tileSize * size + headerHeight;
 
-	const coverDataUris = await Promise.all(
-		albums.map((a) => (a.coverUrl ? fetchCoverAsDataUri(a.coverUrl) : Promise.resolve(null)))
-	);
+	const [coverDataUris, fonts] = await Promise.all([
+		Promise.all(
+			albums.map((a) => (a.coverUrl ? fetchCoverAsDataUri(a.coverUrl) : Promise.resolve(null)))
+		),
+		loadSatoriFonts()
+	]);
 
 	const totalSlots = size * size;
 	const periodLabel = getStatsPeriodTitleLabel(period);
@@ -597,17 +720,22 @@ async function renderCollageImage(params: {
 		}
 	};
 
-	const fonts = await loadSatoriFonts();
-	const svg = await satori(tree as Parameters<typeof satori>[0], {
-		width,
-		height,
-		fonts
-	});
+	let png: Buffer;
+	await acquireCollageRenderSlot();
+	try {
+		const svg = await satori(tree as Parameters<typeof satori>[0], {
+			width,
+			height,
+			fonts
+		});
 
-	const rendered = await renderAsync(svg, {
-		fitTo: { mode: 'width', value: width }
-	});
-	const png = Buffer.from(rendered.asPng());
+		const rendered = await renderAsync(svg, {
+			fitTo: { mode: 'width', value: width }
+		});
+		png = Buffer.from(rendered.asPng());
+	} finally {
+		releaseCollageRenderSlot();
+	}
 	const altText = buildCollageAltText(handle, albums, size, period);
 
 	return {

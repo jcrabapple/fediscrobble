@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Resvg } from '@resvg/resvg-js';
+import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { actors, localAccounts } from './db/schema';
+import { actors, localAccounts, releases } from './db/schema';
 import { buildCollageAltText, generateAlbumCollage } from './collage';
 import { getIsoWeekKey, runWeeklyDigestPass, updateWeeklyDigestPrefs } from './scheduler';
 import { recordScrobble } from './scrobble';
@@ -343,6 +344,446 @@ describe('Satori/Resvg collage generator and weekly digest scheduler', () => {
 			const syncPng = Buffer.from(new Resvg(capturedSvg!, capturedOptions).render().asPng());
 			expect(asyncResult.png.equals(syncPng)).toBe(true);
 		} finally {
+			vi.doUnmock('@resvg/resvg-js');
+			vi.resetModules();
+		}
+	});
+
+	it('does not block fast concurrent renders when two other requests stall on slow cover fetches', async () => {
+		const tinyPng = Buffer.from(
+			new Resvg(
+				'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#2dd4bf"/></svg>'
+			)
+				.render()
+				.asPng()
+		);
+
+		const createActorWithCover = async (slug: string, albumName: string, coverUrl: string) => {
+			const [actor] = await db
+				.insert(actors)
+				.values({
+					uri: `https://fediscrobble.app/users/${slug}`,
+					handle: `@${slug}@fediscrobble.app`,
+					displayName: slug,
+					isLocal: true
+				})
+				.returning({ id: actors.id });
+
+			await recordScrobble(actor.id, {
+				artistName: `Artist ${slug}`,
+				trackName: `Track ${slug}`,
+				albumName,
+				listenedAt: new Date(),
+				visibility: 'public',
+				skipFederation: true
+			});
+
+			await db.update(releases).set({ coverUrl }).where(eq(releases.albumName, albumName));
+			return actor.id;
+		};
+
+		const slowUrl1 = 'https://slow1.example.test/cover.png';
+		const slowUrl2 = 'https://slow2.example.test/cover.png';
+		const fastUrl = 'https://fast.example.test/cover.png';
+
+		const slowActor1 = await createActorWithCover('slow1', 'Slow Album 1', slowUrl1);
+		const slowActor2 = await createActorWithCover('slow2', 'Slow Album 2', slowUrl2);
+		const fastActor = await createActorWithCover('fast1', 'Fast Album 1', fastUrl);
+
+		let releaseSlow1!: () => void;
+		let releaseSlow2!: () => void;
+		let slow1Started!: () => void;
+		let slow2Started!: () => void;
+		const slow1StartedPromise = new Promise<void>((r) => {
+			slow1Started = r;
+		});
+		const slow2StartedPromise = new Promise<void>((r) => {
+			slow2Started = r;
+		});
+		const slow1Gate = new Promise<void>((r) => {
+			releaseSlow1 = r;
+		});
+		const slow2Gate = new Promise<void>((r) => {
+			releaseSlow2 = r;
+		});
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+
+		const actualUrl = await vi.importActual<typeof import('./url')>('./url');
+		const safePublicFetchMock = vi.fn(async (url: string) => {
+			if (url === slowUrl1) {
+				slow1Started();
+				await slow1Gate;
+			} else if (url === slowUrl2) {
+				slow2Started();
+				await slow2Gate;
+			}
+			return new Response(new Uint8Array(tinyPng), {
+				status: 200,
+				headers: { 'content-type': 'image/png', 'content-length': String(tinyPng.byteLength) }
+			});
+		});
+
+		try {
+			vi.resetModules();
+			vi.doMock('./url', () => ({
+				...actualUrl,
+				safePublicFetch: safePublicFetchMock
+			}));
+
+			const freshCollage = await import('./collage');
+			freshCollage.clearCollageCache();
+
+			const slow1Promise = freshCollage.generateAlbumCollage({
+				actorId: slowActor1,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			const slow2Promise = freshCollage.generateAlbumCollage({
+				actorId: slowActor2,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+
+			// Wait until both slow cover fetches are actively in-flight
+			await Promise.all([slow1StartedPromise, slow2StartedPromise]);
+
+			let slowCompleted = false;
+			void slow1Promise.then(() => {
+				slowCompleted = true;
+			});
+			void slow2Promise.then(() => {
+				slowCompleted = true;
+			});
+
+			// Fast request must finish even though both slow cover fetches are still stalled
+			const fastRes = await freshCollage.generateAlbumCollage({
+				actorId: fastActor,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+
+			expect(fastRes.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(slowCompleted).toBe(false);
+
+			releaseSlow1();
+			releaseSlow2();
+
+			const [slow1Res, slow2Res] = await Promise.all([slow1Promise, slow2Promise]);
+			expect(slow1Res.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(slow2Res.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+		} finally {
+			releaseSlow1();
+			releaseSlow2();
+			if (prevDisable !== undefined) {
+				process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable;
+			} else {
+				delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+			}
+			vi.doUnmock('./url');
+			vi.resetModules();
+		}
+	});
+
+	it('deduplicates concurrent fetches for the same coverUrl, caches valid covers, and does not cache failures', async () => {
+		const tinyPng = Buffer.from(
+			new Resvg(
+				'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#f43f5e"/></svg>'
+			)
+				.render()
+				.asPng()
+		);
+
+		const sharedCoverUrl = 'https://covers.example.test/shared-album.png';
+		const flakyCoverUrl = 'https://covers.example.test/flaky-album.png';
+
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/dedupuser',
+				handle: '@dedupuser@fediscrobble.app',
+				displayName: 'Dedup User',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		await recordScrobble(actor.id, {
+			artistName: 'Dedup Band',
+			trackName: 'Dedup Track',
+			albumName: 'Shared Cover LP',
+			listenedAt: new Date(),
+			visibility: 'public',
+			skipFederation: true
+		});
+		await db
+			.update(releases)
+			.set({ coverUrl: sharedCoverUrl })
+			.where(eq(releases.albumName, 'Shared Cover LP'));
+
+		const [flakyActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/flakyuser',
+				handle: '@flakyuser@fediscrobble.app',
+				displayName: 'Flaky User',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		await recordScrobble(flakyActor.id, {
+			artistName: 'Flaky Band',
+			trackName: 'Flaky Track',
+			albumName: 'Flaky Cover LP',
+			listenedAt: new Date(),
+			visibility: 'public',
+			skipFederation: true
+		});
+		await db
+			.update(releases)
+			.set({ coverUrl: flakyCoverUrl })
+			.where(eq(releases.albumName, 'Flaky Cover LP'));
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+
+		let flakyAttempts = 0;
+		const actualUrl = await vi.importActual<typeof import('./url')>('./url');
+		const safePublicFetchMock = vi.fn(async (url: string) => {
+			if (url === sharedCoverUrl) {
+				await new Promise((r) => setTimeout(r, 25));
+				return new Response(new Uint8Array(tinyPng), {
+					status: 200,
+					headers: { 'content-type': 'image/png', 'content-length': String(tinyPng.byteLength) }
+				});
+			}
+			if (url === flakyCoverUrl) {
+				flakyAttempts += 1;
+				if (flakyAttempts === 1) {
+					return new Response('Upstream error', { status: 503 });
+				}
+				return new Response(new Uint8Array(tinyPng), {
+					status: 200,
+					headers: { 'content-type': 'image/png', 'content-length': String(tinyPng.byteLength) }
+				});
+			}
+			return new Response(null, { status: 404 });
+		});
+
+		try {
+			vi.resetModules();
+			vi.doMock('./url', () => ({
+				...actualUrl,
+				safePublicFetch: safePublicFetchMock
+			}));
+
+			const freshCollage = await import('./collage');
+			freshCollage.clearCollageCache();
+
+			// Two concurrent requests with different collage cache keys share the same coverUrl
+			const [res3, res4] = await Promise.all([
+				freshCollage.generateAlbumCollage({
+					actorId: actor.id,
+					size: 3,
+					period: '7d',
+					showLabels: true
+				}),
+				freshCollage.generateAlbumCollage({
+					actorId: actor.id,
+					size: 4,
+					period: '7d',
+					showLabels: true
+				})
+			]);
+
+			expect(res3.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(res4.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+
+			// Subsequent uncached collage size hits the in-memory cover cache with 0 new fetches
+			const res5 = await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 5,
+				period: '7d',
+				showLabels: true
+			});
+			expect(res5.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+
+			// clearCollageCache clears both collageCache and coverCache
+			freshCollage.clearCollageCache();
+			await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(2);
+
+			// Failed cover response is NOT cached and recovers on next render
+			const firstFlaky = await freshCollage.generateAlbumCollage({
+				actorId: flakyActor.id,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			expect(firstFlaky.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(flakyAttempts).toBe(1);
+
+			// Different size forces a new render; should retry flakyCoverUrl instead of caching null
+			const secondFlaky = await freshCollage.generateAlbumCollage({
+				actorId: flakyActor.id,
+				size: 4,
+				period: '7d',
+				showLabels: true
+			});
+			expect(secondFlaky.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+			expect(flakyAttempts).toBe(2);
+		} finally {
+			if (prevDisable !== undefined) {
+				process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable;
+			} else {
+				delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+			}
+			vi.doUnmock('./url');
+			vi.resetModules();
+		}
+	});
+
+	it('reuses PNG cache on new scrobbles when showLabels is false and re-renders with cached covers when showLabels is true', async () => {
+		const tinyPng = Buffer.from(
+			new Resvg(
+				'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#6366f1"/></svg>'
+			)
+				.render()
+				.asPng()
+		);
+		const coverUrl = 'https://covers.example.test/label-cache-album.png';
+
+		const [actor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/labelcacheuser',
+				handle: '@labelcacheuser@fediscrobble.app',
+				displayName: 'Label Cache User',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		const now = Date.now();
+		await recordScrobble(actor.id, {
+			artistName: 'Cache Band',
+			trackName: 'Song One',
+			albumName: 'Cache Test LP',
+			listenedAt: new Date(now - 60_000 * 5),
+			visibility: 'public',
+			skipFederation: true
+		});
+		await db.update(releases).set({ coverUrl }).where(eq(releases.albumName, 'Cache Test LP'));
+
+		const prevDisable = process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+		delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+
+		const actualUrl = await vi.importActual<typeof import('./url')>('./url');
+		const actualResvg = await vi.importActual<typeof import('@resvg/resvg-js')>('@resvg/resvg-js');
+		const safePublicFetchMock = vi.fn(() =>
+			Promise.resolve(
+				new Response(new Uint8Array(tinyPng), {
+					status: 200,
+					headers: { 'content-type': 'image/png', 'content-length': String(tinyPng.byteLength) }
+				})
+			)
+		);
+		const renderAsyncMock = vi.fn(
+			(
+				svg: Parameters<typeof actualResvg.renderAsync>[0],
+				options?: Parameters<typeof actualResvg.renderAsync>[1],
+				signal?: Parameters<typeof actualResvg.renderAsync>[2]
+			) => actualResvg.renderAsync(svg, options, signal)
+		);
+
+		try {
+			vi.resetModules();
+			vi.doMock('./url', () => ({
+				...actualUrl,
+				safePublicFetch: safePublicFetchMock
+			}));
+			vi.doMock('@resvg/resvg-js', () => ({
+				...actualResvg,
+				renderAsync: renderAsyncMock
+			}));
+
+			const freshCollage = await import('./collage');
+			freshCollage.clearCollageCache();
+
+			// 1. Render with showLabels: false (1 play)
+			const noLabels1 = await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 3,
+				period: '7d',
+				showLabels: false
+			});
+			expect(noLabels1.altText).toContain('Cache Band - Cache Test LP (1 play)');
+			expect(noLabels1.albums[0].playCount).toBe(1);
+			expect(renderAsyncMock).toHaveBeenCalledTimes(1);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+
+			// Render with showLabels: true (1 play) — reuses cover cache
+			const withLabels1 = await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			expect(withLabels1.altText).toContain('Cache Band - Cache Test LP (1 play)');
+			expect(renderAsyncMock).toHaveBeenCalledTimes(2);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+
+			// 2. Record another scrobble for the same album (order preserved, playCount 1 -> 2)
+			await recordScrobble(actor.id, {
+				artistName: 'Cache Band',
+				trackName: 'Song Two',
+				albumName: 'Cache Test LP',
+				listenedAt: new Date(now - 60_000 * 2),
+				visibility: 'public',
+				skipFederation: true
+			});
+
+			// showLabels: false hits PNG cache (no re-render) and returns updated altText & albums
+			const noLabels2 = await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 3,
+				period: '7d',
+				showLabels: false
+			});
+			expect(noLabels2.png.equals(noLabels1.png)).toBe(true);
+			expect(noLabels2.altText).toContain('Cache Band - Cache Test LP (2 plays)');
+			expect(noLabels2.albums[0].playCount).toBe(2);
+			expect(renderAsyncMock).toHaveBeenCalledTimes(2);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+
+			// showLabels: true re-renders the updated play count label while reusing cached cover
+			const withLabels2 = await freshCollage.generateAlbumCollage({
+				actorId: actor.id,
+				size: 3,
+				period: '7d',
+				showLabels: true
+			});
+			expect(withLabels2.png.equals(withLabels1.png)).toBe(false);
+			expect(withLabels2.altText).toContain('Cache Band - Cache Test LP (2 plays)');
+			expect(withLabels2.albums[0].playCount).toBe(2);
+			expect(renderAsyncMock).toHaveBeenCalledTimes(3);
+			expect(safePublicFetchMock).toHaveBeenCalledTimes(1);
+		} finally {
+			if (prevDisable !== undefined) {
+				process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable;
+			} else {
+				delete process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH;
+			}
+			vi.doUnmock('./url');
 			vi.doUnmock('@resvg/resvg-js');
 			vi.resetModules();
 		}
