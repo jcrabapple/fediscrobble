@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { beforeNavigate } from '$app/navigation';
 	import { announcePolite } from '#lib/announcer.svelte';
+	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import {
+		announceImportStateTransition,
 		formatImportReadinessAnnouncement,
 		IMPORT_SOURCE_TABS,
 		resolveImportTabKeydown,
-		type ImportMode
+		type ImportMode,
+		type ImportRunState
 	} from '#lib/history-importer-a11y';
 	import {
 		buildImportBatches,
@@ -19,7 +22,7 @@
 	} from '#lib/import-parsers';
 
 	type Visibility = 'public' | 'unlisted' | 'followers';
-	type RunState = 'idle' | 'parsing' | 'running' | 'paused' | 'completed' | 'cancelled';
+	type RunState = ImportRunState;
 
 	interface Props {
 		defaultVisibility: Visibility;
@@ -178,6 +181,7 @@
 		if (files.length === 0) return;
 
 		runState = 'parsing';
+		announceImportStateTransition('parsing');
 		try {
 			const allListens: NormalizedListen[] = [];
 			const formats: DetectedImportFormat[] = [];
@@ -259,6 +263,10 @@
 		runState = 'running';
 		statusMessage = null;
 		backoffNotice = null;
+		announceImportStateTransition('running', {
+			mode: 'files',
+			detail: startIndex > 0 ? 'Resuming archive import.' : undefined
+		});
 
 		const sourceTag = detectedFormats.length === 1 ? detectedFormats[0] : 'archive-import';
 
@@ -266,10 +274,9 @@
 			for (let idx = startIndex; idx < parsedBatches.length; idx++) {
 				if (cancelRequested) {
 					runState = 'cancelled';
-					statusMessage = {
-						text: `Import cancelled after ${nextBatchIndex} of ${parsedBatches.length} batches. ${importedCount.toLocaleString()} plays were saved.`,
-						isError: false
-					};
+					const msg = `Import cancelled after ${nextBatchIndex} of ${parsedBatches.length} batches. ${importedCount.toLocaleString()} plays were saved.`;
+					statusMessage = { text: msg, isError: false };
+					announceImportStateTransition('cancelled', { detail: msg });
 					if (importedCount > 0) await onImportComplete?.();
 					return;
 				}
@@ -292,19 +299,17 @@
 				} catch (err) {
 					if (cancelRequested || (err instanceof DOMException && err.name === 'AbortError')) {
 						runState = 'cancelled';
-						statusMessage = {
-							text: `Import cancelled. ${importedCount.toLocaleString()} plays already committed remain in your history.`,
-							isError: false
-						};
+						const msg = `Import cancelled. ${importedCount.toLocaleString()} plays already committed remain in your history.`;
+						statusMessage = { text: msg, isError: false };
+						announceImportStateTransition('cancelled', { detail: msg });
 						if (importedCount > 0) await onImportComplete?.();
 						return;
 					}
 					nextBatchIndex = idx;
 					runState = 'paused';
-					statusMessage = {
-						text: `Network error on batch ${idx + 1} of ${parsedBatches.length}: ${err instanceof Error ? err.message : 'Connection failed'}. Click Retry to resume.`,
-						isError: true
-					};
+					const msg = `Network error on batch ${idx + 1} of ${parsedBatches.length}: ${err instanceof Error ? err.message : 'Connection failed'}. Click Retry to resume.`;
+					statusMessage = { text: msg, isError: true };
+					announceImportStateTransition('paused', { detail: msg });
 					return;
 				} finally {
 					activeAbortController = null;
@@ -320,10 +325,9 @@
 				if (!res.ok) {
 					nextBatchIndex = idx;
 					runState = 'paused';
-					statusMessage = {
-						text: `Batch ${idx + 1} failed (${res.status}): ${body.message || 'Server error'}. Click Retry to resume from this batch.`,
-						isError: true
-					};
+					const msg = `Batch ${idx + 1} failed (${res.status}): ${body.message || 'Server error'}. Click Retry to resume from this batch.`;
+					statusMessage = { text: msg, isError: true };
+					announceImportStateTransition('paused', { detail: msg });
 					return;
 				}
 
@@ -344,10 +348,9 @@
 			}
 
 			runState = 'completed';
-			statusMessage = {
-				text: `Finished importing ${importedCount.toLocaleString()} plays (${duplicateCount.toLocaleString()} duplicates, ${totalSkippedCount.toLocaleString()} skipped).`,
-				isError: false
-			};
+			const msg = `Finished importing ${importedCount.toLocaleString()} plays (${duplicateCount.toLocaleString()} duplicates, ${totalSkippedCount.toLocaleString()} skipped).`;
+			statusMessage = { text: msg, isError: false };
+			announceImportStateTransition('completed', { detail: msg });
 			await onImportComplete?.();
 		} finally {
 			activeAbortController = null;
@@ -366,6 +369,10 @@
 		statusMessage = null;
 		backoffNotice = null;
 		apiCurrentPage = startPage;
+		announceImportStateTransition('running', {
+			mode: 'api',
+			detail: startPage > 1 ? `Resuming Last.fm import from page ${startPage}.` : undefined
+		});
 
 		const maxRateRetries = 3;
 
@@ -374,10 +381,9 @@
 			while (true) {
 				if (cancelRequested) {
 					runState = 'cancelled';
-					statusMessage = {
-						text: `Last.fm import cancelled after page ${apiCompletedPages}. ${importedCount.toLocaleString()} plays were saved.`,
-						isError: false
-					};
+					const msg = `Last.fm import cancelled after page ${apiCompletedPages}. ${importedCount.toLocaleString()} plays were saved.`;
+					statusMessage = { text: msg, isError: false };
+					announceImportStateTransition('cancelled', { detail: msg });
 					if (importedCount > 0) await onImportComplete?.();
 					return;
 				}
@@ -415,18 +421,16 @@
 					} catch (err) {
 						if (cancelRequested || (err instanceof DOMException && err.name === 'AbortError')) {
 							runState = 'cancelled';
-							statusMessage = {
-								text: `Last.fm import cancelled. ${importedCount.toLocaleString()} plays already saved remain in your history.`,
-								isError: false
-							};
+							const msg = `Last.fm import cancelled. ${importedCount.toLocaleString()} plays already saved remain in your history.`;
+							statusMessage = { text: msg, isError: false };
+							announceImportStateTransition('cancelled', { detail: msg });
 							if (importedCount > 0) await onImportComplete?.();
 							return;
 						}
 						runState = 'paused';
-						statusMessage = {
-							text: `Network error on Last.fm page ${page}: ${err instanceof Error ? err.message : 'Connection failed'}. Click Retry to resume.`,
-							isError: true
-						};
+						const msg = `Network error on Last.fm page ${page}: ${err instanceof Error ? err.message : 'Connection failed'}. Click Retry to resume.`;
+						statusMessage = { text: msg, isError: true };
+						announceImportStateTransition('paused', { detail: msg });
 						return;
 					} finally {
 						activeAbortController = null;
@@ -448,10 +452,9 @@
 						} catch {
 							runState = 'cancelled';
 							backoffNotice = null;
-							statusMessage = {
-								text: `Last.fm import cancelled during rate-limit backoff. ${importedCount.toLocaleString()} plays were saved.`,
-								isError: false
-							};
+							const msg = `Last.fm import cancelled during rate-limit backoff. ${importedCount.toLocaleString()} plays were saved.`;
+							statusMessage = { text: msg, isError: false };
+							announceImportStateTransition('cancelled', { detail: msg });
 							if (importedCount > 0) await onImportComplete?.();
 							return;
 						} finally {
@@ -466,10 +469,9 @@
 				if (!pageRes || !pageRes.ok) {
 					runState = 'paused';
 					backoffNotice = null;
-					statusMessage = {
-						text: `Last.fm page ${page} failed (${pageRes?.status ?? 'error'}): ${pageBody.message || 'API error'}. Click Retry to resume from page ${page}.`,
-						isError: true
-					};
+					const msg = `Last.fm page ${page} failed (${pageRes?.status ?? 'error'}): ${pageBody.message || 'API error'}. Click Retry to resume from page ${page}.`;
+					statusMessage = { text: msg, isError: true };
+					announceImportStateTransition('paused', { detail: msg });
 					return;
 				}
 
@@ -492,10 +494,9 @@
 
 			runState = 'completed';
 			backoffNotice = null;
-			statusMessage = {
-				text: `Finished Last.fm API import (${apiCompletedPages} ${apiCompletedPages === 1 ? 'page' : 'pages'}): ${importedCount.toLocaleString()} imported, ${duplicateCount.toLocaleString()} duplicates, ${totalSkippedCount.toLocaleString()} skipped.`,
-				isError: false
-			};
+			const msg = `Finished Last.fm API import (${apiCompletedPages} ${apiCompletedPages === 1 ? 'page' : 'pages'}): ${importedCount.toLocaleString()} imported, ${duplicateCount.toLocaleString()} duplicates, ${totalSkippedCount.toLocaleString()} skipped.`;
+			statusMessage = { text: msg, isError: false };
+			announceImportStateTransition('completed', { detail: msg });
 			await onImportComplete?.();
 		} finally {
 			activeAbortController = null;
@@ -812,11 +813,7 @@
 				</div>
 			</div>
 
-			{#if backoffNotice}
-				<p role="status" class="fs-meta text-[var(--fs-gold)]">
-					{backoffNotice}
-				</p>
-			{/if}
+			<StatusBanner message={backoffNotice} tone="warning" />
 
 			{#if isRunning}
 				<p class="fs-meta text-[var(--fs-muted)]">
@@ -826,16 +823,11 @@
 		</div>
 	{/if}
 
-	{#if statusMessage}
-		<p
-			role={statusMessage.isError ? 'alert' : 'status'}
-			class="fs-meta mt-3 {statusMessage.isError
-				? 'text-[var(--fs-danger)]'
-				: 'text-[var(--fs-accent)]'}"
-		>
-			{statusMessage.text}
-		</p>
-	{/if}
+	<StatusBanner
+		message={statusMessage?.text}
+		tone={statusMessage?.isError ? 'error' : 'success'}
+		class="mt-3"
+	/>
 
 	{#if importMode === 'files' && validationIssues.length > 0}
 		<details

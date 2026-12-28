@@ -5,6 +5,7 @@
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announcePolite } from '#lib/announcer.svelte';
 	import type { ActionData, PageData } from './$types';
@@ -136,6 +137,7 @@
 		rotateDialog?.close();
 		generating = true;
 		tokenError = null;
+		const hadToken = Boolean(data.user?.hasScrobbleToken);
 		try {
 			const res = await fetch('/api/settings/token', { method: 'POST' });
 			if (!res.ok) {
@@ -144,6 +146,11 @@
 			}
 			const body = (await res.json()) as { token: string };
 			generatedToken = body.token;
+			announcePolite(
+				hadToken
+					? 'New scrobble token generated. Copy it now before leaving this page.'
+					: 'Scrobble token generated. Copy it now before leaving this page.'
+			);
 			await invalidateAll();
 		} catch (err) {
 			tokenError = err instanceof Error ? err.message : 'Network error';
@@ -325,9 +332,7 @@
 				{/if}
 			</div>
 			{#if showSetupPanel}
-				{#if visError}
-					<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{visError}</p>
-				{/if}
+				<StatusBanner message={visError} tone="error" class="mt-3" />
 
 				<div
 					class="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--fs-line)] pt-5"
@@ -381,13 +386,11 @@
 					</div>
 				</div>
 
-				{#if tokenError}
-					<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{tokenError}</p>
-				{/if}
+				<StatusBanner message={tokenError} tone="error" class="mt-3" />
 
 				{#if generatedToken}
 					{@const plexWebhookUrl = `${data.publicOrigin}/api/webhooks/plex?token=${generatedToken}`}
-					<div role="status" class="mt-5 border-t border-[var(--fs-line)] pt-4">
+					<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
 						<div class="flex flex-wrap items-center justify-between gap-3">
 							<p class="fs-meta text-[var(--fs-muted)]">
 								Save this scrobble token now. For security it is only displayed once:
