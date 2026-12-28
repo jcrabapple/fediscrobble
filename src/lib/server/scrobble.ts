@@ -63,6 +63,8 @@ export interface ScrobbleResult {
 export interface BatchScrobbleOptions {
 	chunkSize?: number;
 	skipArtworkLookup?: boolean;
+	skipFederation?: boolean;
+	skipStream?: boolean;
 }
 
 export interface BatchScrobbleResult {
@@ -103,18 +105,106 @@ export interface FederatedScrobblePayload {
 	listenedAt: Date;
 }
 
-type ScrobbleFederationHook = (payload: FederatedScrobblePayload) => Promise<string | null>;
-let federationHook: ScrobbleFederationHook | null = null;
+export type ScrobbleFederationHook = (payload: FederatedScrobblePayload) => Promise<string | null>;
+export type ScrobbleBatchFederationHook = (
+	payloads: FederatedScrobblePayload[]
+) => Promise<Array<{ scrobbleId: string; apActivityUri: string | null }>>;
 
-export function registerScrobbleFederationHook(hook: ScrobbleFederationHook) {
+let federationHook: ScrobbleFederationHook | null = null;
+let batchFederationHook: ScrobbleBatchFederationHook | null = null;
+
+export function registerScrobbleFederationHook(
+	hook: ScrobbleFederationHook | null,
+	batchHook?: ScrobbleBatchFederationHook | null
+): () => void {
+	const prevHook = federationHook;
+	const prevBatchHook = batchFederationHook;
 	federationHook = hook;
+	batchFederationHook = batchHook ?? null;
+	return () => {
+		federationHook = prevHook;
+		batchFederationHook = prevBatchHook;
+	};
 }
 
-type ScrobbleMirrorHook = (payload: FederatedScrobblePayload & { source: string }) => Promise<void>;
+export type ScrobbleMirrorHook = (
+	payload: FederatedScrobblePayload & { source: string }
+) => Promise<void>;
 let mirrorHook: ScrobbleMirrorHook | null = null;
 
-export function registerScrobbleMirrorHook(hook: ScrobbleMirrorHook) {
+export function registerScrobbleMirrorHook(hook: ScrobbleMirrorHook | null): () => void {
+	const prevHook = mirrorHook;
 	mirrorHook = hook;
+	return () => {
+		mirrorHook = prevHook;
+	};
+}
+
+function dispatchSingleFederation(payload: FederatedScrobblePayload): void {
+	if (!federationHook || process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+	const hook = federationHook;
+	void Promise.resolve()
+		.then(() => hook(payload))
+		.then((apUri) => {
+			if (apUri) {
+				db.update(scrobbles)
+					.set({ apActivityUri: apUri })
+					.where(eq(scrobbles.id, payload.scrobbleId))
+					.run();
+			}
+		})
+		.catch((err) => {
+			console.error('[federation] background scrobble dispatch failed:', err);
+		});
+}
+
+function dispatchBatchFederation(payloads: FederatedScrobblePayload[]): void {
+	if (payloads.length === 0 || process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+	if (!batchFederationHook && !federationHook) return;
+
+	const runBatch = batchFederationHook;
+	const runSingle = federationHook;
+
+	void Promise.resolve()
+		.then(async () => {
+			const updates: Array<{ scrobbleId: string; apActivityUri: string }> = [];
+			if (runBatch) {
+				const outcomes = await runBatch(payloads);
+				for (const item of outcomes) {
+					if (item.apActivityUri) {
+						updates.push({ scrobbleId: item.scrobbleId, apActivityUri: item.apActivityUri });
+					}
+				}
+			} else if (runSingle) {
+				for (const payload of payloads) {
+					try {
+						const apUri = await runSingle(payload);
+						if (apUri) {
+							updates.push({ scrobbleId: payload.scrobbleId, apActivityUri: apUri });
+						}
+					} catch (err) {
+						console.error('[federation] background scrobble dispatch failed:', err);
+					}
+				}
+			}
+
+			if (updates.length > 0) {
+				db.transaction(
+					(tx) => {
+						for (const item of updates) {
+							tx.update(scrobbles)
+								.set({ apActivityUri: item.apActivityUri })
+								.where(eq(scrobbles.id, item.scrobbleId))
+								.run();
+						}
+					},
+					{ behavior: 'immediate' }
+				);
+			}
+		})
+		.catch((err) => {
+			console.error('[federation] background batch dispatch failed:', err);
+		});
 }
 
 export function extractAuthToken(request: Request, url?: URL): string | null {
@@ -598,32 +688,22 @@ export async function recordScrobble(
 	const releaseId = txResult.releaseId ?? null;
 	const releaseCoverUrl = txResult.releaseCoverUrl ?? null;
 
-	let apActivityUri = input.apActivityUri ?? null;
+	const apActivityUri = input.apActivityUri ?? null;
 
-	if (
-		!input.skipFederation &&
-		federationHook &&
-		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
-	) {
-		try {
-			apActivityUri = await federationHook({
-				scrobbleId: insertedId,
-				actorId,
-				trackName,
-				artistName,
-				albumName,
-				durationMs: input.durationMs ?? null,
-				releaseMbid: cleanReleaseMbid,
-				recordingMbid: cleanRecordingMbid,
-				visibility,
-				listenedAt
-			});
-			if (apActivityUri) {
-				await db.update(scrobbles).set({ apActivityUri }).where(eq(scrobbles.id, insertedId));
-			}
-		} catch {
-			// Best-effort federation enqueue; never fail local scrobble storage
-		}
+	if (!input.skipFederation) {
+		// Dispatch outbound ActivityPub federation asynchronously so ingestion never stalls on fan-out
+		dispatchSingleFederation({
+			scrobbleId: insertedId,
+			actorId,
+			trackName,
+			artistName,
+			albumName,
+			durationMs: input.durationMs ?? null,
+			releaseMbid: cleanReleaseMbid,
+			recordingMbid: cleanRecordingMbid,
+			visibility,
+			listenedAt
+		});
 	}
 
 	if (
@@ -842,10 +922,24 @@ export async function recordScrobblesBatch(
 	let recorded = 0;
 	let duplicates = 0;
 	let lastScrobbleId: string | null = null;
+	const pendingFederations: FederatedScrobblePayload[] = [];
+	const pendingMirrors: Array<FederatedScrobblePayload & { source: string }> = [];
+	const pendingStreamPublishes: Array<{
+		id: string;
+		track: string;
+		artist: string;
+		album: string;
+		cover_url: string | null;
+		listened_at: string;
+		source: string;
+	}> = [];
 
 	for (let chunkStart = 0; chunkStart < inputs.length; chunkStart += chunkSize) {
 		const chunkEnd = Math.min(chunkStart + chunkSize, inputs.length);
 		const pendingArtworkLookups = new Map<string, boolean>();
+		const chunkFederations: FederatedScrobblePayload[] = [];
+		const chunkMirrors: Array<FederatedScrobblePayload & { source: string }> = [];
+		const chunkStreamPublishes: typeof pendingStreamPublishes = [];
 
 		const chunkResults = db.transaction(
 			(tx) => {
@@ -881,12 +975,47 @@ export async function recordScrobblesBatch(
 							apActivityUri: rowOutcome.apActivityUri
 						});
 					} else {
+						const scrobbleId = rowOutcome.scrobbleId!;
 						perRowResults.push({
 							status: 'recorded',
-							scrobbleId: rowOutcome.scrobbleId,
+							scrobbleId,
 							releaseId: rowOutcome.releaseId,
 							apActivityUri: normalized.apActivityUri
 						});
+
+						const skipFed = Boolean(options?.skipFederation || input.skipFederation);
+						if (!skipFed) {
+							const payload: FederatedScrobblePayload = {
+								scrobbleId,
+								actorId,
+								trackName: normalized.trackName,
+								artistName: normalized.artistName,
+								albumName: normalized.albumName,
+								durationMs: normalized.durationMs,
+								releaseMbid: normalized.cleanReleaseMbid,
+								recordingMbid: normalized.cleanRecordingMbid,
+								visibility: normalized.visibility,
+								listenedAt: normalized.listenedAt
+							};
+							chunkFederations.push(payload);
+							if (normalized.visibility === 'public' && normalized.source !== 'atproto') {
+								chunkMirrors.push({ ...payload, source: normalized.source });
+							}
+						}
+
+						const skipStream = Boolean(options?.skipStream || input.skipStream);
+						const isRecentPlay = nowMs - normalized.listenedAt.getTime() <= 15 * 60 * 1000;
+						if (!skipStream && isRecentPlay && normalized.visibility === 'public') {
+							chunkStreamPublishes.push({
+								id: scrobbleId,
+								track: normalized.trackName,
+								artist: normalized.artistName,
+								album: normalized.albumName,
+								cover_url: rowOutcome.releaseCoverUrl ?? null,
+								listened_at: normalized.listenedAt.toISOString(),
+								source: normalized.source
+							});
+						}
 					}
 				}
 
@@ -911,7 +1040,68 @@ export async function recordScrobblesBatch(
 			}
 		}
 
-		await yieldToEventLoop();
+		if (chunkFederations.length > 0) {
+			pendingFederations.push(...chunkFederations);
+		}
+		if (chunkMirrors.length > 0) {
+			pendingMirrors.push(...chunkMirrors);
+		}
+		if (chunkStreamPublishes.length > 0) {
+			pendingStreamPublishes.push(...chunkStreamPublishes);
+		}
+
+		if (chunkEnd < inputs.length) {
+			await yieldToEventLoop();
+		}
+	}
+
+	if (pendingFederations.length > 0) {
+		dispatchBatchFederation(pendingFederations);
+	}
+
+	if (
+		pendingMirrors.length > 0 &&
+		mirrorHook &&
+		process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1'
+	) {
+		const hook = mirrorHook;
+		void Promise.resolve()
+			.then(async () => {
+				for (const item of pendingMirrors) {
+					try {
+						await hook(item);
+					} catch {
+						// Best-effort outbound ATProto mirroring
+					}
+				}
+			})
+			.catch(() => {});
+	}
+
+	if (pendingStreamPublishes.length > 0 && getStreamSubscriberCount() > 0) {
+		const [actorRow] = await db
+			.select({
+				handle: actors.handle,
+				displayName: actors.displayName,
+				uri: actors.uri
+			})
+			.from(actors)
+			.where(eq(actors.id, actorId))
+			.limit(1);
+
+		if (actorRow) {
+			const actorPayload = {
+				handle: actorRow.handle,
+				display_name: actorRow.displayName || actorRow.handle,
+				uri: actorRow.uri
+			};
+			for (const item of pendingStreamPublishes) {
+				publishPublicListen({
+					...item,
+					actor: actorPayload
+				});
+			}
+		}
 	}
 
 	return {

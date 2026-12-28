@@ -15,17 +15,20 @@ import {
 	approveFollowerRequest,
 	buildListenActivity,
 	emitListenForScrobble,
+	emitListensForScrobblesBatch,
 	federation,
 	followActorByHandleOrUri,
 	handleIncomingMoveActivity,
 	ingestRemoteListenActivity,
 	initiateAccountMove,
+	invalidateActorKeyPairCache,
 	parseIncomingListen,
 	publishCollageToFediverse,
 	rejectOrRemoveFollower,
 	setActorAlsoKnownAs,
 	shareSpinToFediverse
 } from './federation';
+import * as cryptoMod from './crypto';
 import { recordScrobble } from './scrobble';
 import { isAcceptedFollower } from './social';
 import { assertPublicHttpUrl } from './url';
@@ -802,5 +805,117 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 		const noteText = await noteRes.text();
 		expect(noteText).toContain('Be Quiet and Drive');
 		expect(noteText).not.toContain('127.0.0.1');
+	});
+
+	it('reuses localAccounts and relaySubscriptions lookups across a batch in emitListensForScrobblesBatch', async () => {
+		await db
+			.insert(relaySubscriptions)
+			.values({
+				relayUri: 'https://relay.batch.example/actor',
+				inboxUri: 'https://relay.batch.example/inbox',
+				enabled: true
+			})
+			.onConflictDoNothing();
+
+		const sendActivity = vi.fn().mockResolvedValue(undefined);
+		const ctxSpy = vi.spyOn(federation, 'createContext').mockReturnValue({
+			sendActivity
+		} as unknown as ReturnType<typeof federation.createContext>);
+		const selectSpy = vi.spyOn(db, 'select');
+
+		try {
+			const now = new Date('2026-12-09T12:00:00Z');
+			const outcomes = await emitListensForScrobblesBatch([
+				{
+					scrobbleId: 'batch-emit-1',
+					actorId,
+					trackName: 'Public One',
+					artistName: 'Batch Band',
+					albumName: 'Batch LP',
+					durationMs: 180_000,
+					releaseMbid: null,
+					recordingMbid: null,
+					visibility: 'public',
+					listenedAt: now
+				},
+				{
+					scrobbleId: 'batch-emit-2',
+					actorId,
+					trackName: 'Public Two',
+					artistName: 'Batch Band',
+					albumName: 'Batch LP',
+					durationMs: 185_000,
+					releaseMbid: null,
+					recordingMbid: null,
+					visibility: 'public',
+					listenedAt: new Date(now.getTime() + 300_000)
+				},
+				{
+					scrobbleId: 'batch-emit-3',
+					actorId,
+					trackName: 'Followers Three',
+					artistName: 'Batch Band',
+					albumName: 'Batch LP',
+					durationMs: 190_000,
+					releaseMbid: null,
+					recordingMbid: null,
+					visibility: 'followers',
+					listenedAt: new Date(now.getTime() + 600_000)
+				}
+			]);
+
+			// Exactly 2 DB selects total: 1 for localAccounts + 1 for relaySubscriptions
+			expect(selectSpy).toHaveBeenCalledTimes(2);
+			// 2 public tracks * 2 sendActivity (followers + relays) + 1 followers track * 1 sendActivity = 5
+			expect(sendActivity).toHaveBeenCalledTimes(5);
+			expect(outcomes).toEqual([
+				{
+					scrobbleId: 'batch-emit-1',
+					apActivityUri: 'https://fediscrobble.app/users/apuser/listens/batch-emit-1'
+				},
+				{
+					scrobbleId: 'batch-emit-2',
+					apActivityUri: 'https://fediscrobble.app/users/apuser/listens/batch-emit-2'
+				},
+				{
+					scrobbleId: 'batch-emit-3',
+					apActivityUri: 'https://fediscrobble.app/users/apuser/listens/batch-emit-3'
+				}
+			]);
+		} finally {
+			selectSpy.mockRestore();
+			ctxSpy.mockRestore();
+		}
+	});
+
+	it('caches imported CryptoKey pairs per actor in setKeyPairsDispatcher and invalidates on update', async () => {
+		const ctx = federation.createContext(new URL('https://fediscrobble.app'), undefined);
+		// Ensure keys exist for apuser first, then clear cache to test cold -> warm -> invalidated path
+		await ctx.getActorKeyPairs('apuser');
+		invalidateActorKeyPairCache(actorId);
+
+		const decryptSpy = vi.spyOn(cryptoMod, 'decryptSecret');
+		try {
+			// Cold load: decrypts RSA and Ed25519 private keys once each (2 calls)
+			const first = await ctx.getActorKeyPairs('apuser');
+			expect(first).toHaveLength(2);
+			expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+			// Subsequent warm calls reuse cached CryptoKey pairs without calling decryptSecret
+			const second = await ctx.getActorKeyPairs('apuser');
+			const third = await ctx.getActorKeyPairs('apuser');
+			expect(second).toHaveLength(2);
+			expect(third).toHaveLength(2);
+			expect(second[0]?.privateKey).toBe(first[0]?.privateKey);
+			expect(third[1]?.privateKey).toBe(first[1]?.privateKey);
+			expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+			// Explicit invalidation forces a fresh decrypt/import on next call
+			invalidateActorKeyPairCache(actorId);
+			await ctx.getActorKeyPairs('apuser');
+			expect(decryptSpy).toHaveBeenCalledTimes(4);
+		} finally {
+			decryptSpy.mockRestore();
+		}
 	});
 });

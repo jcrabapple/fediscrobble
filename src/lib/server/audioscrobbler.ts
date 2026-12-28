@@ -5,7 +5,7 @@ import { actors, lastfmSessions, localAccounts, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import {
 	findAccountByScrobbleToken,
-	recordScrobble,
+	recordScrobblesBatch,
 	updateNowPlaying,
 	type ScrobbleVisibility
 } from './scrobble';
@@ -328,12 +328,9 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 		}
 
 		const visibility = (match.account.defaultVisibility || 'public') as ScrobbleVisibility;
-		let accepted = 0;
-		let ignored = 0;
-		const results: Array<{ track: ParsedAudioscrobblerTrack; duplicate: boolean }> = [];
-
-		for (const item of batch) {
-			const res = await recordScrobble(match.actor.id, {
+		const batchResult = await recordScrobblesBatch(
+			match.actor.id,
+			batch.map((item) => ({
 				artistName: item.artistName,
 				trackName: item.trackName,
 				albumName: item.albumName,
@@ -341,16 +338,20 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 				recordingMbid: item.recordingMbid,
 				listenedAt: item.listenedAt,
 				source: 'audioscrobbler-2.0',
-				visibility
-			});
-			if (res.status === 'recorded') {
-				accepted += 1;
-				results.push({ track: item, duplicate: false });
-			} else {
-				ignored += 1;
-				results.push({ track: item, duplicate: true });
-			}
-		}
+				visibility,
+				skipFederation: false,
+				skipStream: false
+			}))
+		);
+
+		const accepted = batchResult.recorded;
+		const ignored = batchResult.duplicates;
+		const results: Array<{ track: ParsedAudioscrobblerTrack; duplicate: boolean }> = batch.map(
+			(track, idx) => ({
+				track,
+				duplicate: batchResult.results[idx]?.status !== 'recorded'
+			})
+		);
 
 		if (asJson) {
 			return new Response(
