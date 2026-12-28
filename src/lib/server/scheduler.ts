@@ -18,6 +18,8 @@ export interface WeeklyDigestPrefs {
 
 export interface AccountPrefs {
 	weeklyDigest: WeeklyDigestPrefs;
+	hideFromNeighbors: boolean;
+	applyEditRulesOnImport: boolean;
 }
 
 export const DEFAULT_WEEKLY_DIGEST_PREFS: WeeklyDigestPrefs = {
@@ -59,8 +61,67 @@ export function parseAccountPrefs(prefsJson: string | null | undefined): Account
 			dayOfWeekUtc: day,
 			hourUtc: hour,
 			lastDigestIsoWeek: wd?.lastDigestIsoWeek ?? null
-		}
+		},
+		hideFromNeighbors: Boolean(raw.hideFromNeighbors),
+		applyEditRulesOnImport: Boolean(raw.applyEditRulesOnImport)
 	};
+}
+
+export function updateAccountPrefs(
+	actorId: string,
+	patch: {
+		hideFromNeighbors?: boolean;
+		applyEditRulesOnImport?: boolean;
+	}
+): AccountPrefs {
+	return db.transaction(
+		(tx) => {
+			const account = tx
+				.select({ prefsJson: localAccounts.prefsJson })
+				.from(localAccounts)
+				.where(eq(localAccounts.actorId, actorId))
+				.limit(1)
+				.get();
+
+			let rawObj: Record<string, unknown> = {};
+			if (account?.prefsJson) {
+				try {
+					const parsed = JSON.parse(account.prefsJson) as unknown;
+					if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+						rawObj = parsed as Record<string, unknown>;
+					}
+				} catch {
+					rawObj = {};
+				}
+			}
+
+			const current = parseAccountPrefs(account?.prefsJson);
+			const next: AccountPrefs = {
+				...current,
+				...(typeof patch.hideFromNeighbors === 'boolean'
+					? { hideFromNeighbors: patch.hideFromNeighbors }
+					: {}),
+				...(typeof patch.applyEditRulesOnImport === 'boolean'
+					? { applyEditRulesOnImport: patch.applyEditRulesOnImport }
+					: {})
+			};
+
+			tx.update(localAccounts)
+				.set({
+					prefsJson: JSON.stringify({
+						...rawObj,
+						weeklyDigest: next.weeklyDigest,
+						hideFromNeighbors: next.hideFromNeighbors,
+						applyEditRulesOnImport: next.applyEditRulesOnImport
+					})
+				})
+				.where(eq(localAccounts.actorId, actorId))
+				.run();
+
+			return next;
+		},
+		{ behavior: 'immediate' }
+	);
 }
 
 export function getIsoWeekKey(date: Date): string {

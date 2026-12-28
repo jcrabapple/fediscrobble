@@ -304,4 +304,64 @@
 			{/if}
 		</section>
 	{/if}
+
+	{#if data.viewer && data.neighbors}
+		<section class="fs-panel mt-8 p-6 sm:p-8">
+			<h2 class="fs-h2">Your taste neighbors</h2>
+			<p class="fs-body mt-1 text-[var(--fs-muted)]">
+				Listeners with the closest public taste profile to
+				{data.viewer.displayName}. You can opt out of this panel in Settings -> Privacy.
+			</p>
+
+			{#if data.neighbors.neighbors.length === 0}
+				<p class="fs-body mt-4 text-[var(--fs-muted)]">
+					No neighbors yet - keep scrobbling publicly to build a taste profile.
+				</p>
+			{:else}
+				<ul class="mt-4 divide-y divide-[var(--fs-line)]">
+					{#each data.neighbors.neighbors as neighbor (neighbor.handle)}
+						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
+							<div class="min-w-0">
+								<p class="fs-body truncate">{neighbor.display_name}</p>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">
+									{neighbor.handle}
+									{#if neighbor.shared_artists.length > 0}
+										- shares {neighbor.shared_artists.join(', ')}
+									{/if}
+								</p>
+							</div>
+							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+								{neighbor.score}% - {neighbor.label}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+
+			{#if data.neighbors.recommendations.length > 0}
+				<h3 class="fs-h2 mt-6 text-lg">Recommended by neighbors</h3>
+				<ul class="mt-3 divide-y divide-[var(--fs-line)]">
+					{#each data.neighbors.recommendations as rec (rec.artist)}
+						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
+							<div class="min-w-0">
+								<p class="fs-body truncate">
+									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+									<a href={artistHref(rec.artist)} class="fs-link">{rec.artist}</a>
+								</p>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">
+									{#if rec.sample_album}{rec.sample_album} -
+									{/if}
+									{rec.neighbor_count}
+									{rec.neighbor_count === 1 ? 'neighbor' : 'neighbors'} listen
+								</p>
+							</div>
+							<span class="fs-meta shrink-0 text-[var(--fs-muted)]">
+								{rec.neighbor_handles.join(', ')}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{/if}
 </main>

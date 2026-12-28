@@ -3,11 +3,8 @@ import { eq, sql } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
-import {
-	getProfileChartPage,
-	parseStatsPeriod,
-	type ProfileChartCategory
-} from '#lib/server/scrobble';
+import { parseStatsPeriod, type ProfileChartCategory } from '#lib/server/scrobble';
+import { getProfileChartPageWithDeltas } from '#lib/server/reports';
 import { getViewerFollowStatus } from '#lib/server/social';
 
 function parseChartCategory(raw: string | null): ProfileChartCategory | null {
@@ -57,11 +54,13 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
 	const period = parseStatsPeriod(url.searchParams.get('period'));
 	const page = parsePageParam(url.searchParams.get('page'));
 
-	const result = await getProfileChartPage(row.actorId, {
+	const includeDeltas = url.searchParams.get('include_deltas') === '1';
+	const result = await getProfileChartPageWithDeltas(row.actorId, {
 		category,
 		period,
 		page,
-		includeFollowersOnly: canViewFollowersOnly
+		includeFollowersOnly: canViewFollowersOnly,
+		includeDeltas
 	});
 
 	return json(result, {

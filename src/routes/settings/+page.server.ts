@@ -58,6 +58,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			totalScrobbles: Number(countRow?.total ?? 0)
 		},
 		weeklyDigest: prefs.weeklyDigest,
+		hideFromNeighbors: prefs.hideFromNeighbors,
+		applyEditRulesOnImport: prefs.applyEditRulesOnImport,
 		atprotoMirror: mirrorRow
 			? {
 					handle: mirrorRow.handle,

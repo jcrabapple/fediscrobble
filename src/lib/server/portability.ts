@@ -361,6 +361,82 @@ export async function importNormalizedBatch(
 	};
 }
 
+const CSV_HEADER_COLUMNS = [
+	'uts',
+	'utc_time',
+	'artist',
+	'artist_mbid',
+	'album',
+	'album_mbid',
+	'track',
+	'track_mbid',
+	'recording_mbid',
+	'isrc',
+	'duration_ms',
+	'visibility',
+	'source'
+] as const;
+
+/**
+ * RFC 4180 CSV escaping plus spreadsheet formula-injection neutralization.
+ * Leading =, +, -, @, tab or carriage return in a cell gets a single quote prefix.
+ */
+export function csvEscapeCell(raw: unknown): string {
+	const value =
+		typeof raw === 'string'
+			? raw
+			: typeof raw === 'number' || typeof raw === 'boolean'
+				? String(raw)
+				: '';
+	if (value === '') return '';
+	const first = value.charCodeAt(0);
+	const dangerous =
+		first === 0x3d || // =
+		first === 0x2b || // +
+		first === 0x2d || // -
+		first === 0x40 || // @
+		first === 0x09 || // tab
+		first === 0x0d; // carriage return
+	const guarded = dangerous ? `'${value}` : value;
+	let needsQuote = false;
+	for (let i = 0; i < guarded.length; i += 1) {
+		const code = guarded.charCodeAt(i);
+		if (code === 0x22 || code === 0x2c || code === 0x0a || code === 0x0d) {
+			needsQuote = true;
+			break;
+		}
+	}
+	return needsQuote ? `"${guarded.replace(/"/g, '""')}"` : guarded;
+}
+
+function buildListenMetadata(scrobble: typeof scrobbles.$inferSelect, releaseMbid: string | null) {
+	const artistMbids: string[] = [];
+	if (scrobble.artistMbidsJson) {
+		try {
+			const parsed = JSON.parse(scrobble.artistMbidsJson) as unknown;
+			if (Array.isArray(parsed)) {
+				for (const entry of parsed) {
+					if (entry && typeof entry === 'object') {
+						const mbid = (entry as { mbid?: unknown }).mbid;
+						if (typeof mbid === 'string' && mbid.trim()) artistMbids.push(mbid.trim());
+					}
+				}
+			}
+		} catch {
+			// ignore malformed json
+		}
+	}
+	const trackMbid = scrobble.trackMbId ?? scrobble.recordingMbid ?? null;
+	return {
+		artistMbids,
+		trackMbid,
+		releaseMbid: releaseMbid ?? null,
+		isrc: scrobble.isrc ?? null,
+		originUrl: scrobble.originUrl ?? null,
+		mediaPlayer: scrobble.mediaPlayer ?? null
+	};
+}
+
 export async function exportListenBrainzArchive(actorId: string) {
 	const [actorRow] = await db
 		.select({
@@ -393,22 +469,70 @@ export async function exportListenBrainzArchive(actorId: string) {
 			uri: actorRow?.uri ?? ''
 		},
 		count: rows.length,
-		listens: rows.map(({ scrobble, mbid }) => ({
-			listened_at: Math.floor(scrobble.listenedAt.getTime() / 1000),
-			track_metadata: {
-				artist_name: scrobble.artistName,
-				track_name: scrobble.trackName,
-				...(scrobble.albumName ? { release_name: scrobble.albumName } : {}),
-				additional_info: {
-					...(scrobble.durationMs ? { duration_ms: scrobble.durationMs } : {}),
-					...(mbid ? { release_mbid: mbid } : {}),
-					...(scrobble.recordingMbid ? { recording_mbid: scrobble.recordingMbid } : {}),
-					submission_client: scrobble.source,
-					fediscrobble_visibility: scrobble.visibility
+		listens: rows.map(({ scrobble, mbid }) => {
+			const meta = buildListenMetadata(scrobble, mbid);
+			return {
+				listened_at: Math.floor(scrobble.listenedAt.getTime() / 1000),
+				track_metadata: {
+					artist_name: scrobble.artistName,
+					track_name: scrobble.trackName,
+					...(scrobble.albumName ? { release_name: scrobble.albumName } : {}),
+					...(scrobble.albumArtist ? { album_artist: scrobble.albumArtist } : {}),
+					additional_info: {
+						...(scrobble.durationMs ? { duration_ms: scrobble.durationMs } : {}),
+						...(meta.releaseMbid ? { release_mbid: meta.releaseMbid } : {}),
+						...(scrobble.recordingMbid ? { recording_mbid: scrobble.recordingMbid } : {}),
+						...(meta.trackMbid ? { track_mbid: meta.trackMbid } : {}),
+						...(meta.artistMbids.length > 0 ? { artist_mbids: meta.artistMbids } : {}),
+						...(meta.isrc ? { isrc: meta.isrc } : {}),
+						...(meta.originUrl ? { origin_url: meta.originUrl } : {}),
+						...(meta.mediaPlayer ? { media_player: meta.mediaPlayer } : {}),
+						submission_client: scrobble.source,
+						fediscrobble_visibility: scrobble.visibility
+					}
 				}
-			}
-		}))
+			};
+		})
 	};
+}
+
+export async function exportCsvArchive(actorId: string): Promise<string> {
+	const rows = await db
+		.select({
+			scrobble: scrobbles,
+			mbid: releases.mbid
+		})
+		.from(scrobbles)
+		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+		.where(eq(scrobbles.actorId, actorId))
+		.orderBy(desc(scrobbles.listenedAt));
+
+	const lines: string[] = [CSV_HEADER_COLUMNS.join(',')];
+	for (const { scrobble, mbid } of rows) {
+		const meta = buildListenMetadata(scrobble, mbid);
+		const cells: unknown[] = [
+			Math.floor(scrobble.listenedAt.getTime() / 1000),
+			scrobble.listenedAt.toISOString(),
+			scrobble.artistName,
+			meta.artistMbids.join(';'),
+			scrobble.albumName,
+			meta.releaseMbid ?? '',
+			scrobble.trackName,
+			meta.trackMbid ?? '',
+			scrobble.recordingMbid ?? '',
+			meta.isrc ?? '',
+			scrobble.durationMs ?? '',
+			scrobble.visibility,
+			scrobble.source
+		];
+		lines.push(cells.map((c) => csvEscapeCell(c)).join(','));
+	}
+	return lines.join('\r\n');
+}
+
+export async function exportJsonlArchive(actorId: string): Promise<string> {
+	const archive = await exportListenBrainzArchive(actorId);
+	return archive.listens.map((listen) => JSON.stringify(listen)).join('\n');
 }
 
 export async function exportActivityStreamsArchive(actorId: string, originFallback?: string) {

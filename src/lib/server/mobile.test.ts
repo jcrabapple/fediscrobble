@@ -692,10 +692,11 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 		expect(notFoundRes.status).toBe(404);
 		expect(notFoundRes.headers.get('cache-control')).toBe('private, no-store');
 
-		// 6. 401 when unauthenticated
-		let unauthStatus = 0;
+		// 6. 401 when unauthenticated, with no-store cache headers
+		let unauthStatus: number;
+		let unauthCacheControl: string | null = null;
 		try {
-			await patchMobileScrobble({
+			const unauthRes = await patchMobileScrobble({
 				params: { id: scrobbleId },
 				request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
 					method: 'PATCH',
@@ -704,9 +705,12 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 				}),
 				url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
 			} as Parameters<typeof patchMobileScrobble>[0]);
+			unauthStatus = unauthRes.status;
+			unauthCacheControl = unauthRes.headers.get('cache-control');
 		} catch (err) {
 			unauthStatus = (err as { status?: number }).status ?? 0;
 		}
 		expect(unauthStatus).toBe(401);
+		expect(unauthCacheControl).toBe('private, no-store');
 	});
 });

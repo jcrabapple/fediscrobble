@@ -24,6 +24,12 @@ interface ListenBrainzAdditionalInfo {
 	duration?: number;
 	release_mbid?: string;
 	recording_mbid?: string;
+	track_mbid?: string;
+	artist_mbids?: string[];
+	isrc?: string;
+	origin_url?: string;
+	media_player?: string;
+	music_service?: string;
 	submission_client?: string;
 	fediscrobble_visibility?: ScrobbleVisibility;
 }
@@ -72,6 +78,41 @@ function cleanOptionalMbid(raw: unknown): string | null {
 	if (typeof raw !== 'string') return null;
 	const trimmed = raw.trim();
 	return trimmed ? trimmed : null;
+}
+
+function extractArtistMbids(
+	raw: unknown,
+	artistName: string
+): Array<{ name: string; mbid?: string | null }> | null {
+	if (!Array.isArray(raw)) return null;
+	const out: Array<{ name: string; mbid?: string | null }> = [];
+	for (const entry of raw.slice(0, 20)) {
+		if (typeof entry !== 'string') continue;
+		const trimmed = entry.trim();
+		if (!trimmed) continue;
+		out.push({ name: artistName, mbid: trimmed });
+	}
+	return out.length > 0 ? out : null;
+}
+
+function extractOriginUrl(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol !== 'https:') return null;
+		return parsed.href;
+	} catch {
+		return null;
+	}
+}
+
+function extractMediaPlayer(info?: ListenBrainzAdditionalInfo): string | null {
+	const raw = info?.media_player ?? info?.music_service;
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	return trimmed ? trimmed.slice(0, 120) : null;
 }
 
 function resolveVisibility(raw: unknown, fallback: ScrobbleVisibility): ScrobbleVisibility {
@@ -141,6 +182,11 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		durationMs: number | null;
 		releaseMbid: string | null;
 		recordingMbid: string | null;
+		trackMbId: string | null;
+		artistMbids: Array<{ name: string; mbid?: string | null }> | null;
+		isrc: string | null;
+		originUrl: string | null;
+		mediaPlayer: string | null;
 		listenedAt: Date;
 		source: string;
 		visibility: ScrobbleVisibility;
@@ -167,6 +213,11 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			durationMs: extractDurationMs(meta.additional_info),
 			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
 			recordingMbid: cleanOptionalMbid(meta.additional_info?.recording_mbid),
+			trackMbId: cleanOptionalMbid(meta.additional_info?.track_mbid),
+			artistMbids: extractArtistMbids(meta.additional_info?.artist_mbids, meta.artist_name),
+			isrc: cleanOptionalMbid(meta.additional_info?.isrc),
+			originUrl: extractOriginUrl(meta.additional_info?.origin_url),
+			mediaPlayer: extractMediaPlayer(meta.additional_info),
 			listenedAt,
 			source:
 				typeof meta.additional_info?.submission_client === 'string' &&

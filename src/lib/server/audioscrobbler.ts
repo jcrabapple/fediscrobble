@@ -9,6 +9,7 @@ import {
 	updateNowPlaying,
 	type ScrobbleVisibility
 } from './scrobble';
+import { handleAudioscrobblerExtended } from './audioscrobbler-ext';
 
 export interface ParsedAudioscrobblerTrack {
 	artistName: string;
@@ -314,6 +315,9 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 			`  <nowplaying>\n    <track corrected="0">${escapeXml(track)}</track>\n    <artist corrected="0">${escapeXml(artist)}</artist>\n    <album corrected="0">${escapeXml(album)}</album>\n    <ignoredMessage code="0"></ignoredMessage>\n  </nowplaying>`
 		);
 	}
+
+	const extended = await handleAudioscrobblerExtended(method, params, asJson);
+	if (extended) return extended;
 
 	if (method === 'track.scrobble') {
 		const sk = params.get('sk') || '';

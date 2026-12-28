@@ -28,6 +28,7 @@ import {
 	type LeaderboardPeriod
 } from './social';
 import { assertPublicHttpUrl, readBoundedJson, safePublicFetch } from './url';
+import { buildEntityTagKey, getEntityPersonalTags, searchTags, type TagEntityType } from './tags';
 import {
 	albumHref,
 	artistHref,
@@ -541,7 +542,7 @@ export interface EntityInfoDto {
 		viewer_plays: number | null;
 		viewer_loved?: boolean | null;
 	};
-	tags: Array<{ tag: string; count: number; source: 'community' }>;
+	tags: Array<{ tag: string; count: number; source: 'community' | 'personal' }>;
 	viewer_tags: string[] | null;
 	top_listeners: EntityListenerItem[];
 	top_albums: EntityTopAlbumItem[];
@@ -574,6 +575,53 @@ function buildListenUrlForRow(
 		atprotoUri: row.atprotoUri
 	});
 	return `${origin}${path}`;
+}
+
+async function resolveEntityTagFields(params: {
+	entityType: TagEntityType;
+	artist: string;
+	album?: string | null;
+	track?: string | null;
+	mbTags: string[] | undefined;
+	viewerActorId?: string | null;
+}): Promise<{
+	tags: Array<{ tag: string; count: number; source: 'community' | 'personal' }>;
+	viewerTags: string[] | null;
+}> {
+	const fallbackTags = (params.mbTags ?? []).map((tag, idx, arr) => ({
+		tag,
+		count: arr.length - idx,
+		source: 'community' as const
+	}));
+	const entity = buildEntityTagKey({
+		entityType: params.entityType,
+		artist: params.artist,
+		album: params.album,
+		track: params.track
+	});
+	if (!entity) {
+		return { tags: fallbackTags, viewerTags: params.viewerActorId ? [] : null };
+	}
+	const personal = await getEntityPersonalTags({
+		entityType: params.entityType,
+		normalizedEntityKey: entity.normalizedKey,
+		viewerActorId: params.viewerActorId ?? null
+	});
+	const seen = new Set<string>();
+	const merged: Array<{ tag: string; count: number; source: 'community' | 'personal' }> = [];
+	for (const t of personal.userTags) {
+		const key = t.tag.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push({ tag: t.tag, count: t.count, source: 'personal' });
+	}
+	for (const t of fallbackTags) {
+		const key = t.tag.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(t);
+	}
+	return { tags: merged, viewerTags: personal.viewerTags };
 }
 
 export async function getArtistEntityInfo(
@@ -725,6 +773,13 @@ export async function getArtistEntityInfo(
 		displayName: canonicalArtist
 	});
 
+	const { tags: entityTags, viewerTags } = await resolveEntityTagFields({
+		entityType: 'artist',
+		artist: canonicalArtist,
+		mbTags: meta?.mbTags,
+		viewerActorId: options?.viewerActorId
+	});
+
 	const fallbackCover =
 		topAlbumsRows.find((a) => Boolean(a.coverUrl))?.coverUrl ??
 		recentRows.find((r) => Boolean(r.coverUrl))?.coverUrl ??
@@ -763,12 +818,8 @@ export async function getArtistEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: null
 		},
-		tags: (meta?.mbTags ?? []).map((tag, idx, arr) => ({
-			tag,
-			count: arr.length - idx,
-			source: 'community' as const
-		})),
-		viewer_tags: options?.viewerActorId ? [] : null,
+		tags: entityTags,
+		viewer_tags: viewerTags,
 		top_listeners: topListenersRows.map((l) => ({
 			handle: l.handle,
 			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
@@ -978,6 +1029,14 @@ export async function getAlbumEntityInfo(
 		mbid: releaseGroupMbid
 	});
 
+	const { tags: entityTags, viewerTags } = await resolveEntityTagFields({
+		entityType: 'album',
+		artist: canonicalArtist,
+		album: canonicalAlbum,
+		mbTags: meta?.mbTags,
+		viewerActorId: options?.viewerActorId
+	});
+
 	const coverUrl = releaseRow?.coverUrl ?? meta?.imageUrl ?? null;
 
 	return {
@@ -1011,12 +1070,8 @@ export async function getAlbumEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: null
 		},
-		tags: (meta?.mbTags ?? []).map((tag, idx, arr) => ({
-			tag,
-			count: arr.length - idx,
-			source: 'community' as const
-		})),
-		viewer_tags: options?.viewerActorId ? [] : null,
+		tags: entityTags,
+		viewer_tags: viewerTags,
 		top_listeners: topListenersRows.map((l) => ({
 			handle: l.handle,
 			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
@@ -1228,6 +1283,14 @@ export async function getTrackEntityInfo(
 		mbid: canonicalRow.recordingMbid
 	});
 
+	const { tags: entityTags, viewerTags } = await resolveEntityTagFields({
+		entityType: 'track',
+		artist: canonicalRow.artistName,
+		track: canonicalRow.trackName,
+		mbTags: meta?.mbTags,
+		viewerActorId: options?.viewerActorId
+	});
+
 	const coverUrl =
 		topAlbumRow?.coverUrl ??
 		recentRows.find((r) => Boolean(r.coverUrl))?.coverUrl ??
@@ -1266,12 +1329,8 @@ export async function getTrackEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: viewerLoveRow
 		},
-		tags: (meta?.mbTags ?? []).map((tag, idx, arr) => ({
-			tag,
-			count: arr.length - idx,
-			source: 'community' as const
-		})),
-		viewer_tags: options?.viewerActorId ? [] : null,
+		tags: entityTags,
+		viewer_tags: viewerTags,
 		top_listeners: topListenersRows.map((l) => ({
 			handle: l.handle,
 			username: l.username ?? extractLocalUsernameFromUri(l.uri, l.isLocal),
@@ -1309,11 +1368,33 @@ export async function getTrackEntityInfo(
 	};
 }
 
+function parseArtistMbidsJson(
+	rawJson: string | null | undefined
+): Array<{ name: string; mbid?: string | null }> {
+	if (!rawJson) return [];
+	try {
+		const parsed = JSON.parse(rawJson) as unknown;
+		if (!Array.isArray(parsed)) return [];
+		const out: Array<{ name: string; mbid?: string | null }> = [];
+		for (const entry of parsed) {
+			if (!entry || typeof entry !== 'object') continue;
+			const name = (entry as { name?: unknown }).name;
+			const mbid = (entry as { mbid?: unknown }).mbid;
+			if (typeof name !== 'string' || !name.trim()) continue;
+			out.push({ name: name.trim(), mbid: typeof mbid === 'string' ? mbid : null });
+		}
+		return out;
+	} catch {
+		return [];
+	}
+}
+
 export interface SingleListenDetailDto {
 	id: string;
 	track: string;
 	artist: string;
 	album: string;
+	album_artist: string | null;
 	duration_ms: number | null;
 	cover_url: string | null;
 	listened_at: string;
@@ -1422,19 +1503,20 @@ export async function getSingleListenDetail(
 		track: row.scrobble.trackName,
 		artist: row.scrobble.artistName,
 		album: row.scrobble.albumName,
+		album_artist: row.scrobble.albumArtist ?? null,
 		duration_ms: row.scrobble.durationMs ?? null,
 		cover_url: row.releaseCoverUrl ?? null,
 		listened_at: row.scrobble.listenedAt.toISOString(),
-		updated_at: null,
+		updated_at: row.scrobble.updatedAt ? row.scrobble.updatedAt.toISOString() : null,
 		source: row.scrobble.source,
-		media_player: null,
+		media_player: row.scrobble.mediaPlayer ?? null,
 		visibility: vis,
 		recording_mbid: row.scrobble.recordingMbid ?? null,
 		release_mbid: row.releaseMbid ?? null,
-		track_mbid: null,
-		artist_mbids: [],
-		isrc: null,
-		origin_url: null,
+		track_mbid: row.scrobble.trackMbId ?? null,
+		artist_mbids: parseArtistMbidsJson(row.scrobble.artistMbidsJson),
+		isrc: row.scrobble.isrc ?? null,
+		origin_url: row.scrobble.originUrl ?? null,
 		ap_activity_uri: row.scrobble.apActivityUri ?? null,
 		atproto_uri: row.scrobble.atprotoUri ?? null,
 		permalink_url: permalinkUrl,
@@ -1957,8 +2039,9 @@ export async function searchAll(options: {
 	const wantArtists = type === 'all' || type === 'artists';
 	const wantAlbums = type === 'all' || type === 'albums';
 	const wantTracks = type === 'all' || type === 'tracks';
+	const wantTags = type === 'all' || type === 'tags';
 
-	const [actorRows, artistRows, albumRows, trackRows] = await Promise.all([
+	const [actorRows, artistRows, albumRows, trackRows, tagRows] = await Promise.all([
 		wantActors
 			? db
 					.select({
@@ -2063,6 +2146,14 @@ export async function searchAll(options: {
 					.groupBy(scrobbles.normalizedTrackKey)
 					.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
 					.limit(limit)
+			: Promise.resolve([]),
+		wantTags
+			? searchTags({
+					query,
+					scope,
+					viewerActorId: options.viewerActorId ?? null,
+					limit
+				})
 			: Promise.resolve([])
 	]);
 
@@ -2104,7 +2195,7 @@ export async function searchAll(options: {
 			plays: Number(t.plays),
 			url: trackHref(t.artistName, t.trackName)
 		})),
-		tags: []
+		tags: tagRows
 	};
 }
 

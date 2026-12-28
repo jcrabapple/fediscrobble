@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import EntityHero from '#lib/components/EntityHero.svelte';
+	import TagEditor from '#lib/components/TagEditor.svelte';
 	import {
 		albumHref,
 		artistHref,
@@ -54,6 +55,15 @@
 		backHref="/listens"
 		backLabel="Global listens"
 	/>
+
+	<div class="mt-6">
+		<TagEditor
+			entityType="artist"
+			artist={entity.artist}
+			initialTags={entity.viewer_tags ?? []}
+			signedIn={entity.viewer_tags !== null}
+		/>
+	</div>
 
 	<div
 		class="mt-8 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--fs-line)] pb-1"

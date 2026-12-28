@@ -6,6 +6,8 @@ import { actors, apFollows, localAccounts, mirrors, scrobbles } from './db/schem
 import { getPublicOrigin } from './federation';
 import {
 	recordScrobble,
+	registerScrobbleDeleteMirrorHook,
+	registerScrobbleEditMirrorHook,
 	registerScrobbleMirrorHook,
 	updateNowPlaying,
 	type FederatedScrobblePayload,
@@ -24,13 +26,16 @@ export interface TealPlayArtist {
 }
 
 export interface TealPlayRecord {
-	$type: 'fm.teal.feed.play';
+	$type: 'fm.teal.feed.play' | 'fm.teal.alpha.feed.play';
 	trackName: string;
 	artists?: TealPlayArtist[];
 	artistNames?: string[];
 	releaseName?: string;
 	releaseMbId?: string;
 	recordingMbId?: string;
+	trackMbId?: string;
+	isrc?: string;
+	originUrl?: string;
 	duration?: number; // seconds
 	playedTime?: string; // ISO 8601
 	musicServiceBaseDomain?: string;
@@ -54,24 +59,41 @@ export function scrobbleToTealPlayRecord(
 		| 'durationMs'
 		| 'releaseMbid'
 		| 'recordingMbid'
+		| 'trackMbId'
+		| 'artistMbids'
+		| 'isrc'
+		| 'originUrl'
+		| 'mediaPlayer'
 		| 'listenedAt'
 	>,
-	originFallback?: string
+	originFallback?: string,
+	collection: 'fm.teal.feed.play' | 'fm.teal.alpha.feed.play' = TEAL_PLAY_COLLECTION
 ): TealPlayRecord {
 	const domain = new URL(getPublicOrigin(originFallback)).host;
+	const artists: TealPlayArtist[] =
+		payload.artistMbids && payload.artistMbids.length > 0
+			? payload.artistMbids.map((a) => ({
+					artistName: a.name,
+					...(a.mbid ? { artistMbId: a.mbid } : {})
+				}))
+			: [{ artistName: payload.artistName }];
+
 	return {
-		$type: TEAL_PLAY_COLLECTION,
+		$type: collection,
 		trackName: payload.trackName,
-		artists: [{ artistName: payload.artistName }],
+		artists,
 		...(payload.albumName ? { releaseName: payload.albumName } : {}),
 		...(payload.releaseMbid ? { releaseMbId: payload.releaseMbid } : {}),
 		...(payload.recordingMbid ? { recordingMbId: payload.recordingMbid } : {}),
+		...(payload.trackMbId ? { trackMbId: payload.trackMbId } : {}),
+		...(payload.isrc ? { isrc: payload.isrc } : {}),
+		...(payload.originUrl ? { originUrl: payload.originUrl } : {}),
 		...(payload.durationMs && payload.durationMs > 0
 			? { duration: Math.round(payload.durationMs / 1000) }
 			: {}),
 		playedTime: payload.listenedAt.toISOString(),
 		musicServiceBaseDomain: domain,
-		submissionClientAgent: 'FediScrobble/0.4.0'
+		submissionClientAgent: payload.mediaPlayer?.trim() || 'FediScrobble/0.4.0'
 	};
 }
 
@@ -95,6 +117,14 @@ export function tealPlayRecordToScrobbleInput(
 
 	if (!trackName || !artistName) return null;
 
+	const artistMbids =
+		record.artists
+			?.filter((a) => Boolean(a.artistName?.trim()))
+			.map((a) => ({
+				name: a.artistName.trim(),
+				...(a.artistMbId?.trim() ? { mbid: a.artistMbId.trim() } : {})
+			})) ?? null;
+
 	const parsedTime = record.playedTime ? new Date(record.playedTime) : new Date();
 	const nowMs = Date.now();
 	let listenedAt = Number.isNaN(parsedTime.getTime()) ? new Date(nowMs) : parsedTime;
@@ -106,6 +136,8 @@ export function tealPlayRecordToScrobbleInput(
 			? Math.round(record.duration * 1000)
 			: null;
 
+	const isAlpha = atUri.includes(`/${TEAL_ALPHA_PLAY_COLLECTION}/`);
+
 	return {
 		trackName,
 		artistName,
@@ -113,11 +145,18 @@ export function tealPlayRecordToScrobbleInput(
 		durationMs,
 		releaseMbid: record.releaseMbId?.trim() || null,
 		recordingMbid: record.recordingMbId?.trim() || null,
+		trackMbId: record.trackMbId?.trim() || null,
+		artistMbids: artistMbids && artistMbids.length > 0 ? artistMbids : null,
+		isrc: record.isrc?.trim() || null,
+		originUrl: record.originUrl?.trim() || null,
+		mediaPlayer:
+			record.submissionClientAgent?.trim() || record.musicServiceBaseDomain?.trim() || null,
 		listenedAt,
 		source: 'atproto',
 		visibility: options?.visibility ?? 'public',
 		apActivityUri: atUri,
-		atprotoUri: atUri,
+		atprotoUri: isAlpha ? null : atUri,
+		atprotoAlphaUri: isAlpha ? atUri : null,
 		skipFederation: options?.skipFederation ?? true
 	};
 }
@@ -506,12 +545,137 @@ export async function mirrorScrobbleToAtProto(
 	}
 }
 
-export async function deleteAtProtoPlayRecord(actorId: string, atprotoUri: string): Promise<void> {
-	if (!atprotoUri.startsWith('at://')) return;
-	const parts = atprotoUri.slice('at://'.length).split('/');
-	if (parts.length < 3) return;
+function parseAtProtoUriParts(atUri: string | null | undefined): {
+	repo: string;
+	collection: string;
+	rkey: string;
+} | null {
+	if (!atUri || !atUri.startsWith('at://')) return null;
+	const parts = atUri.slice('at://'.length).split('/');
+	if (parts.length < 3) return null;
 	const [repo, collection, rkey] = parts;
-	if (!repo || !collection || !rkey) return;
+	if (!repo || !collection || !rkey) return null;
+	return { repo, collection, rkey };
+}
+
+export async function updateAtProtoPlayRecord(payload: FederatedScrobblePayload): Promise<void> {
+	const uris = [payload.atprotoUri, payload.atprotoAlphaUri].filter((u): u is string =>
+		Boolean(u && u.startsWith('at://'))
+	);
+	if (uris.length === 0) return;
+
+	const [mirror] = await db
+		.select()
+		.from(mirrors)
+		.where(
+			and(
+				eq(mirrors.actorId, payload.actorId),
+				eq(mirrors.provider, 'atproto'),
+				eq(mirrors.enabled, true),
+				eq(mirrors.syncOutbound, true)
+			)
+		)
+		.limit(1);
+
+	if (!mirror || !mirror.pdsUrl || !mirror.credentialsEnc) return;
+
+	try {
+		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
+		if (!appPassword) return;
+		const identifier = mirror.handle || mirror.did;
+		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
+		let session = await getOrCreateAtProtoSession(
+			payload.actorId,
+			mirror.pdsUrl,
+			identifier,
+			appPassword
+		);
+
+		for (const uri of uris) {
+			const parts = parseAtProtoUriParts(uri);
+			if (!parts) continue;
+			const collection =
+				parts.collection === TEAL_ALPHA_PLAY_COLLECTION
+					? TEAL_ALPHA_PLAY_COLLECTION
+					: TEAL_PLAY_COLLECTION;
+			const record = scrobbleToTealPlayRecord(payload, undefined, collection);
+			const body = JSON.stringify({
+				repo: session.did,
+				collection: parts.collection,
+				rkey: parts.rkey,
+				record
+			});
+
+			let res = await safePublicFetch(
+				`${safeOrigin}/xrpc/com.atproto.repo.putRecord`,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${session.accessJwt}`,
+						'Content-Type': 'application/json',
+						'User-Agent': 'FediScrobble/0.4.0'
+					},
+					body,
+					signal: AbortSignal.timeout(10000)
+				},
+				0
+			);
+
+			if (await isExpiredTokenResponse(res)) {
+				session = await getOrCreateAtProtoSession(
+					payload.actorId,
+					mirror.pdsUrl,
+					identifier,
+					appPassword,
+					true
+				);
+				res = await safePublicFetch(
+					`${safeOrigin}/xrpc/com.atproto.repo.putRecord`,
+					{
+						method: 'POST',
+						headers: {
+							Authorization: `Bearer ${session.accessJwt}`,
+							'Content-Type': 'application/json',
+							'User-Agent': 'FediScrobble/0.4.0'
+						},
+						body: JSON.stringify({
+							repo: session.did,
+							collection: parts.collection,
+							rkey: parts.rkey,
+							record
+						}),
+						signal: AbortSignal.timeout(10000)
+					},
+					0
+				);
+			}
+
+			if (!res.ok) {
+				throw new Error(`putRecord HTTP ${res.status}`);
+			}
+		}
+
+		await db
+			.update(mirrors)
+			.set({ lastSyncAt: new Date(), lastError: null })
+			.where(eq(mirrors.id, mirror.id));
+	} catch (err) {
+		await db
+			.update(mirrors)
+			.set({ lastError: err instanceof Error ? err.message : 'Outbound ATProto update failed' })
+			.where(eq(mirrors.id, mirror.id));
+	}
+}
+
+export async function deleteAtProtoPlayRecord(
+	actorId: string,
+	atprotoUri?: string | null,
+	atprotoAlphaUri?: string | null
+): Promise<void> {
+	const uris = [atprotoUri, atprotoAlphaUri].filter((u): u is string =>
+		Boolean(u && u.startsWith('at://'))
+	);
+	if (uris.length === 0) return;
 
 	const [mirror] = await db
 		.select()
@@ -534,32 +698,17 @@ export async function deleteAtProtoPlayRecord(actorId: string, atprotoUri: strin
 		const identifier = mirror.handle || mirror.did;
 		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
 		let session = await getOrCreateAtProtoSession(actorId, mirror.pdsUrl, identifier, appPassword);
-		const body = JSON.stringify({ repo: session.did, collection, rkey });
 
-		const res = await safePublicFetch(
-			`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
-			{
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${session.accessJwt}`,
-					'Content-Type': 'application/json',
-					'User-Agent': 'FediScrobble/0.4.0'
-				},
-				body,
-				signal: AbortSignal.timeout(10000)
-			},
-			0
-		);
+		for (const uri of uris) {
+			const parts = parseAtProtoUriParts(uri);
+			if (!parts) continue;
+			const body = JSON.stringify({
+				repo: session.did,
+				collection: parts.collection,
+				rkey: parts.rkey
+			});
 
-		if (await isExpiredTokenResponse(res)) {
-			session = await getOrCreateAtProtoSession(
-				actorId,
-				mirror.pdsUrl,
-				identifier,
-				appPassword,
-				true
-			);
-			await safePublicFetch(
+			let res = await safePublicFetch(
 				`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
 				{
 					method: 'POST',
@@ -568,18 +717,62 @@ export async function deleteAtProtoPlayRecord(actorId: string, atprotoUri: strin
 						'Content-Type': 'application/json',
 						'User-Agent': 'FediScrobble/0.4.0'
 					},
-					body: JSON.stringify({ repo: session.did, collection, rkey }),
+					body,
 					signal: AbortSignal.timeout(10000)
 				},
 				0
 			);
+
+			if (await isExpiredTokenResponse(res)) {
+				session = await getOrCreateAtProtoSession(
+					actorId,
+					mirror.pdsUrl,
+					identifier,
+					appPassword,
+					true
+				);
+				res = await safePublicFetch(
+					`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
+					{
+						method: 'POST',
+						headers: {
+							Authorization: `Bearer ${session.accessJwt}`,
+							'Content-Type': 'application/json',
+							'User-Agent': 'FediScrobble/0.4.0'
+						},
+						body: JSON.stringify({
+							repo: session.did,
+							collection: parts.collection,
+							rkey: parts.rkey
+						}),
+						signal: AbortSignal.timeout(10000)
+					},
+					0
+				);
+			}
+
+			if (!res.ok) {
+				throw new Error(`deleteRecord HTTP ${res.status}`);
+			}
 		}
-	} catch {
-		// Best-effort PDS delete
+
+		await db
+			.update(mirrors)
+			.set({ lastSyncAt: new Date(), lastError: null })
+			.where(eq(mirrors.id, mirror.id));
+	} catch (err) {
+		await db
+			.update(mirrors)
+			.set({ lastError: err instanceof Error ? err.message : 'Outbound ATProto delete failed' })
+			.where(eq(mirrors.id, mirror.id));
 	}
 }
 
 registerScrobbleMirrorHook(mirrorScrobbleToAtProto);
+registerScrobbleEditMirrorHook(updateAtProtoPlayRecord);
+registerScrobbleDeleteMirrorHook(async (params) => {
+	await deleteAtProtoPlayRecord(params.actorId, params.atprotoUri, params.atprotoAlphaUri);
+});
 
 export async function syncActorAtProtoMirror(actorId: string): Promise<{
 	fetched: number;

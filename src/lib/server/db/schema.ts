@@ -199,12 +199,20 @@ export const scrobbles = sqliteTable(
 		normalizedArtistKey: text('normalized_artist_key').notNull().default(''),
 		normalizedTrackKey: text('normalized_track_key').notNull(),
 		recordingMbid: text('recording_mbid'),
+		trackMbId: text('track_mbid'),
+		albumArtist: text('album_artist'),
+		artistMbidsJson: text('artist_mbids_json'),
+		isrc: text('isrc'),
+		originUrl: text('origin_url'),
+		mediaPlayer: text('media_player'),
 		durationMs: integer('duration_ms'),
 		visibility: text('visibility').notNull().default('public'),
 		source: text('source').notNull().default('listenbrainz'),
 		listenedAt: integer('listened_at', { mode: 'timestamp_ms' }).notNull(),
+		updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
 		apActivityUri: text('ap_activity_uri'),
-		atprotoUri: text('atproto_uri')
+		atprotoUri: text('atproto_uri'),
+		atprotoAlphaUri: text('atproto_alpha_uri')
 	},
 	(table) => [
 		index('scrobbles_actor_time_idx').on(table.actorId, table.listenedAt),
@@ -231,8 +239,10 @@ export const scrobbles = sqliteTable(
 		index('scrobbles_vis_release_time_idx').on(table.visibility, table.releaseId, table.listenedAt),
 		index('scrobbles_release_idx').on(table.releaseId),
 		index('scrobbles_actor_rec_mbid_idx').on(table.actorId, table.recordingMbid),
+		index('scrobbles_isrc_idx').on(table.isrc),
 		uniqueIndex('scrobbles_ap_uri_idx').on(table.apActivityUri),
-		uniqueIndex('scrobbles_atproto_uri_idx').on(table.atprotoUri)
+		uniqueIndex('scrobbles_atproto_uri_idx').on(table.atprotoUri),
+		uniqueIndex('scrobbles_atproto_alpha_uri_idx').on(table.atprotoAlphaUri)
 	]
 );
 
@@ -408,5 +418,117 @@ export const entityMetadata = sqliteTable(
 	(table) => [
 		uniqueIndex('entity_metadata_type_key_idx').on(table.entityType, table.normalizedKey),
 		index('entity_metadata_mbid_idx').on(table.mbid)
+	]
+);
+
+export const userTags = sqliteTable(
+	'user_tags',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		entityType: text('entity_type').notNull(), // 'artist' | 'album' | 'track'
+		normalizedEntityKey: text('normalized_entity_key').notNull(),
+		entityArtistName: text('entity_artist_name').notNull(),
+		entityName: text('entity_name').notNull(),
+		tag: text('tag').notNull(),
+		normalizedTag: text('normalized_tag').notNull(),
+		visibility: text('visibility').notNull().default('public'), // 'public' | 'unlisted' | 'followers'
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [
+		uniqueIndex('user_tags_actor_entity_tag_idx').on(
+			table.actorId,
+			table.entityType,
+			table.normalizedEntityKey,
+			table.normalizedTag
+		),
+		index('user_tags_entity_vis_idx').on(
+			table.entityType,
+			table.normalizedEntityKey,
+			table.visibility
+		),
+		index('user_tags_norm_tag_vis_idx').on(table.normalizedTag, table.visibility),
+		index('user_tags_actor_vis_tag_idx').on(table.actorId, table.visibility, table.normalizedTag)
+	]
+);
+
+export const editRules = sqliteTable(
+	'edit_rules',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		kind: text('kind').notNull(), // 'exact' | 'regex'
+		name: text('name').notNull().default(''),
+		enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+		priority: integer('priority').notNull().default(100),
+		matchArtist: text('match_artist'),
+		matchTrack: text('match_track'),
+		matchAlbum: text('match_album'),
+		regexPattern: text('regex_pattern'),
+		regexFlags: text('regex_flags').notNull().default('i'),
+		regexFieldsJson: text('regex_fields_json').notNull().default('["track","album"]'),
+		extractMode: integer('extract_mode', { mode: 'boolean' }).notNull().default(false),
+		extractSourceField: text('extract_source_field').notNull().default('track'),
+		stopAfterMatch: integer('stop_after_match', { mode: 'boolean' }).notNull().default(false),
+		replaceArtist: text('replace_artist'),
+		replaceTrack: text('replace_track'),
+		replaceAlbum: text('replace_album'),
+		replaceAlbumArtist: text('replace_album_artist'),
+		matchCount: integer('match_count').notNull().default(0),
+		lastMatchedAt: integer('last_matched_at', { mode: 'timestamp_ms' }),
+		createdAt: integer('created_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date())
+	},
+	(table) => [
+		index('edit_rules_actor_enabled_prio_idx').on(table.actorId, table.enabled, table.priority),
+		index('edit_rules_actor_exact_idx').on(
+			table.actorId,
+			table.kind,
+			table.matchArtist,
+			table.matchTrack
+		)
+	]
+);
+
+export const obsessions = sqliteTable(
+	'obsessions',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		actorId: text('actor_id')
+			.notNull()
+			.references(() => actors.id, { onDelete: 'cascade' }),
+		trackName: text('track_name').notNull(),
+		artistName: text('artist_name').notNull(),
+		albumName: text('album_name').notNull().default(''),
+		normalizedTrackKey: text('normalized_track_key').notNull(),
+		releaseId: text('release_id').references(() => releases.id, { onDelete: 'set null' }),
+		recordingMbid: text('recording_mbid'),
+		reason: text('reason').notNull().default(''),
+		visibility: text('visibility').notNull().default('public'),
+		startedAt: integer('started_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+		endedAt: integer('ended_at', { mode: 'timestamp_ms' })
+	},
+	(table) => [
+		index('obsessions_actor_started_idx').on(table.actorId, table.startedAt),
+		index('obsessions_track_vis_idx').on(table.normalizedTrackKey, table.visibility)
 	]
 );

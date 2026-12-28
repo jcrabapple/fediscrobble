@@ -49,6 +49,8 @@ import {
 } from './db/schema';
 import {
 	recordScrobble,
+	registerScrobbleDeleteFederationHook,
+	registerScrobbleEditFederationHook,
 	registerScrobbleFederationHook,
 	updateNowPlaying,
 	type FederatedScrobblePayload
@@ -230,6 +232,13 @@ export function buildListenActivity(
 		mbUrls.push(
 			new URL(`https://musicbrainz.org/release/${encodeURIComponent(payload.releaseMbid)}`)
 		);
+	}
+	if (Array.isArray(payload.artistMbids)) {
+		for (const artist of payload.artistMbids) {
+			if (artist?.mbid) {
+				mbUrls.push(new URL(`https://musicbrainz.org/artist/${encodeURIComponent(artist.mbid)}`));
+			}
+		}
 	}
 
 	const summaryText = payload.albumName
@@ -1517,6 +1526,67 @@ export async function emitListensForScrobblesBatch(
 }
 
 registerScrobbleFederationHook(emitListenForScrobble, emitListensForScrobblesBatch);
+
+export async function emitUpdateForScrobble(payload: FederatedScrobblePayload): Promise<void> {
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+
+	const [localRow] = await db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, payload.actorId))
+		.limit(1);
+	if (!localRow) return;
+
+	try {
+		const origin = getPublicOrigin();
+		const ctx = federation.createContext(new URL(origin), undefined);
+		const listenActivity = buildListenActivity(origin, localRow.username, payload);
+		const updateActivity = new Update({
+			id: new URL(
+				`/users/${encodeURIComponent(localRow.username)}/updates/${encodeURIComponent(payload.scrobbleId)}`,
+				origin
+			),
+			actor: ctx.getActorUri(localRow.username),
+			object: listenActivity,
+			to:
+				payload.visibility === 'public'
+					? PUBLIC_COLLECTION
+					: ctx.getFollowersUri(localRow.username),
+			ccs: payload.visibility === 'public' ? [ctx.getFollowersUri(localRow.username)] : [],
+			published: Temporal.Instant.fromEpochMilliseconds(Date.now())
+		});
+
+		await ctx.sendActivity({ identifier: localRow.username }, 'followers', updateActivity, {
+			preferSharedInbox: true
+		});
+
+		if (payload.visibility === 'public') {
+			const relays = await db
+				.select()
+				.from(relaySubscriptions)
+				.where(eq(relaySubscriptions.enabled, true));
+			if (relays.length > 0) {
+				const relayRecipients: Recipient[] = relays.map((r) => ({
+					id: new URL(r.relayUri),
+					inboxId: new URL(r.inboxUri)
+				}));
+				await ctx.sendActivity({ identifier: localRow.username }, relayRecipients, updateActivity);
+			}
+		}
+	} catch {
+		// Best-effort outbound Update delivery
+	}
+}
+
+registerScrobbleEditFederationHook(emitUpdateForScrobble);
+registerScrobbleDeleteFederationHook(async (params) => {
+	if (!params.apActivityUri) return;
+	await emitDeleteForScrobble({
+		actorId: params.actorId,
+		apActivityUri: params.apActivityUri,
+		visibility: params.visibility
+	});
+});
 
 export async function followActorByHandleOrUri(
 	localActorId: string,

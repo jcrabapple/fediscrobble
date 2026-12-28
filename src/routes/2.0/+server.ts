@@ -54,7 +54,9 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	const params = await collectParams(request, url);
 	const method = (params.get('method') || '').trim().toLowerCase();
 	const asJson = (params.get('format') || '').trim().toLowerCase() === 'json';
-	if (method && method !== 'user.getinfo') {
+	// Read-only *.get* methods (except auth.get*) are allowed over GET; writes stay POST-only
+	const isReadOnly = method.includes('.get') && !method.startsWith('auth.');
+	if (method && !isReadOnly) {
 		return lfmErrorResponse(6, 'Write and auth methods require HTTP POST', asJson, 405);
 	}
 	return handleAudioscrobblerRequest(params);

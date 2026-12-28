@@ -10,6 +10,7 @@
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
+	import EditRulesPanel from '#lib/components/EditRulesPanel.svelte';
 	import { SETTINGS_TABS, parseSettingsTab, type SettingsTab } from '#lib/settings-tabs';
 	import { STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
 	import type { PageData } from './$types';
@@ -19,6 +20,27 @@
 	const tabs = SETTINGS_TABS;
 
 	let activeTab = $derived<SettingsTab>(parseSettingsTab(page.url.searchParams.get('tab')));
+	let neighborOptOutStatus = $state<string | null>(null);
+
+	async function saveNeighborOptOut(hide: boolean) {
+		neighborOptOutStatus = null;
+		try {
+			const res = await fetch('/api/settings/prefs', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ hide_from_neighbors: hide })
+			});
+			if (!res.ok) {
+				neighborOptOutStatus = 'Could not save neighbor preference.';
+				return;
+			}
+			neighborOptOutStatus = hide
+				? 'You are hidden from neighbors and recommendations.'
+				: 'You can appear in neighbors and recommendations again.';
+		} catch {
+			neighborOptOutStatus = 'Network error while saving preference.';
+		}
+	}
 
 	function selectTab(tabId: SettingsTab) {
 		activeTab = tabId;
@@ -857,6 +879,27 @@
 					</ul>
 				</div>
 			</section>
+			<section
+				class="mt-6 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 p-4"
+			>
+				<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Taste neighbors opt-out</h3>
+				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+					When enabled, your listening history is excluded from every listener's neighbors and
+					recommendations panel.
+				</p>
+				<label class="fs-meta mt-3 flex items-center gap-2 text-[var(--fs-ink)]">
+					<input
+						type="checkbox"
+						checked={data.hideFromNeighbors}
+						onchange={(e) => void saveNeighborOptOut(e.currentTarget.checked)}
+						class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
+					/>
+					Hide me from neighbors &amp; recommendations
+				</label>
+				{#if neighborOptOutStatus}
+					<p class="fs-meta mt-2 text-[var(--fs-muted)]" role="status">{neighborOptOutStatus}</p>
+				{/if}
+			</section>
 		</div>
 
 		<!-- Panel 2: Collage & Digest -->
@@ -1446,6 +1489,17 @@
 				</details>
 			</div>
 		</div>
+	</div>
+
+	<div
+		role="tabpanel"
+		aria-labelledby="settings-tab-rules"
+		id="settings-panel-rules"
+		tabindex="0"
+		hidden={activeTab !== 'rules'}
+		class="mt-6 space-y-6"
+	>
+		<EditRulesPanel />
 	</div>
 
 	<ConfirmDialog

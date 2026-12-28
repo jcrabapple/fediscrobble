@@ -19,6 +19,15 @@ import {
 	queueMissingArtworkLookups,
 	resolveReleaseArtwork
 } from './metadata';
+import {
+	evaluateEditRulesOnSample,
+	getEnabledEditRulesForActor,
+	recordMatchedEditRules,
+	upsertRememberedExactRule,
+	type EditRuleDto
+} from './edit-rules';
+import { normalizeIsrc, normalizeMbid } from './musicbrainz';
+import { assertPublicHttpUrl } from './url';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
 import {
 	buildListeningActivitySummary,
@@ -52,20 +61,33 @@ const MAX_NOW_PLAYING_TTL_MS = 15 * 60 * 1000;
 
 export type ScrobbleVisibility = 'public' | 'unlisted' | 'followers';
 
+export interface ArtistMbidCredit {
+	name: string;
+	mbid?: string | null;
+}
+
 export interface ScrobbleInput {
 	trackName: string;
 	artistName: string;
 	albumName?: string;
+	albumArtist?: string | null;
 	durationMs?: number | null;
 	releaseMbid?: string | null;
 	recordingMbid?: string | null;
+	trackMbId?: string | null;
+	artistMbids?: ArtistMbidCredit[] | null;
+	isrc?: string | null;
+	originUrl?: string | null;
+	mediaPlayer?: string | null;
 	listenedAt?: Date;
 	source?: string;
 	visibility?: ScrobbleVisibility;
 	apActivityUri?: string | null;
 	atprotoUri?: string | null;
+	atprotoAlphaUri?: string | null;
 	skipFederation?: boolean;
 	skipStream?: boolean;
+	skipEditRules?: boolean;
 }
 
 export interface ScrobbleResult {
@@ -80,6 +102,7 @@ export interface BatchScrobbleOptions {
 	skipArtworkLookup?: boolean;
 	skipFederation?: boolean;
 	skipStream?: boolean;
+	skipEditRules?: boolean;
 }
 
 export interface BatchScrobbleResult {
@@ -113,11 +136,20 @@ export interface FederatedScrobblePayload {
 	trackName: string;
 	artistName: string;
 	albumName: string;
+	albumArtist?: string | null;
 	durationMs: number | null;
 	releaseMbid: string | null;
 	recordingMbid: string | null;
+	trackMbId?: string | null;
+	artistMbids?: ArtistMbidCredit[] | null;
+	isrc?: string | null;
+	originUrl?: string | null;
+	mediaPlayer?: string | null;
 	visibility: ScrobbleVisibility;
 	listenedAt: Date;
+	apActivityUri?: string | null;
+	atprotoUri?: string | null;
+	atprotoAlphaUri?: string | null;
 }
 
 export type ScrobbleFederationHook = (payload: FederatedScrobblePayload) => Promise<string | null>;
@@ -152,6 +184,54 @@ export function registerScrobbleMirrorHook(hook: ScrobbleMirrorHook | null): () 
 	mirrorHook = hook;
 	return () => {
 		mirrorHook = prevHook;
+	};
+}
+
+export type ScrobbleEditSyncHook = (payload: FederatedScrobblePayload) => Promise<void>;
+export type ScrobbleDeleteSyncHook = (params: {
+	actorId: string;
+	apActivityUri?: string | null;
+	atprotoUri?: string | null;
+	atprotoAlphaUri?: string | null;
+	visibility: string;
+}) => Promise<void>;
+
+let editMirrorHook: ScrobbleEditSyncHook | null = null;
+let editFederationHook: ScrobbleEditSyncHook | null = null;
+let deleteMirrorHook: ScrobbleDeleteSyncHook | null = null;
+let deleteFederationHook: ScrobbleDeleteSyncHook | null = null;
+
+export function registerScrobbleEditMirrorHook(hook: ScrobbleEditSyncHook | null): () => void {
+	const prev = editMirrorHook;
+	editMirrorHook = hook;
+	return () => {
+		editMirrorHook = prev;
+	};
+}
+
+export function registerScrobbleEditFederationHook(hook: ScrobbleEditSyncHook | null): () => void {
+	const prev = editFederationHook;
+	editFederationHook = hook;
+	return () => {
+		editFederationHook = prev;
+	};
+}
+
+export function registerScrobbleDeleteMirrorHook(hook: ScrobbleDeleteSyncHook | null): () => void {
+	const prev = deleteMirrorHook;
+	deleteMirrorHook = hook;
+	return () => {
+		deleteMirrorHook = prev;
+	};
+}
+
+export function registerScrobbleDeleteFederationHook(
+	hook: ScrobbleDeleteSyncHook | null
+): () => void {
+	const prev = deleteFederationHook;
+	deleteFederationHook = hook;
+	return () => {
+		deleteFederationHook = prev;
 	};
 }
 
@@ -289,16 +369,24 @@ interface NormalizedScrobbleInput {
 	trackName: string;
 	artistName: string;
 	albumName: string;
+	albumArtist: string | null;
 	listenedAt: Date;
 	visibility: ScrobbleVisibility;
 	normalizedArtistKey: string;
 	normalizedTrackKey: string;
 	cleanReleaseMbid: string | null;
 	cleanRecordingMbid: string | null;
+	cleanTrackMbId: string | null;
+	artistMbidsJson: string | null;
+	artistMbids: ArtistMbidCredit[] | null;
+	cleanIsrc: string | null;
+	cleanOriginUrl: string | null;
+	cleanMediaPlayer: string | null;
 	durationMs: number | null;
 	source: string;
 	apActivityUri: string | null;
 	atprotoUri: string | null;
+	atprotoAlphaUri: string | null;
 	windowStart: Date;
 	windowEnd: Date;
 }
@@ -312,10 +400,65 @@ interface InsertScrobbleInTxResult {
 	pendingArtworkLookup?: { id: string; force: boolean };
 }
 
-function normalizeScrobbleInput(input: ScrobbleInput, nowMs: number): NormalizedScrobbleInput {
-	const trackName = input.trackName.trim().slice(0, 300);
-	const artistName = input.artistName.trim().slice(0, 300);
-	const albumName = (input.albumName ?? '').trim().slice(0, 300);
+function sanitizeOptionalOriginUrl(raw: string | null | undefined): string | null {
+	if (!raw || typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	try {
+		const parsed = assertPublicHttpUrl(trimmed, 'origin URL');
+		if (parsed.protocol !== 'https:') return null;
+		return parsed.href;
+	} catch {
+		return null;
+	}
+}
+
+function sanitizeArtistMbids(raw: ArtistMbidCredit[] | null | undefined): {
+	list: ArtistMbidCredit[] | null;
+	json: string | null;
+} {
+	if (!Array.isArray(raw) || raw.length === 0) return { list: null, json: null };
+	const cleaned: ArtistMbidCredit[] = [];
+	for (const entry of raw.slice(0, 20)) {
+		if (!entry || typeof entry.name !== 'string') continue;
+		const name = entry.name.trim().slice(0, 200);
+		if (!name) continue;
+		const mbid = entry.mbid ? normalizeMbid(entry.mbid) : null;
+		cleaned.push(mbid ? { name, mbid } : { name });
+	}
+	if (cleaned.length === 0) return { list: null, json: null };
+	return { list: cleaned, json: JSON.stringify(cleaned) };
+}
+
+function normalizeScrobbleInput(
+	input: ScrobbleInput,
+	nowMs: number,
+	rules?: EditRuleDto[],
+	matchedRuleIds?: string[]
+): NormalizedScrobbleInput {
+	let trackName = input.trackName.trim().slice(0, 300);
+	let artistName = input.artistName.trim().slice(0, 300);
+	let albumName = (input.albumName ?? '').trim().slice(0, 300);
+	let albumArtist = input.albumArtist?.trim().slice(0, 300) || '';
+
+	if (rules && rules.length > 0 && !input.skipEditRules) {
+		const evaluated = evaluateEditRulesOnSample(rules, {
+			artist: artistName,
+			track: trackName,
+			album: albumName,
+			album_artist: albumArtist
+		});
+		if (evaluated.matched) {
+			artistName = evaluated.after.artist;
+			trackName = evaluated.after.track;
+			albumName = evaluated.after.album;
+			albumArtist = evaluated.after.album_artist;
+			if (matchedRuleIds) {
+				matchedRuleIds.push(...evaluated.appliedRuleIds);
+			}
+		}
+	}
+
 	let listenedAt = input.listenedAt ?? new Date(nowMs);
 	if (listenedAt.getTime() > nowMs + 10 * 60 * 1000) {
 		listenedAt = new Date(nowMs);
@@ -325,6 +468,13 @@ function normalizeScrobbleInput(input: ScrobbleInput, nowMs: number): Normalized
 	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
 	const cleanReleaseMbid = input.releaseMbid?.trim() || null;
 	const cleanRecordingMbid = input.recordingMbid?.trim() || null;
+	const cleanTrackMbId = input.trackMbId
+		? (normalizeMbid(input.trackMbId) ?? input.trackMbId.trim())
+		: null;
+	const { list: artistMbids, json: artistMbidsJson } = sanitizeArtistMbids(input.artistMbids);
+	const cleanIsrc = input.isrc ? normalizeIsrc(input.isrc) : null;
+	const cleanOriginUrl = sanitizeOptionalOriginUrl(input.originUrl);
+	const cleanMediaPlayer = input.mediaPlayer?.trim().slice(0, 120) || null;
 
 	// Scale dedup window down for tracks shorter than 2 minutes so legitimate back-to-back repeats are preserved
 	const dedupWindowMs =
@@ -342,16 +492,24 @@ function normalizeScrobbleInput(input: ScrobbleInput, nowMs: number): Normalized
 		trackName,
 		artistName,
 		albumName,
+		albumArtist: albumArtist || null,
 		listenedAt,
 		visibility,
 		normalizedArtistKey,
 		normalizedTrackKey,
 		cleanReleaseMbid,
 		cleanRecordingMbid,
+		cleanTrackMbId,
+		artistMbidsJson,
+		artistMbids,
+		cleanIsrc,
+		cleanOriginUrl,
+		cleanMediaPlayer,
 		durationMs: input.durationMs ?? null,
 		source: input.source ?? 'listenbrainz',
 		apActivityUri: input.apActivityUri ?? null,
 		atprotoUri: input.atprotoUri ?? null,
+		atprotoAlphaUri: input.atprotoAlphaUri ?? null,
 		windowStart,
 		windowEnd
 	};
@@ -366,13 +524,22 @@ function createScrobblePreparedStatements() {
 			.limit(1)
 			.prepare(),
 		selectByAtprotoUri: db
-			.select({ id: scrobbles.id })
+			.select({ id: scrobbles.id, atprotoAlphaUri: scrobbles.atprotoAlphaUri })
 			.from(scrobbles)
-			.where(eq(scrobbles.atprotoUri, sql.placeholder('atprotoUri')))
+			.where(
+				or(
+					eq(scrobbles.atprotoUri, sql.placeholder('atprotoUri')),
+					eq(scrobbles.atprotoAlphaUri, sql.placeholder('atprotoUri'))
+				)
+			)
 			.limit(1)
 			.prepare(),
 		selectDedup: db
-			.select({ id: scrobbles.id })
+			.select({
+				id: scrobbles.id,
+				atprotoUri: scrobbles.atprotoUri,
+				atprotoAlphaUri: scrobbles.atprotoAlphaUri
+			})
 			.from(scrobbles)
 			.where(
 				and(
@@ -415,15 +582,22 @@ function createScrobblePreparedStatements() {
 				trackName: sql.placeholder('trackName'),
 				artistName: sql.placeholder('artistName'),
 				albumName: sql.placeholder('albumName'),
+				albumArtist: sql.placeholder('albumArtist'),
 				normalizedArtistKey: sql.placeholder('normalizedArtistKey'),
 				normalizedTrackKey: sql.placeholder('normalizedTrackKey'),
 				recordingMbid: sql.placeholder('recordingMbid'),
+				trackMbId: sql.placeholder('trackMbId'),
+				artistMbidsJson: sql.placeholder('artistMbidsJson'),
+				isrc: sql.placeholder('isrc'),
+				originUrl: sql.placeholder('originUrl'),
+				mediaPlayer: sql.placeholder('mediaPlayer'),
 				durationMs: sql.placeholder('durationMs'),
 				visibility: sql.placeholder('visibility'),
 				source: sql.placeholder('source'),
 				listenedAt: sql.placeholder('listenedAt'),
 				apActivityUri: sql.placeholder('apActivityUri'),
-				atprotoUri: sql.placeholder('atprotoUri')
+				atprotoUri: sql.placeholder('atprotoUri'),
+				atprotoAlphaUri: sql.placeholder('atprotoAlphaUri')
 			})
 			.onConflictDoNothing()
 			.returning({ id: scrobbles.id })
@@ -549,6 +723,19 @@ function insertScrobbleInTx(
 		}
 	}
 
+	if (normalized.atprotoAlphaUri) {
+		const existingByAlphaUri = stmts.selectByAtprotoUri.get({
+			atprotoUri: normalized.atprotoAlphaUri
+		});
+		if (existingByAlphaUri) {
+			return {
+				status: 'duplicate',
+				scrobbleId: existingByAlphaUri.id,
+				apActivityUri: normalized.apActivityUri
+			};
+		}
+	}
+
 	const duplicate = stmts.selectDedup.get({
 		actorId,
 		normalizedTrackKey: normalized.normalizedTrackKey,
@@ -557,6 +744,17 @@ function insertScrobbleInTx(
 	});
 
 	if (duplicate) {
+		if (normalized.atprotoAlphaUri && !duplicate.atprotoAlphaUri) {
+			tx.update(scrobbles)
+				.set({ atprotoAlphaUri: normalized.atprotoAlphaUri })
+				.where(eq(scrobbles.id, duplicate.id))
+				.run();
+		} else if (normalized.atprotoUri && !duplicate.atprotoUri) {
+			tx.update(scrobbles)
+				.set({ atprotoUri: normalized.atprotoUri })
+				.where(eq(scrobbles.id, duplicate.id))
+				.run();
+		}
 		return { status: 'duplicate', scrobbleId: duplicate.id };
 	}
 
@@ -585,15 +783,22 @@ function insertScrobbleInTx(
 		trackName: normalized.trackName,
 		artistName: normalized.artistName,
 		albumName: normalized.albumName,
+		albumArtist: normalized.albumArtist,
 		normalizedArtistKey: normalized.normalizedArtistKey,
 		normalizedTrackKey: normalized.normalizedTrackKey,
 		recordingMbid: normalized.cleanRecordingMbid,
+		trackMbId: normalized.cleanTrackMbId,
+		artistMbidsJson: normalized.artistMbidsJson,
+		isrc: normalized.cleanIsrc,
+		originUrl: normalized.cleanOriginUrl,
+		mediaPlayer: normalized.cleanMediaPlayer,
 		durationMs: normalized.durationMs,
 		visibility: normalized.visibility,
 		source: normalized.source,
 		listenedAt: normalized.listenedAt,
 		apActivityUri: normalized.apActivityUri,
-		atprotoUri: normalized.atprotoUri
+		atprotoUri: normalized.atprotoUri,
+		atprotoAlphaUri: normalized.atprotoAlphaUri
 	});
 
 	if (!inserted) {
@@ -693,20 +898,32 @@ export async function recordScrobble(
 	actorId: string,
 	input: ScrobbleInput
 ): Promise<ScrobbleResult> {
-	const normalized = normalizeScrobbleInput(input, Date.now());
+	const rules = input.skipEditRules ? [] : getEnabledEditRulesForActor(actorId);
+	const matchedRuleIds: string[] = [];
+	const normalized = normalizeScrobbleInput(input, Date.now(), rules, matchedRuleIds);
 	const {
 		trackName,
 		artistName,
 		albumName,
+		albumArtist,
 		listenedAt,
 		visibility,
 		cleanReleaseMbid,
-		cleanRecordingMbid
+		cleanRecordingMbid,
+		cleanTrackMbId,
+		artistMbids,
+		cleanIsrc,
+		cleanOriginUrl,
+		cleanMediaPlayer
 	} = normalized;
 
 	const txResult = db.transaction((tx) => insertScrobbleInTx(tx, actorId, normalized), {
 		behavior: 'immediate'
 	});
+
+	if (matchedRuleIds.length > 0 && txResult.status === 'recorded') {
+		recordMatchedEditRules(matchedRuleIds);
+	}
 
 	if (txResult.pendingArtworkLookup) {
 		const { id, force } = txResult.pendingArtworkLookup;
@@ -735,9 +952,15 @@ export async function recordScrobble(
 			trackName,
 			artistName,
 			albumName,
+			albumArtist,
 			durationMs: input.durationMs ?? null,
 			releaseMbid: cleanReleaseMbid,
 			recordingMbid: cleanRecordingMbid,
+			trackMbId: cleanTrackMbId,
+			artistMbids,
+			isrc: cleanIsrc,
+			originUrl: cleanOriginUrl,
+			mediaPlayer: cleanMediaPlayer,
 			visibility,
 			listenedAt
 		});
@@ -757,9 +980,15 @@ export async function recordScrobble(
 			trackName,
 			artistName,
 			albumName,
+			albumArtist,
 			durationMs: input.durationMs ?? null,
 			releaseMbid: cleanReleaseMbid,
 			recordingMbid: cleanRecordingMbid,
+			trackMbId: cleanTrackMbId,
+			artistMbids,
+			isrc: cleanIsrc,
+			originUrl: cleanOriginUrl,
+			mediaPlayer: cleanMediaPlayer,
 			visibility,
 			listenedAt,
 			source: input.source ?? 'listenbrainz'
@@ -813,6 +1042,13 @@ export interface UpdateScrobbleMetadataInput {
 	trackName: string;
 	artistName: string;
 	albumName?: string;
+	albumArtist?: string | null;
+	recordingMbid?: string | null;
+	releaseMbid?: string | null;
+	trackMbId?: string | null;
+	artistMbids?: ArtistMbidCredit[] | null;
+	isrc?: string | null;
+	originUrl?: string | null;
 }
 
 export type UpdateScrobbleMetadataResult =
@@ -823,9 +1059,16 @@ export type UpdateScrobbleMetadataResult =
 				trackName: string;
 				artistName: string;
 				albumName: string;
+				albumArtist: string | null;
 				normalizedArtistKey: string;
 				normalizedTrackKey: string;
 				releaseId: string | null;
+				recordingMbid: string | null;
+				releaseMbid: string | null;
+				trackMbId: string | null;
+				artistMbids: ArtistMbidCredit[];
+				isrc: string | null;
+				originUrl: string | null;
 			};
 	  }
 	| { status: 'not_found' }
@@ -833,6 +1076,141 @@ export type UpdateScrobbleMetadataResult =
 	| { status: 'invalid'; error: string };
 
 export const MAX_SCROBBLE_FIELD_LENGTH = 300;
+
+function validateOptionalEditMetadata(input: {
+	albumArtist?: string | null;
+	recordingMbid?: string | null;
+	releaseMbid?: string | null;
+	trackMbId?: string | null;
+	artistMbids?: ArtistMbidCredit[] | null;
+	isrc?: string | null;
+	originUrl?: string | null;
+}):
+	| {
+			ok: true;
+			albumArtist: string | null | undefined;
+			recordingMbid: string | null | undefined;
+			releaseMbid: string | null | undefined;
+			trackMbId: string | null | undefined;
+			artistMbids: ArtistMbidCredit[] | null | undefined;
+			artistMbidsJson: string | null | undefined;
+			isrc: string | null | undefined;
+			originUrl: string | null | undefined;
+	  }
+	| { ok: false; error: string } {
+	let albumArtist: string | null | undefined = undefined;
+	if (input.albumArtist !== undefined) {
+		const trimmed = (input.albumArtist ?? '').trim();
+		if (trimmed.length > MAX_SCROBBLE_FIELD_LENGTH) {
+			return {
+				ok: false,
+				error: `Album artist must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+			};
+		}
+		albumArtist = trimmed || null;
+	}
+
+	const checkMbid = (raw: string | null | undefined, label: string): string | null | undefined => {
+		if (raw === undefined) return undefined;
+		if (raw === null || !raw.trim()) return null;
+		const clean = normalizeMbid(raw);
+		if (!clean) throw new Error(`${label} must be a valid MusicBrainz UUID.`);
+		return clean;
+	};
+
+	let recordingMbid: string | null | undefined;
+	let releaseMbid: string | null | undefined;
+	let trackMbId: string | null | undefined;
+	try {
+		recordingMbid = checkMbid(input.recordingMbid, 'recording_mbid');
+		releaseMbid = checkMbid(input.releaseMbid, 'release_mbid');
+		trackMbId = checkMbid(input.trackMbId, 'track_mbid');
+	} catch (err) {
+		return { ok: false, error: err instanceof Error ? err.message : 'Invalid MBID.' };
+	}
+
+	let artistMbids: ArtistMbidCredit[] | null | undefined = undefined;
+	let artistMbidsJson: string | null | undefined = undefined;
+	if (input.artistMbids !== undefined) {
+		if (input.artistMbids === null || input.artistMbids.length === 0) {
+			artistMbids = null;
+			artistMbidsJson = null;
+		} else {
+			const cleaned = sanitizeArtistMbids(input.artistMbids);
+			artistMbids = cleaned.list;
+			artistMbidsJson = cleaned.json;
+		}
+	}
+
+	let isrc: string | null | undefined = undefined;
+	if (input.isrc !== undefined) {
+		if (input.isrc === null || !input.isrc.trim()) {
+			isrc = null;
+		} else {
+			const cleanIsrc = normalizeIsrc(input.isrc);
+			if (!cleanIsrc) {
+				return { ok: false, error: 'ISRC must be a valid 12-character code.' };
+			}
+			isrc = cleanIsrc;
+		}
+	}
+
+	let originUrl: string | null | undefined = undefined;
+	if (input.originUrl !== undefined) {
+		if (input.originUrl === null || !input.originUrl.trim()) {
+			originUrl = null;
+		} else {
+			try {
+				const parsed = assertPublicHttpUrl(input.originUrl.trim(), 'origin URL');
+				if (parsed.protocol !== 'https:') {
+					return { ok: false, error: 'origin_url must use https://' };
+				}
+				originUrl = parsed.href;
+			} catch (err) {
+				return { ok: false, error: err instanceof Error ? err.message : 'Invalid origin_url.' };
+			}
+		}
+	}
+
+	return {
+		ok: true,
+		albumArtist,
+		recordingMbid,
+		releaseMbid,
+		trackMbId,
+		artistMbids,
+		artistMbidsJson,
+		isrc,
+		originUrl
+	};
+}
+
+function parseStoredArtistMbids(rawJson: string | null | undefined): ArtistMbidCredit[] {
+	if (!rawJson) return [];
+	try {
+		const parsed = JSON.parse(rawJson) as unknown;
+		if (!Array.isArray(parsed)) return [];
+		return sanitizeArtistMbids(parsed as ArtistMbidCredit[]).list ?? [];
+	} catch {
+		return [];
+	}
+}
+
+function dispatchEditSyncHooks(payload: FederatedScrobblePayload) {
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
+	if (editFederationHook && payload.apActivityUri) {
+		const fedHook = editFederationHook;
+		void Promise.resolve()
+			.then(() => fedHook(payload))
+			.catch(() => {});
+	}
+	if (editMirrorHook && (payload.atprotoUri || payload.atprotoAlphaUri)) {
+		const mirHook = editMirrorHook;
+		void Promise.resolve()
+			.then(() => mirHook(payload))
+			.catch(() => {});
+	}
+}
 
 export function updateScrobbleMetadata(
 	actorId: string,
@@ -868,18 +1246,22 @@ export function updateScrobbleMetadata(
 		};
 	}
 
+	const extra = validateOptionalEditMetadata(input);
+	if (!extra.ok) {
+		return { status: 'invalid', error: extra.error };
+	}
+
 	const normalizedArtistKey = normalizeKeyPart(artistName);
 	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
+	const now = new Date();
 
 	let pendingArtworkLookup: { id: string; force: boolean } | undefined;
+	let syncPayload: FederatedScrobblePayload | null = null;
 
 	const txResult = db.transaction(
 		(tx): UpdateScrobbleMetadataResult => {
 			const existing = tx
-				.select({
-					id: scrobbles.id,
-					actorId: scrobbles.actorId
-				})
+				.select()
 				.from(scrobbles)
 				.where(eq(scrobbles.id, scrobbleId))
 				.limit(1)
@@ -893,25 +1275,84 @@ export function updateScrobbleMetadata(
 			}
 
 			let releaseId: string | null = null;
+			let effectiveReleaseMbid: string | null = extra.releaseMbid ?? null;
 			if (albumName) {
-				const release = upsertReleaseSync(tx, artistName, albumName);
+				const release = upsertReleaseSync(tx, artistName, albumName, extra.releaseMbid);
 				releaseId = release.id;
+				if (extra.releaseMbid !== undefined) {
+					tx.update(releases)
+						.set({ mbid: extra.releaseMbid })
+						.where(eq(releases.id, releaseId))
+						.run();
+				} else {
+					const relRow = tx
+						.select({ mbid: releases.mbid })
+						.from(releases)
+						.where(eq(releases.id, releaseId))
+						.limit(1)
+						.get();
+					effectiveReleaseMbid = relRow?.mbid ?? null;
+				}
 				if (release.shouldResolveArtwork) {
 					pendingArtworkLookup = { id: release.id, force: release.forceArtwork };
 				}
 			}
+
+			const nextAlbumArtist =
+				extra.albumArtist !== undefined ? extra.albumArtist : (existing.albumArtist ?? null);
+			const nextRecordingMbid =
+				extra.recordingMbid !== undefined ? extra.recordingMbid : (existing.recordingMbid ?? null);
+			const nextTrackMbId =
+				extra.trackMbId !== undefined ? extra.trackMbId : (existing.trackMbId ?? null);
+			const nextArtistMbidsJson =
+				extra.artistMbidsJson !== undefined
+					? extra.artistMbidsJson
+					: (existing.artistMbidsJson ?? null);
+			const nextIsrc = extra.isrc !== undefined ? extra.isrc : (existing.isrc ?? null);
+			const nextOriginUrl =
+				extra.originUrl !== undefined ? extra.originUrl : (existing.originUrl ?? null);
 
 			tx.update(scrobbles)
 				.set({
 					trackName,
 					artistName,
 					albumName,
+					albumArtist: nextAlbumArtist,
 					normalizedArtistKey,
 					normalizedTrackKey,
-					releaseId
+					releaseId,
+					recordingMbid: nextRecordingMbid,
+					trackMbId: nextTrackMbId,
+					artistMbidsJson: nextArtistMbidsJson,
+					isrc: nextIsrc,
+					originUrl: nextOriginUrl,
+					updatedAt: now
 				})
 				.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, actorId)))
 				.run();
+
+			const parsedArtistMbids = parseStoredArtistMbids(nextArtistMbidsJson);
+			syncPayload = {
+				scrobbleId: existing.id,
+				actorId,
+				trackName,
+				artistName,
+				albumName,
+				albumArtist: nextAlbumArtist,
+				durationMs: existing.durationMs ?? null,
+				releaseMbid: effectiveReleaseMbid,
+				recordingMbid: nextRecordingMbid,
+				trackMbId: nextTrackMbId,
+				artistMbids: parsedArtistMbids,
+				isrc: nextIsrc,
+				originUrl: nextOriginUrl,
+				mediaPlayer: existing.mediaPlayer ?? null,
+				visibility: (existing.visibility as ScrobbleVisibility) || 'public',
+				listenedAt: existing.listenedAt,
+				apActivityUri: existing.apActivityUri,
+				atprotoUri: existing.atprotoUri,
+				atprotoAlphaUri: existing.atprotoAlphaUri
+			};
 
 			return {
 				status: 'updated',
@@ -920,9 +1361,16 @@ export function updateScrobbleMetadata(
 					trackName,
 					artistName,
 					albumName,
+					albumArtist: nextAlbumArtist,
 					normalizedArtistKey,
 					normalizedTrackKey,
-					releaseId
+					releaseId,
+					recordingMbid: nextRecordingMbid,
+					releaseMbid: effectiveReleaseMbid,
+					trackMbId: nextTrackMbId,
+					artistMbids: parsedArtistMbids,
+					isrc: nextIsrc,
+					originUrl: nextOriginUrl
 				}
 			};
 		},
@@ -932,8 +1380,344 @@ export function updateScrobbleMetadata(
 	if (pendingArtworkLookup) {
 		void resolveReleaseArtwork(pendingArtworkLookup.id, { force: pendingArtworkLookup.force });
 	}
+	if (syncPayload) {
+		dispatchEditSyncHooks(syncPayload);
+	}
 
 	return txResult;
+}
+
+export interface BulkEditScrobblesInput {
+	match: {
+		scrobbleIds?: string[];
+		artist?: string;
+		track?: string;
+		album?: string;
+	};
+	update: {
+		artist?: string;
+		track?: string;
+		album?: string | null;
+		albumArtist?: string | null;
+		recordingMbid?: string | null;
+		releaseMbid?: string | null;
+		trackMbId?: string | null;
+		artistMbids?: ArtistMbidCredit[] | null;
+		isrc?: string | null;
+		originUrl?: string | null;
+	};
+	rememberRule?: boolean;
+}
+
+export type BulkEditScrobblesResult =
+	{ status: 'ok'; updated: number; ruleId: string | null } | { status: 'invalid'; error: string };
+
+export function bulkEditScrobbles(
+	actorId: string,
+	input: BulkEditScrobblesInput
+): BulkEditScrobblesResult {
+	const rawIds = Array.isArray(input.match.scrobbleIds)
+		? [...new Set(input.match.scrobbleIds.map((id) => id.trim()).filter(Boolean))]
+		: [];
+	const matchArtist = (input.match.artist ?? '').trim();
+	const matchTrack = (input.match.track ?? '').trim();
+	const matchAlbum = (input.match.album ?? '').trim();
+
+	if (rawIds.length === 0 && !matchArtist) {
+		return {
+			status: 'invalid',
+			error: 'Provide scrobble_ids or match.artist for bulk editing.'
+		};
+	}
+	if (rawIds.length > 500) {
+		return { status: 'invalid', error: 'At most 500 scrobble_ids can be specified per request.' };
+	}
+
+	const nextArtistOpt = input.update.artist !== undefined ? input.update.artist.trim() : undefined;
+	const nextTrackOpt = input.update.track !== undefined ? input.update.track.trim() : undefined;
+	const nextAlbumOpt =
+		input.update.album !== undefined ? (input.update.album ?? '').trim() : undefined;
+
+	if (
+		nextArtistOpt !== undefined &&
+		(!nextArtistOpt || nextArtistOpt.length > MAX_SCROBBLE_FIELD_LENGTH)
+	) {
+		return {
+			status: 'invalid',
+			error: `Artist name must be 1 to ${MAX_SCROBBLE_FIELD_LENGTH} characters.`
+		};
+	}
+	if (
+		nextTrackOpt !== undefined &&
+		(!nextTrackOpt || nextTrackOpt.length > MAX_SCROBBLE_FIELD_LENGTH)
+	) {
+		return {
+			status: 'invalid',
+			error: `Track name must be 1 to ${MAX_SCROBBLE_FIELD_LENGTH} characters.`
+		};
+	}
+	if (nextAlbumOpt !== undefined && nextAlbumOpt.length > MAX_SCROBBLE_FIELD_LENGTH) {
+		return {
+			status: 'invalid',
+			error: `Album name must be ${MAX_SCROBBLE_FIELD_LENGTH} characters or fewer.`
+		};
+	}
+
+	const extra = validateOptionalEditMetadata(input.update);
+	if (!extra.ok) {
+		return { status: 'invalid', error: extra.error };
+	}
+
+	if (
+		nextArtistOpt === undefined &&
+		nextTrackOpt === undefined &&
+		nextAlbumOpt === undefined &&
+		extra.albumArtist === undefined &&
+		extra.recordingMbid === undefined &&
+		extra.releaseMbid === undefined &&
+		extra.trackMbId === undefined &&
+		extra.artistMbids === undefined &&
+		extra.isrc === undefined &&
+		extra.originUrl === undefined
+	) {
+		return { status: 'invalid', error: 'At least one update field is required.' };
+	}
+
+	const conditions = [eq(scrobbles.actorId, actorId)];
+	if (rawIds.length > 0) {
+		conditions.push(inArray(scrobbles.id, rawIds));
+	}
+	if (matchArtist) {
+		const normA = normalizeKeyPart(matchArtist);
+		if (normA) conditions.push(eq(scrobbles.normalizedArtistKey, normA));
+		else conditions.push(sql`lower(${scrobbles.artistName}) = ${matchArtist.toLowerCase()}`);
+	}
+	if (matchTrack) {
+		if (matchArtist) {
+			conditions.push(eq(scrobbles.normalizedTrackKey, normalizeTrackKey(matchArtist, matchTrack)));
+		} else {
+			conditions.push(sql`lower(${scrobbles.trackName}) = ${matchTrack.toLowerCase()}`);
+		}
+	}
+	if (matchAlbum) {
+		conditions.push(sql`lower(${scrobbles.albumName}) = ${matchAlbum.toLowerCase()}`);
+	}
+
+	const syncPayloads: FederatedScrobblePayload[] = [];
+	const pendingArtwork = new Map<string, boolean>();
+	const now = new Date();
+	const matchedSample: {
+		value: { artistName: string; trackName: string; albumName: string } | null;
+	} = {
+		value: null
+	};
+
+	const updatedCount = db.transaction(
+		(tx) => {
+			const rows = tx
+				.select()
+				.from(scrobbles)
+				.where(and(...conditions))
+				.orderBy(desc(scrobbles.listenedAt))
+				.limit(2000)
+				.all();
+
+			if (rows.length === 0) return 0;
+			matchedSample.value = {
+				artistName: rows[0].artistName,
+				trackName: rows[0].trackName,
+				albumName: rows[0].albumName
+			};
+
+			const releaseCache = new Map<string, CachedRelease>();
+			let count = 0;
+
+			for (const row of rows) {
+				const artistName = nextArtistOpt ?? row.artistName;
+				const trackName = nextTrackOpt ?? row.trackName;
+				const albumName = nextAlbumOpt !== undefined ? nextAlbumOpt : row.albumName;
+				const albumArtist =
+					extra.albumArtist !== undefined ? extra.albumArtist : (row.albumArtist ?? null);
+				const normalizedArtistKey = normalizeKeyPart(artistName);
+				const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
+
+				let releaseId: string | null = null;
+				const effectiveReleaseMbid: string | null = extra.releaseMbid ?? null;
+				if (albumName) {
+					const release = upsertReleaseSync(
+						tx,
+						artistName,
+						albumName,
+						extra.releaseMbid,
+						releaseCache
+					);
+					releaseId = release.id;
+					if (extra.releaseMbid !== undefined) {
+						tx.update(releases)
+							.set({ mbid: extra.releaseMbid })
+							.where(eq(releases.id, releaseId))
+							.run();
+					}
+					if (release.shouldResolveArtwork) {
+						pendingArtwork.set(
+							release.id,
+							(pendingArtwork.get(release.id) ?? false) || release.forceArtwork
+						);
+					}
+				}
+
+				const recordingMbid =
+					extra.recordingMbid !== undefined ? extra.recordingMbid : (row.recordingMbid ?? null);
+				const trackMbId = extra.trackMbId !== undefined ? extra.trackMbId : (row.trackMbId ?? null);
+				const artistMbidsJson =
+					extra.artistMbidsJson !== undefined
+						? extra.artistMbidsJson
+						: (row.artistMbidsJson ?? null);
+				const isrc = extra.isrc !== undefined ? extra.isrc : (row.isrc ?? null);
+				const originUrl = extra.originUrl !== undefined ? extra.originUrl : (row.originUrl ?? null);
+
+				const res = tx
+					.update(scrobbles)
+					.set({
+						artistName,
+						trackName,
+						albumName,
+						albumArtist,
+						normalizedArtistKey,
+						normalizedTrackKey,
+						releaseId,
+						recordingMbid,
+						trackMbId,
+						artistMbidsJson,
+						isrc,
+						originUrl,
+						updatedAt: now
+					})
+					.where(and(eq(scrobbles.id, row.id), eq(scrobbles.actorId, actorId)))
+					.run();
+				count += res.changes;
+
+				if (
+					syncPayloads.length < 50 &&
+					(row.apActivityUri || row.atprotoUri || row.atprotoAlphaUri)
+				) {
+					syncPayloads.push({
+						scrobbleId: row.id,
+						actorId,
+						trackName,
+						artistName,
+						albumName,
+						albumArtist,
+						durationMs: row.durationMs ?? null,
+						releaseMbid: effectiveReleaseMbid,
+						recordingMbid,
+						trackMbId,
+						artistMbids: parseStoredArtistMbids(artistMbidsJson),
+						isrc,
+						originUrl,
+						mediaPlayer: row.mediaPlayer ?? null,
+						visibility: (row.visibility as ScrobbleVisibility) || 'public',
+						listenedAt: row.listenedAt,
+						apActivityUri: row.apActivityUri,
+						atprotoUri: row.atprotoUri,
+						atprotoAlphaUri: row.atprotoAlphaUri
+					});
+				}
+			}
+
+			return count;
+		},
+		{ behavior: 'immediate' }
+	);
+
+	for (const [relId, force] of pendingArtwork) {
+		void resolveReleaseArtwork(relId, { force });
+	}
+	for (const payload of syncPayloads) {
+		dispatchEditSyncHooks(payload);
+	}
+
+	let ruleId: string | null = null;
+	if (input.rememberRule) {
+		const ruleMatchArtist = matchArtist || matchedSample.value?.artistName || '';
+		const ruleMatchTrack = matchTrack || matchedSample.value?.trackName || '';
+		if (ruleMatchArtist && ruleMatchTrack) {
+			const rule = upsertRememberedExactRule({
+				actorId,
+				matchArtist: ruleMatchArtist,
+				matchTrack: ruleMatchTrack,
+				matchAlbum: matchAlbum || null,
+				replaceArtist: nextArtistOpt ?? null,
+				replaceTrack: nextTrackOpt ?? null,
+				replaceAlbum: nextAlbumOpt ?? null,
+				replaceAlbumArtist: extra.albumArtist ?? null
+			});
+			ruleId = rule.id;
+		}
+	}
+
+	return { status: 'ok', updated: updatedCount, ruleId };
+}
+
+export function bulkDeleteScrobbles(
+	actorId: string,
+	rawIds: string[]
+): { status: 'ok'; deleted: number } | { status: 'invalid'; error: string } {
+	const ids = [...new Set(rawIds.map((id) => id.trim()).filter(Boolean))];
+	if (ids.length === 0) {
+		return { status: 'invalid', error: 'Provide at least one scrobble ID to delete.' };
+	}
+	if (ids.length > 200) {
+		return { status: 'invalid', error: 'At most 200 scrobbles can be deleted in one batch.' };
+	}
+
+	const deletedRows = db.transaction(
+		(tx) =>
+			tx
+				.delete(scrobbles)
+				.where(and(eq(scrobbles.actorId, actorId), inArray(scrobbles.id, ids)))
+				.returning({
+					id: scrobbles.id,
+					apActivityUri: scrobbles.apActivityUri,
+					atprotoUri: scrobbles.atprotoUri,
+					atprotoAlphaUri: scrobbles.atprotoAlphaUri,
+					visibility: scrobbles.visibility
+				})
+				.all(),
+		{ behavior: 'immediate' }
+	);
+
+	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+		for (const row of deletedRows) {
+			if (deleteFederationHook && row.apActivityUri) {
+				const fedDel = deleteFederationHook;
+				void Promise.resolve()
+					.then(() =>
+						fedDel({
+							actorId,
+							apActivityUri: row.apActivityUri,
+							visibility: row.visibility
+						})
+					)
+					.catch(() => {});
+			}
+			if (deleteMirrorHook && (row.atprotoUri || row.atprotoAlphaUri)) {
+				const mirDel = deleteMirrorHook;
+				void Promise.resolve()
+					.then(() =>
+						mirDel({
+							actorId,
+							atprotoUri: row.atprotoUri,
+							atprotoAlphaUri: row.atprotoAlphaUri,
+							visibility: row.visibility
+						})
+					)
+					.catch(() => {});
+			}
+		}
+	}
+
+	return { status: 'ok', deleted: deletedRows.length };
 }
 
 export async function recordScrobblesBatch(
@@ -971,6 +1755,9 @@ export async function recordScrobblesBatch(
 		source: string;
 	}> = [];
 
+	const rules = options?.skipEditRules ? [] : getEnabledEditRulesForActor(actorId);
+	const matchedRuleIds: string[] = [];
+
 	for (let chunkStart = 0; chunkStart < inputs.length; chunkStart += chunkSize) {
 		const chunkEnd = Math.min(chunkStart + chunkSize, inputs.length);
 		const pendingArtworkLookups = new Map<string, boolean>();
@@ -986,7 +1773,8 @@ export async function recordScrobblesBatch(
 
 				for (let rowIndex = chunkStart; rowIndex < chunkEnd; rowIndex += 1) {
 					const input = inputs[rowIndex];
-					const normalized = normalizeScrobbleInput(input, nowMs);
+					const rowMatchedIds: string[] = [];
+					const normalized = normalizeScrobbleInput(input, nowMs, rules, rowMatchedIds);
 					let rowOutcome: InsertScrobbleInTxResult;
 					try {
 						rowOutcome = insertScrobbleInTx(tx, actorId, normalized, releaseCache);
@@ -1012,6 +1800,9 @@ export async function recordScrobblesBatch(
 							apActivityUri: rowOutcome.apActivityUri
 						});
 					} else {
+						if (rowMatchedIds.length > 0) {
+							matchedRuleIds.push(...rowMatchedIds);
+						}
 						const scrobbleId = rowOutcome.scrobbleId!;
 						perRowResults.push({
 							status: 'recorded',
@@ -1028,9 +1819,15 @@ export async function recordScrobblesBatch(
 								trackName: normalized.trackName,
 								artistName: normalized.artistName,
 								albumName: normalized.albumName,
+								albumArtist: normalized.albumArtist,
 								durationMs: normalized.durationMs,
 								releaseMbid: normalized.cleanReleaseMbid,
 								recordingMbid: normalized.cleanRecordingMbid,
+								trackMbId: normalized.cleanTrackMbId,
+								artistMbids: normalized.artistMbids,
+								isrc: normalized.cleanIsrc,
+								originUrl: normalized.cleanOriginUrl,
+								mediaPlayer: normalized.cleanMediaPlayer,
 								visibility: normalized.visibility,
 								listenedAt: normalized.listenedAt
 							};
@@ -1090,6 +1887,10 @@ export async function recordScrobblesBatch(
 		if (chunkEnd < inputs.length) {
 			await yieldToEventLoop();
 		}
+	}
+
+	if (matchedRuleIds.length > 0) {
+		recordMatchedEditRules(matchedRuleIds);
 	}
 
 	if (pendingFederations.length > 0) {
@@ -1361,12 +2162,18 @@ export async function getProfileStats(
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
+				albumArtist: scrobbles.albumArtist,
 				normalizedTrackKey: scrobbles.normalizedTrackKey,
 				recordingMbid: scrobbles.recordingMbid,
+				trackMbId: scrobbles.trackMbId,
+				artistMbidsJson: scrobbles.artistMbidsJson,
+				isrc: scrobbles.isrc,
+				originUrl: scrobbles.originUrl,
 				visibility: scrobbles.visibility,
 				source: scrobbles.source,
 				listenedAt: scrobbles.listenedAt,
 				releaseId: scrobbles.releaseId,
+				releaseMbid: releases.mbid,
 				coverUrl: releases.coverUrl
 			})
 			.from(scrobbles)

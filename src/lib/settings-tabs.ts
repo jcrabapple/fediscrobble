@@ -3,7 +3,8 @@ export const SETTINGS_TABS = [
 	{ id: 'collage', label: 'Collage & digest' },
 	{ id: 'embeds', label: 'Pills & embeds' },
 	{ id: 'portability', label: 'Import & export' },
-	{ id: 'bridges', label: 'Bridges & migration' }
+	{ id: 'bridges', label: 'Bridges & migration' },
+	{ id: 'rules', label: 'Rules & hygiene' }
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];

@@ -2,6 +2,7 @@ import type { PageServerLoad } from './$types';
 import { resolvePublicActor } from '#lib/server/public-api';
 import { isAcceptedFollower } from '#lib/server/social';
 import { computeTasteCompatibility, type CompatibilityPeriod } from '#lib/server/taste';
+import { getActorNeighbors } from '#lib/server/reports';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const handleA = (url.searchParams.get('a') || locals.user?.account.username || '').trim();
@@ -35,11 +36,26 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		}
 	}
 
+	const viewer = locals.user
+		? {
+				actorId: locals.user.actor.id,
+				username: locals.user.account.username,
+				displayName: locals.user.actor.displayName || locals.user.account.username
+			}
+		: null;
+
+	const neighborPeriod = period === 'all' ? 'all' : '30d';
+	const neighbors = viewer
+		? await getActorNeighbors(viewer.actorId, { period: neighborPeriod, limit: 8 })
+		: null;
+
 	return {
 		handleA,
 		handleB,
 		period,
 		comparison,
-		errorMessage
+		errorMessage,
+		viewer,
+		neighbors
 	};
 };

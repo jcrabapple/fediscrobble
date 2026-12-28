@@ -6,7 +6,7 @@ import { localAccounts, scrobbles } from '#lib/server/db/schema';
 import { getSingleListenDetail } from '#lib/server/entities';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, recordLbFeedback } from '#lib/server/listenbrainz';
-import { updateScrobbleMetadata } from '#lib/server/scrobble';
+import { bulkEditScrobbles, updateScrobbleMetadata } from '#lib/server/scrobble';
 
 function formStr(formData: FormData, key: string): string {
 	const val = formData.get(key);
@@ -100,11 +100,33 @@ export async function _editListenAction(args: {
 	const trackName = formStr(formData, 'trackName');
 	const artistName = formStr(formData, 'artistName');
 	const albumName = formStr(formData, 'albumName');
+	const recordingMbid = formStr(formData, 'recordingMbid');
+	const releaseMbid = formStr(formData, 'releaseMbid');
+	const isrc = formStr(formData, 'isrc');
+	const albumArtist = formStr(formData, 'albumArtist');
+	const rememberRule =
+		formData.get('rememberRule') === 'on' || formData.get('rememberRule') === '1';
+	const applyToMatching =
+		formData.get('applyToMatching') === 'on' || formData.get('applyToMatching') === '1';
+
+	const [original] = await db
+		.select({
+			artistName: scrobbles.artistName,
+			trackName: scrobbles.trackName,
+			albumName: scrobbles.albumName
+		})
+		.from(scrobbles)
+		.where(and(eq(scrobbles.id, args.id), eq(scrobbles.actorId, auth.actorId)))
+		.limit(1);
 
 	const result = updateScrobbleMetadata(auth.actorId, args.id, {
 		trackName,
 		artistName,
-		albumName
+		albumName,
+		...(albumArtist ? { albumArtist } : {}),
+		...(recordingMbid ? { recordingMbid } : {}),
+		...(releaseMbid ? { releaseMbid } : {}),
+		...(isrc ? { isrc } : {})
 	});
 
 	if (result.status === 'invalid') {
@@ -120,13 +142,38 @@ export async function _editListenAction(args: {
 		});
 	}
 
+	let bulkUpdated = 0;
+	if ((applyToMatching || rememberRule) && original) {
+		const bulk = bulkEditScrobbles(auth.actorId, {
+			match: applyToMatching
+				? {
+						artist: original.artistName,
+						track: original.trackName,
+						album: original.albumName || undefined
+					}
+				: { scrobbleIds: [args.id] },
+			update: {
+				artist: artistName,
+				track: trackName,
+				album: albumName,
+				...(albumArtist ? { albumArtist } : {}),
+				...(recordingMbid ? { recordingMbid } : {}),
+				...(releaseMbid ? { releaseMbid } : {}),
+				...(isrc ? { isrc } : {})
+			},
+			rememberRule
+		});
+		if (bulk.status === 'ok') bulkUpdated = bulk.updated;
+	}
+
 	return {
 		action: 'editScrobble' as const,
 		ok: true as const,
 		scrobbleId: result.scrobble.id,
 		trackName: result.scrobble.trackName,
 		artistName: result.scrobble.artistName,
-		albumName: result.scrobble.albumName
+		albumName: result.scrobble.albumName,
+		bulkUpdated
 	};
 }
 

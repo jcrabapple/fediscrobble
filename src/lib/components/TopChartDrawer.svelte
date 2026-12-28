@@ -178,7 +178,7 @@
 		loading = true;
 		errorMessage = null;
 
-		const url = `/users/${encodeURIComponent(activeUsername)}/charts?category=${encodeURIComponent(activeCategory)}&period=${encodeURIComponent(activePeriod)}&page=${activePage}`;
+		const url = `/users/${encodeURIComponent(activeUsername)}/charts?category=${encodeURIComponent(activeCategory)}&period=${encodeURIComponent(activePeriod)}&page=${activePage}&include_deltas=1`;
 
 		fetch(url, {
 			headers: { accept: 'application/json' },
@@ -221,6 +221,24 @@
 	function barPct(playCount: number, maxPlayCount: number): number {
 		if (maxPlayCount <= 0) return 0;
 		return Math.max(4, Math.round((playCount / maxPlayCount) * 100));
+	}
+
+	type DeltaFields = { prev_rank?: number | null; rank_delta?: number | null; is_new?: boolean };
+
+	function deltaInfo(item: unknown): { label: string; title: string } | null {
+		const d = item as DeltaFields;
+		if (d.is_new) return { label: 'NEW', title: 'New entry in this period' };
+		if (typeof d.rank_delta === 'number' && d.rank_delta !== 0) {
+			const up = d.rank_delta > 0;
+			const prev = d.prev_rank ?? null;
+			return {
+				label: `${up ? '\u2191' : '\u2193'}${Math.abs(d.rank_delta)}`,
+				title: up
+					? `Up ${d.rank_delta} place${d.rank_delta === 1 ? '' : 's'}${prev ? ` from #${prev}` : ''}`
+					: `Down ${Math.abs(d.rank_delta)} place${Math.abs(d.rank_delta) === 1 ? '' : 's'}${prev ? ` from #${prev}` : ''}`
+			};
+		}
+		return null;
 	}
 </script>
 
@@ -286,6 +304,7 @@
 					{#if pageData.category === 'artists'}
 						{#each pageData.items as item (item.artistName)}
 							{@const pct = barPct(item.playCount, pageData.maxPlayCount)}
+							{@const delta = deltaInfo(item)}
 							<li>
 								<!-- eslint-disable svelte/no-navigation-without-resolve -->
 								<a
@@ -299,6 +318,14 @@
 											<span class="fs-meta fs-tabular w-7 shrink-0 text-[var(--fs-muted)]">
 												{item.rank}
 											</span>
+											{#if delta}
+												<span
+													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
+													title={delta.title}
+												>
+													{delta.label}
+												</span>
+											{/if}
 											<span
 												class="fs-body truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
 											>
@@ -324,6 +351,7 @@
 					{:else if pageData.category === 'albums'}
 						{#each pageData.items as item (item.releaseId)}
 							{@const pct = barPct(item.playCount, pageData.maxPlayCount)}
+							{@const delta = deltaInfo(item)}
 							<li>
 								<!-- eslint-disable svelte/no-navigation-without-resolve -->
 								<a
@@ -337,6 +365,14 @@
 											<span class="fs-meta fs-tabular w-7 shrink-0 text-[var(--fs-muted)]">
 												{item.rank}
 											</span>
+											{#if delta}
+												<span
+													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
+													title={delta.title}
+												>
+													{delta.label}
+												</span>
+											{/if}
 											<AlbumArt
 												src={item.coverUrl}
 												alt=""
@@ -372,6 +408,7 @@
 					{:else}
 						{#each pageData.items as item (item.normalizedTrackKey)}
 							{@const pct = barPct(item.playCount, pageData.maxPlayCount)}
+							{@const delta = deltaInfo(item)}
 							<li>
 								<!-- eslint-disable svelte/no-navigation-without-resolve -->
 								<a
@@ -385,6 +422,14 @@
 											<span class="fs-meta fs-tabular w-7 shrink-0 text-[var(--fs-muted)]">
 												{item.rank}
 											</span>
+											{#if delta}
+												<span
+													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
+													title={delta.title}
+												>
+													{delta.label}
+												</span>
+											{/if}
 											<div class="min-w-0">
 												<p
 													class="fs-body truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"

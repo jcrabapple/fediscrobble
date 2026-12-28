@@ -963,6 +963,13 @@
 			</div>
 		{/if}
 
+		<nav aria-label="Listener pages" class="mt-4 flex flex-wrap items-center gap-4">
+			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<a href={`${profileBasePath}/reports`} class="fs-link fs-meta">Listening reports</a>
+			<a href={`${profileBasePath}/tags`} class="fs-link fs-meta">Tag cloud</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+		</nav>
+
 		<dl class="mt-6 grid grid-cols-2 gap-4 border-t border-[var(--fs-line)] pt-5 sm:grid-cols-4">
 			<div>
 				<dt class="fs-meta text-[var(--fs-muted)]">Current streak</dt>

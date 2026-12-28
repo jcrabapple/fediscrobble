@@ -26,6 +26,24 @@ export const GET: RequestHandler = ({ url }) => {
 				track: `${origin}/api/v1/entities/track/{artist}/{track}`
 			},
 			taste_compare: `${origin}/api/v1/taste/compare?a={handleA}&b={handleB}`,
+			tags: {
+				global_cloud: `${origin}/api/v1/tags`,
+				tag_detail: `${origin}/api/v1/tags/{tag}`,
+				actor_tags: `${origin}/api/v1/actors/{handle}/tags`,
+				personal_tags: `${origin}/api/tags`
+			},
+			musicbrainz: {
+				search: `${origin}/api/v1/musicbrainz/search?type={recording|release|release-group|artist}&q={query}`,
+				lookup: `${origin}/api/v1/musicbrainz/lookup?mbid={uuid}|isrc={code}|url={musicbrainz_url}`
+			},
+			edit_rules: `${origin}/api/edit-rules`,
+			reports: {
+				charts: `${origin}/api/v1/actors/{handle}/charts?category={artists|albums|tracks}&period={7d|30d|90d|180d|1y|all}`,
+				activity: `${origin}/api/v1/actors/{handle}/activity?period={7d|30d|90d|180d|1y|all}`,
+				report: `${origin}/api/v1/actors/{handle}/report?period={week|month|year}`,
+				neighbors: `${origin}/api/v1/actors/{handle}/neighbors`
+			},
+			obsession: `${origin}/api/obsession`,
 			actors: {
 				now_playing: `${origin}/api/v1/actors/{handle}/now-playing`,
 				at: `${origin}/api/v1/actors/{handle}/at?ts={iso8601}`,
