@@ -1,9 +1,13 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { render } from 'svelte/server';
 import { db } from './db';
 import { actors, apiTokens, localAccounts } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import { recordScrobblesBatch } from './scrobble';
+import { federation } from './federation';
+import { _loadProfilePageData } from '../../routes/users/[identifier]/+page.server';
+import ProfilePage from '../../routes/users/[identifier]/+page.svelte';
 import {
 	clearNeighborsCacheForTest,
 	clearActorObsession,
@@ -25,6 +29,18 @@ import { GET as randomApi } from '../../routes/api/v1/mobile/random/+server';
 import { GET as friendsApi } from '../../routes/api/v1/mobile/friends/+server';
 import { GET as mobileObsessionApi } from '../../routes/api/v1/mobile/obsession/+server';
 import { GET as webObsessionApi, PUT as putObsessionApi } from '../../routes/api/obsession/+server';
+
+vi.mock('$app/state', () => ({
+	page: { url: new URL('https://fediscrobble.app/users/rep_main'), params: {}, state: {} }
+}));
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(),
+	invalidateAll: vi.fn(),
+	replaceState: vi.fn(),
+	beforeNavigate: vi.fn()
+}));
+vi.mock('$app/forms', () => ({ enhance: () => ({}) }));
+vi.mock('$app/paths', () => ({ resolve: (p: string) => p }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date();
@@ -446,6 +462,19 @@ describe('random picker, obsessions and neighbors', () => {
 		});
 		expect(followersOnly.visibility).toBe('followers');
 
+		// Non-follower view must hide the followers-only obsession and its mirror
+		const nonFollower = getActorObsessions(mainId, {
+			includeHistory: true,
+			includeFollowersOnly: false
+		});
+		expect(nonFollower.active).toBeNull();
+		expect(nonFollower.history.some((o) => o.track === 'Secret Track')).toBe(false);
+		const [actorAfterFollowers] = await db
+			.select({ featuredItemJson: actors.featuredItemJson })
+			.from(actors)
+			.where(eq(actors.id, mainId));
+		expect(actorAfterFollowers?.featuredItemJson ?? '').not.toContain('Secret Track');
+
 		const webGet = await webObsessionApi({
 			locals: mainLocals
 		} as Parameters<typeof webObsessionApi>[0]);
@@ -518,5 +547,167 @@ describe('random picker, obsessions and neighbors', () => {
 		} as Parameters<typeof friendsApi>[0]);
 		expect(friendsRes.status).toBe(200);
 		expect(friendsRes.headers.get('cache-control')).toBe('private, no-store');
+	});
+});
+
+describe('obsession privacy and featured-pin preservation', () => {
+	it('never leaks a followers-only obsession to anonymous profile HTML, data island, or /featured', async () => {
+		clearActorObsession(mainId);
+		await db.update(actors).set({ featuredItemJson: null }).where(eq(actors.id, mainId));
+
+		const secret = setActorObsession(mainId, {
+			artist: 'Secret Obsession Artist',
+			track: 'Secret Obsession Track',
+			album: 'Secret Obsession Album',
+			reason: 'Secret Reason',
+			visibility: 'followers'
+		});
+		expect(secret.visibility).toBe('followers');
+
+		const [actorRow] = await db
+			.select({ featuredItemJson: actors.featuredItemJson })
+			.from(actors)
+			.where(eq(actors.id, mainId));
+		expect(actorRow?.featuredItemJson).toBeNull();
+
+		const anonObsessions = getActorObsessions(mainId, {
+			includeHistory: true,
+			includeFollowersOnly: false
+		});
+		expect(anonObsessions.active).toBeNull();
+		expect(anonObsessions.history.some((o) => o.track === 'Secret Obsession Track')).toBe(false);
+
+		const ownerObsessions = getActorObsessions(mainId, {
+			includeHistory: true,
+			includeFollowersOnly: true
+		});
+		expect(ownerObsessions.active?.track).toBe('Secret Obsession Track');
+
+		const anonLocals = { user: null } as unknown as App.Locals;
+		const anonData = await _loadProfilePageData({
+			identifier: 'rep_main',
+			url: new URL('https://fediscrobble.app/users/rep_main'),
+			locals: anonLocals
+		});
+		expect(anonData.featured).toBeNull();
+		const serialized = JSON.stringify(anonData);
+		expect(serialized).not.toContain('Secret Obsession Artist');
+		expect(serialized).not.toContain('Secret Obsession Track');
+		expect(serialized).not.toContain('Secret Obsession Album');
+		expect(serialized).not.toContain('Secret Reason');
+
+		const html = render(ProfilePage, { props: { data: { ...anonData, viewer: null } } }).body;
+		expect(html).not.toContain('Secret Obsession Artist');
+		expect(html).not.toContain('Secret Obsession Track');
+		expect(html).not.toContain('Secret Reason');
+		expect(html).not.toContain('Pinned obsession');
+
+		const featuredRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/rep_main/featured', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(featuredRes.status).toBe(200);
+		const featuredText = await featuredRes.text();
+		expect(featuredText).not.toContain('Secret Obsession Artist');
+		expect(featuredText).not.toContain('Secret Obsession Track');
+		expect(featuredText).not.toContain('Secret Reason');
+
+		const actorRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/rep_main', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(actorRes.status).toBe(200);
+		const actorText = await actorRes.text();
+		expect(actorText).not.toContain('Secret Obsession Track');
+		expect(actorText).not.toContain('Secret Reason');
+
+		clearActorObsession(mainId);
+	});
+
+	it('mirrors public obsessions as track FeaturedPins, preserves manual pins, and clears only matching pins', async () => {
+		clearActorObsession(mainId);
+		const manualPin = {
+			type: 'album',
+			title: 'Manual Pin Album',
+			subtitle: 'Manual Pin Artist'
+		};
+		await db
+			.update(actors)
+			.set({ featuredItemJson: JSON.stringify(manualPin) })
+			.where(eq(actors.id, mainId));
+
+		const readFeatured = async () =>
+			(
+				await db
+					.select({ featuredItemJson: actors.featuredItemJson })
+					.from(actors)
+					.where(eq(actors.id, mainId))
+			)[0]?.featuredItemJson ?? null;
+
+		setActorObsession(mainId, {
+			artist: 'Mirror Artist',
+			track: 'Mirror Track',
+			album: 'Mirror Album',
+			reason: 'Mirror Reason',
+			visibility: 'public'
+		});
+		expect(await readFeatured()).toBe(JSON.stringify(manualPin));
+
+		clearActorObsession(mainId);
+		expect(await readFeatured()).toBe(JSON.stringify(manualPin));
+
+		// With no manual pin, a public obsession mirrors as a valid FeaturedPin track
+		await db.update(actors).set({ featuredItemJson: null }).where(eq(actors.id, mainId));
+		setActorObsession(mainId, {
+			artist: 'Mirror Artist',
+			track: 'Mirror Track',
+			album: 'Mirror Album',
+			reason: 'Mirror Reason',
+			visibility: 'public'
+		});
+		const mirrored = await readFeatured();
+		expect(mirrored).toBe(
+			JSON.stringify({
+				type: 'track',
+				title: 'Mirror Track',
+				subtitle: 'Mirror Artist — Mirror Reason'
+			})
+		);
+
+		const anonLocals = { user: null } as unknown as App.Locals;
+		const profileData = await _loadProfilePageData({
+			identifier: 'rep_main',
+			url: new URL('https://fediscrobble.app/users/rep_main'),
+			locals: anonLocals
+		});
+		expect(profileData.featured).toEqual({
+			type: 'track',
+			title: 'Mirror Track',
+			subtitle: 'Mirror Artist — Mirror Reason'
+		});
+		const html = render(ProfilePage, { props: { data: { ...profileData, viewer: null } } }).body;
+		expect(html).toContain('Pinned track:');
+		expect(html).toContain('Mirror Track');
+		expect(html).toContain('Mirror Artist — Mirror Reason');
+		expect(html).not.toContain('Pinned obsession');
+
+		clearActorObsession(mainId);
+		expect(await readFeatured()).toBeNull();
+
+		// Unlisted obsessions also mirror as track pins (spec §3.6 public/unlisted)
+		setActorObsession(mainId, {
+			artist: 'Unlisted Artist',
+			track: 'Unlisted Track',
+			visibility: 'unlisted'
+		});
+		expect(await readFeatured()).toBe(
+			JSON.stringify({ type: 'track', title: 'Unlisted Track', subtitle: 'Unlisted Artist' })
+		);
+		clearActorObsession(mainId);
+		expect(await readFeatured()).toBeNull();
 	});
 });

@@ -130,10 +130,38 @@ export function ruleRowToDto(row: typeof editRules.$inferSelect): EditRuleDto {
 	};
 }
 
+function parseQuantifierAt(
+	pattern: string,
+	idx: number
+): { kind: 'repeating' | 'optional'; endIdx: number } | null {
+	const ch = pattern[idx];
+	if (ch === '*' || ch === '+') {
+		const lazy = pattern[idx + 1] === '?' ? 1 : 0;
+		return { kind: 'repeating', endIdx: idx + lazy };
+	}
+	if (ch === '?') {
+		const lazy = pattern[idx + 1] === '?' ? 1 : 0;
+		return { kind: 'optional', endIdx: idx + lazy };
+	}
+	if (ch === '{') {
+		const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
+		if (!match) return null;
+		const min = Number(match[1]);
+		const hasComma = match[2] !== undefined;
+		const maxStr = match[2];
+		const isRepeating = hasComma ? maxStr === '' || Number(maxStr) > 1 : min > 1;
+		const endBase = idx + match[0].length - 1;
+		const lazy = pattern[endBase + 1] === '?' ? 1 : 0;
+		return { kind: isRepeating ? 'repeating' : 'optional', endIdx: endBase + lazy };
+	}
+	return null;
+}
+
 /**
  * Static ReDoS validator: rejects >200 chars, backreferences, lookbehinds,
- * nested quantifiers (e.g. `(a+)+`, `([a-z]+)*`), and invalid regex syntax
- * BEFORE `new RegExp()` is ever invoked on untrusted patterns.
+ * nested quantifiers (e.g. `(a+)+`, `(a?)+`), quantified alternation/optional groups
+ * (e.g. `(a|aa)+b`, `(a|a?)*b`), consecutive/excessive wildcards (e.g. `.*.*.*x`),
+ * and invalid regex syntax BEFORE `new RegExp()` is ever invoked on untrusted patterns.
  */
 export function validateSafeRegexPattern(
 	rawPattern: string,
@@ -158,13 +186,16 @@ export function validateSafeRegexPattern(
 		throw new EditRuleError('Regex flags may only include "i" and "u".', 400);
 	}
 
-	// Scan pattern structurally for lookbehinds, backreferences, and nested quantifiers
+	// Scan pattern structurally for lookbehinds, backreferences, nested quantifiers,
+	// quantified alternation/optional branches, and wildcard backtracking traps.
 	interface GroupFrame {
 		hasInnerQuantifier: boolean;
 		hasAlternation: boolean;
 		hasEmptyAlt: boolean;
 		lastBranchStartedAt: number;
 		lastTokenWasQuantifiable: boolean;
+		consecutiveQuantifiedAtoms: number;
+		lastAtomWasWildcardQuantifier: boolean;
 	}
 
 	const stack: GroupFrame[] = [
@@ -173,13 +204,24 @@ export function validateSafeRegexPattern(
 			hasAlternation: false,
 			hasEmptyAlt: false,
 			lastBranchStartedAt: 0,
-			lastTokenWasQuantifiable: false
+			lastTokenWasQuantifiable: false,
+			consecutiveQuantifiedAtoms: 0,
+			lastAtomWasWildcardQuantifier: false
 		}
 	];
 	let inCharClass = false;
+	let lastAtomWasWildcard = false;
+	let wildcardQuantifierCount = 0;
 	const namedGroups: string[] = [];
 
 	const top = () => stack[stack.length - 1];
+	const resetStreakIfUnrepeated = (nextIdx: number) => {
+		const nextQ = parseQuantifierAt(pattern, nextIdx);
+		if (!nextQ || nextQ.kind !== 'repeating') {
+			top().consecutiveQuantifiedAtoms = 0;
+			top().lastAtomWasWildcardQuantifier = false;
+		}
+	};
 
 	for (let i = 0; i < pattern.length; i += 1) {
 		const ch = pattern[i];
@@ -196,6 +238,10 @@ export function validateSafeRegexPattern(
 				throw new EditRuleError('Named backreferences (\\k<...>) are not allowed for safety.', 400);
 			}
 			top().lastTokenWasQuantifiable = !inCharClass;
+			if (!inCharClass) {
+				lastAtomWasWildcard = false;
+				resetStreakIfUnrepeated(i + 2);
+			}
 			i += 1;
 			continue;
 		}
@@ -204,6 +250,8 @@ export function validateSafeRegexPattern(
 			if (ch === ']') {
 				inCharClass = false;
 				top().lastTokenWasQuantifiable = true;
+				lastAtomWasWildcard = false;
+				resetStreakIfUnrepeated(i + 1);
 			}
 			continue;
 		}
@@ -211,11 +259,13 @@ export function validateSafeRegexPattern(
 		if (ch === '[') {
 			inCharClass = true;
 			top().lastTokenWasQuantifiable = false;
+			lastAtomWasWildcard = false;
 			continue;
 		}
 
 		if (ch === '(') {
-			// Check lookbehind (?<= or (?<!
+			lastAtomWasWildcard = false;
+			let groupStart = i + 1;
 			if (pattern[i + 1] === '?') {
 				if (pattern[i + 2] === '<' && (pattern[i + 3] === '=' || pattern[i + 3] === '!')) {
 					throw new EditRuleError('Lookbehind assertions (?<= / (?<!) are not allowed.', 400);
@@ -224,15 +274,28 @@ export function validateSafeRegexPattern(
 					const closeName = pattern.indexOf('>', i + 3);
 					if (closeName > i + 3) {
 						namedGroups.push(pattern.slice(i + 3, closeName));
+						i = closeName;
+						groupStart = closeName + 1;
+					} else {
+						i += 1;
+						groupStart = i + 1;
 					}
+				} else if (pattern[i + 2] === ':' || pattern[i + 2] === '=' || pattern[i + 2] === '!') {
+					i += 2;
+					groupStart = i + 1;
+				} else {
+					i += 1;
+					groupStart = i + 1;
 				}
 			}
 			stack.push({
 				hasInnerQuantifier: false,
 				hasAlternation: false,
 				hasEmptyAlt: false,
-				lastBranchStartedAt: i + 1,
-				lastTokenWasQuantifiable: false
+				lastBranchStartedAt: groupStart,
+				lastTokenWasQuantifiable: false,
+				consecutiveQuantifiedAtoms: 0,
+				lastAtomWasWildcardQuantifier: false
 			});
 			continue;
 		}
@@ -245,29 +308,60 @@ export function validateSafeRegexPattern(
 			if (closed.lastBranchStartedAt === i) {
 				closed.hasEmptyAlt = true;
 			}
-			// Check if immediately followed by a quantifier (*, +, ?, {)
-			const next = pattern[i + 1];
-			const isQuantified = next === '*' || next === '+' || next === '?' || next === '{';
-			if (isQuantified) {
-				// Allow optional ? only if it is ? without * or +? Wait: even (a+)? is nested if inside another +
-				if (closed.hasInnerQuantifier) {
-					throw new EditRuleError(
-						'This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+.',
-						400
-					);
-				}
-				if (closed.hasEmptyAlt) {
-					throw new EditRuleError(
-						'This pattern can take too long to evaluate. Remove empty alternatives inside repeated groups.',
-						400
-					);
+			const q = parseQuantifierAt(pattern, i + 1);
+			if (q) {
+				if (q.kind === 'repeating') {
+					if (closed.hasInnerQuantifier) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Simplify repeated groups such as (a+)+.',
+							400
+						);
+					}
+					if (closed.hasAlternation) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Remove alternation inside repeated groups such as (a|b)+.',
+							400
+						);
+					}
+					if (closed.hasEmptyAlt) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Remove empty alternatives inside repeated groups.',
+							400
+						);
+					}
+					top().consecutiveQuantifiedAtoms += 1;
+					if (top().consecutiveQuantifiedAtoms >= 4) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+							400
+						);
+					}
+				} else {
+					if (closed.hasEmptyAlt) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Remove empty alternatives inside optional groups.',
+							400
+						);
+					}
+					top().consecutiveQuantifiedAtoms = 0;
 				}
 				top().hasInnerQuantifier = true;
+				top().lastAtomWasWildcardQuantifier = false;
+				top().lastTokenWasQuantifiable = false;
+				lastAtomWasWildcard = false;
+				i = q.endIdx;
+			} else {
+				top().consecutiveQuantifiedAtoms = 0;
+				top().lastAtomWasWildcardQuantifier = false;
+				top().lastTokenWasQuantifiable = true;
+				lastAtomWasWildcard = false;
 			}
 			if (closed.hasInnerQuantifier) {
 				top().hasInnerQuantifier = true;
 			}
-			top().lastTokenWasQuantifiable = true;
+			if (closed.hasAlternation) {
+				top().hasAlternation = true;
+			}
 			continue;
 		}
 
@@ -278,31 +372,61 @@ export function validateSafeRegexPattern(
 			top().hasAlternation = true;
 			top().lastBranchStartedAt = i + 1;
 			top().lastTokenWasQuantifiable = false;
+			top().consecutiveQuantifiedAtoms = 0;
+			top().lastAtomWasWildcardQuantifier = false;
+			lastAtomWasWildcard = false;
 			continue;
 		}
 
 		if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
-			// Distinguish quantifier from literal '{'
-			if (ch === '{') {
-				const braceMatch = /^\{\d+(?:,\d*)?\}/.exec(pattern.slice(i));
-				if (!braceMatch) {
-					top().lastTokenWasQuantifiable = true;
-					continue;
+			const q = parseQuantifierAt(pattern, i);
+			if (!q) {
+				top().lastTokenWasQuantifiable = true;
+				top().consecutiveQuantifiedAtoms = 0;
+				top().lastAtomWasWildcardQuantifier = false;
+				lastAtomWasWildcard = false;
+				continue;
+			}
+			top().hasInnerQuantifier = true;
+			if (q.kind === 'repeating') {
+				if (lastAtomWasWildcard) {
+					wildcardQuantifierCount += 1;
+					if (top().lastAtomWasWildcardQuantifier) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Remove consecutive wildcard quantifiers such as .*.*.',
+							400
+						);
+					}
+					if (wildcardQuantifierCount > 3) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Limit wildcard quantifiers (.* / .+) to at most 3.',
+							400
+						);
+					}
+					top().lastAtomWasWildcardQuantifier = true;
+				} else {
+					top().lastAtomWasWildcardQuantifier = false;
 				}
-				i += braceMatch[0].length - 1;
-			}
-			// Skip lazy modifier '?'
-			if ((ch === '*' || ch === '+' || ch === '?' || ch === '{') && pattern[i + 1] === '?') {
-				i += 1;
-			}
-			if (ch !== '?') {
-				top().hasInnerQuantifier = true;
+				top().consecutiveQuantifiedAtoms += 1;
+				if (top().consecutiveQuantifiedAtoms >= 4) {
+					throw new EditRuleError(
+						'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+						400
+					);
+				}
+			} else {
+				top().consecutiveQuantifiedAtoms = 0;
+				top().lastAtomWasWildcardQuantifier = false;
 			}
 			top().lastTokenWasQuantifiable = false;
+			lastAtomWasWildcard = false;
+			i = q.endIdx;
 			continue;
 		}
 
 		top().lastTokenWasQuantifiable = true;
+		lastAtomWasWildcard = ch === '.';
+		resetStreakIfUnrepeated(i + 1);
 	}
 
 	if (inCharClass) {
@@ -722,6 +846,33 @@ export function upsertRememberedExactRule(params: {
 	);
 }
 
+const safeRegexCache = new Map<string, RegExp>();
+
+function compileValidatedRuleRegex(
+	pattern: string,
+	flags: string,
+	extractMode: boolean
+): RegExp | null {
+	const key = `${flags}\0${extractMode ? 1 : 0}\0${pattern}`;
+	const cached = safeRegexCache.get(key);
+	if (cached) {
+		cached.lastIndex = 0;
+		return cached;
+	}
+	try {
+		const validated = validateSafeRegexPattern(pattern, flags, extractMode);
+		const compiled = new RegExp(validated.pattern, validated.flags);
+		if (safeRegexCache.size >= 500) {
+			const oldestKey = safeRegexCache.keys().next().value;
+			if (oldestKey !== undefined) safeRegexCache.delete(oldestKey);
+		}
+		safeRegexCache.set(key, compiled);
+		return compiled;
+	} catch {
+		return null;
+	}
+}
+
 export function evaluateEditRulesOnSample(
 	rules: EditRuleDto[],
 	sample: RuleSampleFields
@@ -732,10 +883,10 @@ export function evaluateEditRulesOnSample(
 	after: RuleSampleFields;
 } {
 	const before: RuleSampleFields = {
-		artist: sample.artist.trim(),
-		track: sample.track.trim(),
-		album: sample.album.trim(),
-		album_artist: sample.album_artist.trim()
+		artist: sample.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
+		track: sample.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
+		album: sample.album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN),
+		album_artist: sample.album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
 	};
 	const current: RuleSampleFields = { ...before };
 	const appliedRuleIds: string[] = [];
@@ -790,14 +941,9 @@ export function evaluateEditRulesOnSample(
 				}
 			}
 		} else if (rule.regex_pattern) {
-			let re: RegExp;
-			try {
-				re = new RegExp(rule.regex_pattern, rule.regex_flags);
-			} catch {
-				continue;
-			}
-
 			if (rule.extract_mode) {
+				const re = compileValidatedRuleRegex(rule.regex_pattern, rule.regex_flags, true);
+				if (!re) continue;
 				const sourceText =
 					rule.extract_source_field === 'artist'
 						? current.artist
@@ -844,12 +990,12 @@ export function evaluateEditRulesOnSample(
 					}
 				}
 			} else {
-				const globalFlags = rule.regex_flags.includes('g')
-					? rule.regex_flags
-					: `${rule.regex_flags}g`;
+				const baseRe = compileValidatedRuleRegex(rule.regex_pattern, rule.regex_flags, false);
+				if (!baseRe) continue;
+				const globalFlags = baseRe.flags.includes('g') ? baseRe.flags : `${baseRe.flags}g`;
 				let globalRe: RegExp;
 				try {
-					globalRe = new RegExp(rule.regex_pattern, globalFlags);
+					globalRe = new RegExp(baseRe.source, globalFlags);
 				} catch {
 					continue;
 				}
@@ -937,10 +1083,22 @@ export function testEditRulePayload(params: {
 	after: RuleSampleFields;
 } {
 	const sample: RuleSampleFields = {
-		artist: typeof params.sample.artist === 'string' ? params.sample.artist : '',
-		track: typeof params.sample.track === 'string' ? params.sample.track : '',
-		album: typeof params.sample.album === 'string' ? params.sample.album : '',
-		album_artist: typeof params.sample.album_artist === 'string' ? params.sample.album_artist : ''
+		artist:
+			typeof params.sample.artist === 'string'
+				? params.sample.artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
+				: '',
+		track:
+			typeof params.sample.track === 'string'
+				? params.sample.track.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
+				: '',
+		album:
+			typeof params.sample.album === 'string'
+				? params.sample.album.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
+				: '',
+		album_artist:
+			typeof params.sample.album_artist === 'string'
+				? params.sample.album_artist.trim().slice(0, MAX_SCROBBLE_FIELD_LEN)
+				: ''
 	};
 
 	const rulesToRun: EditRuleDto[] = [];

@@ -19,6 +19,7 @@ import {
 	type ProfileChartPageResult
 } from './scrobble';
 import { getActorTagCloud } from './tags';
+import { broadcastActorUpdate } from './federation';
 import { getStatsPeriodSince, type StatsPeriod } from '#lib/stats-period';
 import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
 
@@ -1148,9 +1149,15 @@ export function getActorObsessions(
 		.orderBy(desc(obsessions.startedAt))
 		.all();
 
-	const activeRow = rows.find((r) => r.endedAt === null && r.expiresAt.getTime() > now.getTime());
+	const activeCandidate = rows.find(
+		(r) => r.endedAt === null && r.expiresAt.getTime() > now.getTime()
+	);
+	const activeRow =
+		activeCandidate && (options?.includeFollowersOnly || activeCandidate.visibility !== 'followers')
+			? activeCandidate
+			: undefined;
 	const historyRows = rows
-		.filter((r) => r !== activeRow)
+		.filter((r) => r !== activeCandidate)
 		.filter((r) => {
 			if (options?.includeFollowersOnly) return true;
 			return r.visibility === 'public' || r.visibility === 'unlisted';
@@ -1162,6 +1169,34 @@ export function getActorObsessions(
 		history:
 			options?.includeHistory === false ? [] : historyRows.map((r) => obsessionRowToDto(r, now))
 	};
+}
+
+function buildObsessionFeaturedPin(artist: string, track: string, reason: string) {
+	return {
+		type: 'track' as const,
+		title: track,
+		subtitle: reason ? `${artist} — ${reason}` : artist
+	};
+}
+
+function isObsessionFeaturedPin(
+	rawJson: string | null | undefined,
+	activeObsessions: Array<{ artistName: string; trackName: string; reason: string }>
+): boolean {
+	if (!rawJson) return true;
+	try {
+		const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
+		if (!parsed || typeof parsed !== 'object') return true;
+		if (parsed.type === 'obsession') return true;
+		if (parsed.type !== 'track' || typeof parsed.title !== 'string') return false;
+		return activeObsessions.some((obs) => {
+			if (parsed.title !== obs.trackName) return false;
+			const expectedWithReason = obs.reason ? `${obs.artistName} — ${obs.reason}` : obs.artistName;
+			return parsed.subtitle === obs.artistName || parsed.subtitle === expectedWithReason;
+		});
+	} catch {
+		return true;
+	}
 }
 
 export function setActorObsession(
@@ -1178,7 +1213,7 @@ export function setActorObsession(
 	const artist = typeof input.artist === 'string' ? input.artist.trim().slice(0, 300) : '';
 	const track = typeof input.track === 'string' ? input.track.trim().slice(0, 300) : '';
 	const album = typeof input.album === 'string' ? input.album.trim().slice(0, 300) : '';
-	const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 500) : '';
+	const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 200) : '';
 	const recordingMbid =
 		typeof input.recording_mbid === 'string' && input.recording_mbid.trim()
 			? input.recording_mbid.trim().slice(0, 64)
@@ -1198,6 +1233,16 @@ export function setActorObsession(
 
 	const inserted = db.transaction(
 		(tx) => {
+			const prevActive = tx
+				.select({
+					artistName: obsessions.artistName,
+					trackName: obsessions.trackName,
+					reason: obsessions.reason
+				})
+				.from(obsessions)
+				.where(and(eq(obsessions.actorId, actorId), sql`${obsessions.endedAt} is null`))
+				.all();
+
 			tx.update(obsessions)
 				.set({ endedAt: now })
 				.where(and(eq(obsessions.actorId, actorId), sql`${obsessions.endedAt} is null`))
@@ -1220,26 +1265,43 @@ export function setActorObsession(
 				.returning()
 				.get();
 
-			tx.update(actors)
-				.set({
-					featuredItemJson: JSON.stringify({
-						type: 'obsession',
-						artist,
-						track,
-						album: album || undefined,
-						recordingMbid: recordingMbid || undefined,
-						reason: reason || undefined,
-						startedAt: now.toISOString(),
-						expiresAt: expiresAt.toISOString()
-					})
-				})
+			const actorRow = tx
+				.select({ featuredItemJson: actors.featuredItemJson })
+				.from(actors)
 				.where(eq(actors.id, actorId))
-				.run();
+				.limit(1)
+				.get();
+
+			if (isObsessionFeaturedPin(actorRow?.featuredItemJson, prevActive)) {
+				const nextFeatured =
+					visibility === 'public' || visibility === 'unlisted'
+						? JSON.stringify(buildObsessionFeaturedPin(artist, track, reason))
+						: null;
+				if ((actorRow?.featuredItemJson ?? null) !== nextFeatured) {
+					tx.update(actors)
+						.set({
+							featuredItemJson: nextFeatured,
+							updatedAt: now
+						})
+						.where(eq(actors.id, actorId))
+						.run();
+				}
+			}
 
 			return row;
 		},
 		{ behavior: 'immediate' }
 	);
+
+	const localAccount = db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1)
+		.get();
+	if (localAccount?.username) {
+		void broadcastActorUpdate(localAccount.username);
+	}
 
 	return obsessionRowToDto(inserted, now);
 }
@@ -1248,16 +1310,51 @@ export function clearActorObsession(actorId: string): { ended: number } {
 	const now = new Date();
 	const result = db.transaction(
 		(tx) => {
+			const prevActive = tx
+				.select({
+					artistName: obsessions.artistName,
+					trackName: obsessions.trackName,
+					reason: obsessions.reason
+				})
+				.from(obsessions)
+				.where(and(eq(obsessions.actorId, actorId), sql`${obsessions.endedAt} is null`))
+				.all();
+
 			const res = tx
 				.update(obsessions)
 				.set({ endedAt: now })
 				.where(and(eq(obsessions.actorId, actorId), sql`${obsessions.endedAt} is null`))
 				.run();
-			tx.update(actors).set({ featuredItemJson: null }).where(eq(actors.id, actorId)).run();
+
+			const actorRow = tx
+				.select({ featuredItemJson: actors.featuredItemJson })
+				.from(actors)
+				.where(eq(actors.id, actorId))
+				.limit(1)
+				.get();
+
+			if (
+				actorRow?.featuredItemJson &&
+				isObsessionFeaturedPin(actorRow.featuredItemJson, prevActive)
+			) {
+				tx.update(actors)
+					.set({ featuredItemJson: null, updatedAt: now })
+					.where(eq(actors.id, actorId))
+					.run();
+			}
 			return res.changes;
 		},
 		{ behavior: 'immediate' }
 	);
+	const localAccount = db
+		.select({ username: localAccounts.username })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1)
+		.get();
+	if (localAccount?.username) {
+		void broadcastActorUpdate(localAccount.username);
+	}
 	return { ended: result };
 }
 

@@ -323,7 +323,7 @@
 													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
 													title={delta.title}
 												>
-													{delta.label}
+													{delta.label}<span class="sr-only"> ({delta.title})</span>
 												</span>
 											{/if}
 											<span
@@ -370,7 +370,7 @@
 													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
 													title={delta.title}
 												>
-													{delta.label}
+													{delta.label}<span class="sr-only"> ({delta.title})</span>
 												</span>
 											{/if}
 											<AlbumArt
@@ -427,7 +427,7 @@
 													class="fs-meta shrink-0 rounded px-1 text-[0.68rem] text-[var(--fs-muted)]"
 													title={delta.title}
 												>
-													{delta.label}
+													{delta.label}<span class="sr-only"> ({delta.title})</span>
 												</span>
 											{/if}
 											<div class="min-w-0">

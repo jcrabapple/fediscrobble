@@ -373,7 +373,22 @@ export async function _loadProfilePageData(args: {
 	let featured: FeaturedPin | null = null;
 	if (row.featuredItemJson) {
 		try {
-			featured = JSON.parse(row.featuredItemJson) as FeaturedPin;
+			const parsed = JSON.parse(row.featuredItemJson) as Partial<FeaturedPin> | null;
+			if (
+				parsed &&
+				(parsed.type === 'album' || parsed.type === 'track' || parsed.type === 'artist') &&
+				typeof parsed.title === 'string' &&
+				parsed.title.trim()
+			) {
+				featured = {
+					type: parsed.type,
+					title: parsed.title,
+					...(typeof parsed.subtitle === 'string' && parsed.subtitle
+						? { subtitle: parsed.subtitle }
+						: {}),
+					...(typeof parsed.url === 'string' && parsed.url ? { url: parsed.url } : {})
+				};
+			}
 		} catch {
 			featured = null;
 		}

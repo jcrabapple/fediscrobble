@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { releases, scrobbles } from '#lib/server/db/schema';
+import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
 import {
 	bulkEditScrobbles,
@@ -115,51 +116,51 @@ export const PATCH: RequestHandler = async ({ params, request, url }) => {
 	const shouldApplyToMatching = Boolean(body.apply_to_matching) && Boolean(original);
 	const shouldRememberRule = Boolean(body.remember_rule) && Boolean(original);
 
-	if (shouldApplyToMatching && original) {
-		const bulkResult = bulkEditScrobbles(actorId, {
-			match: {
-				artist: original.artistName,
-				track: original.trackName,
-				album: original.albumName || undefined
-			},
-			update: {
-				artist: body.artist,
-				track: body.track,
-				album: body.album ?? '',
-				albumArtist: asNullableString(body.album_artist),
-				recordingMbid: asNullableString(body.recording_mbid),
-				releaseMbid: asNullableString(body.release_mbid),
-				trackMbId: asNullableString(body.track_mbid),
-				artistMbids,
-				isrc: asNullableString(body.isrc),
-				originUrl: asNullableString(body.origin_url)
-			},
-			rememberRule: shouldRememberRule
-		});
-		if (bulkResult.status === 'ok') {
-			bulkUpdated = bulkResult.updated;
-			ruleId = bulkResult.ruleId;
+	try {
+		if (shouldApplyToMatching && original) {
+			const bulkResult = bulkEditScrobbles(actorId, {
+				match: {
+					artist: original.artistName,
+					track: original.trackName,
+					album: original.albumName || undefined
+				},
+				update: {
+					artist: body.artist,
+					track: body.track,
+					album: body.album ?? '',
+					albumArtist: asNullableString(body.album_artist),
+					recordingMbid: asNullableString(body.recording_mbid),
+					releaseMbid: asNullableString(body.release_mbid),
+					trackMbId: asNullableString(body.track_mbid),
+					artistMbids,
+					isrc: asNullableString(body.isrc),
+					originUrl: asNullableString(body.origin_url)
+				},
+				rememberRule: shouldRememberRule
+			});
+			if (bulkResult.status === 'ok') {
+				bulkUpdated = bulkResult.updated;
+				ruleId = bulkResult.ruleId;
+			}
+		} else if (shouldRememberRule && original) {
+			const albumArtistUpdate = asNullableString(body.album_artist);
+			const rule = upsertRememberedExactRule({
+				actorId,
+				matchArtist: original.artistName,
+				matchTrack: original.trackName,
+				matchAlbum: original.albumName || null,
+				replaceArtist: body.artist.trim(),
+				replaceTrack: body.track.trim(),
+				replaceAlbum: (body.album ?? '').trim(),
+				replaceAlbumArtist: albumArtistUpdate ?? null
+			});
+			ruleId = rule.id;
 		}
-	} else if (shouldRememberRule && original) {
-		const bulkResult = bulkEditScrobbles(actorId, {
-			match: { scrobbleIds: [scrobbleId] },
-			update: {
-				artist: body.artist,
-				track: body.track,
-				album: body.album ?? '',
-				albumArtist: asNullableString(body.album_artist),
-				recordingMbid: asNullableString(body.recording_mbid),
-				releaseMbid: asNullableString(body.release_mbid),
-				trackMbId: asNullableString(body.track_mbid),
-				artistMbids,
-				isrc: asNullableString(body.isrc),
-				originUrl: asNullableString(body.origin_url)
-			},
-			rememberRule: true
-		});
-		if (bulkResult.status === 'ok') {
-			ruleId = bulkResult.ruleId;
+	} catch (err) {
+		if (err instanceof EditRuleError) {
+			return json({ error: err.message }, { status: err.status, headers: PRIVATE_NO_STORE });
 		}
+		throw err;
 	}
 
 	let coverUrl: string | null = null;

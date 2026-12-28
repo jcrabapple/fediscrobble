@@ -4,6 +4,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
 import { localAccounts, scrobbles } from '#lib/server/db/schema';
 import { getSingleListenDetail } from '#lib/server/entities';
+import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, recordLbFeedback } from '#lib/server/listenbrainz';
 import { bulkEditScrobbles, updateScrobbleMetadata } from '#lib/server/scrobble';
@@ -143,27 +144,48 @@ export async function _editListenAction(args: {
 	}
 
 	let bulkUpdated = 0;
-	if ((applyToMatching || rememberRule) && original) {
-		const bulk = bulkEditScrobbles(auth.actorId, {
-			match: applyToMatching
-				? {
-						artist: original.artistName,
-						track: original.trackName,
-						album: original.albumName || undefined
-					}
-				: { scrobbleIds: [args.id] },
-			update: {
-				artist: artistName,
-				track: trackName,
-				album: albumName,
-				...(albumArtist ? { albumArtist } : {}),
-				...(recordingMbid ? { recordingMbid } : {}),
-				...(releaseMbid ? { releaseMbid } : {}),
-				...(isrc ? { isrc } : {})
-			},
-			rememberRule
-		});
-		if (bulk.status === 'ok') bulkUpdated = bulk.updated;
+	let ruleId: string | null = null;
+	try {
+		if (applyToMatching && original) {
+			const bulk = bulkEditScrobbles(auth.actorId, {
+				match: {
+					artist: original.artistName,
+					track: original.trackName,
+					album: original.albumName || undefined
+				},
+				update: {
+					artist: artistName,
+					track: trackName,
+					album: albumName,
+					...(albumArtist ? { albumArtist } : {}),
+					...(recordingMbid ? { recordingMbid } : {}),
+					...(releaseMbid ? { releaseMbid } : {}),
+					...(isrc ? { isrc } : {})
+				},
+				rememberRule
+			});
+			if (bulk.status === 'ok') {
+				bulkUpdated = bulk.updated;
+				ruleId = bulk.ruleId;
+			}
+		} else if (rememberRule && original) {
+			const rule = upsertRememberedExactRule({
+				actorId: auth.actorId,
+				matchArtist: original.artistName,
+				matchTrack: original.trackName,
+				matchAlbum: original.albumName || null,
+				replaceArtist: artistName,
+				replaceTrack: trackName,
+				replaceAlbum: albumName,
+				replaceAlbumArtist: albumArtist || null
+			});
+			ruleId = rule.id;
+		}
+	} catch (err) {
+		if (err instanceof EditRuleError) {
+			return fail(err.status, { action: 'editScrobble' as const, error: err.message });
+		}
+		throw err;
 	}
 
 	return {
@@ -173,7 +195,8 @@ export async function _editListenAction(args: {
 		trackName: result.scrobble.trackName,
 		artistName: result.scrobble.artistName,
 		albumName: result.scrobble.albumName,
-		bulkUpdated
+		bulkUpdated,
+		ruleId
 	};
 }
 

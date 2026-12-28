@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { isActionFailure } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { actors, apiTokens, localAccounts, scrobbles } from './db/schema';
+import { actors, apiTokens, editRules, localAccounts, scrobbles } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import {
 	EditRuleError,
@@ -32,6 +33,8 @@ import { POST as bulkEditApi } from '../../routes/api/scrobbles/bulk-edit/+serve
 import { POST as bulkDeleteApi } from '../../routes/api/scrobbles/bulk-delete/+server';
 import { POST as mobileBulkEditApi } from '../../routes/api/v1/mobile/scrobbles/bulk-edit/+server';
 import { GET as mobileRulesApi } from '../../routes/api/v1/mobile/edit-rules/+server';
+import { PATCH as patchMobileScrobble } from '../../routes/api/v1/mobile/scrobbles/[id]/+server';
+import { _editListenAction } from '../../routes/users/[identifier]/listens/[id]/+page.server';
 
 let actorId: string;
 let locals: App.Locals;
@@ -83,6 +86,34 @@ describe('ReDoS static validation', () => {
 		expect(() => validateSafeRegexPattern('abc', 'g')).toThrow(/flags may only include/);
 		expect(() => validateSafeRegexPattern('abc', 'i', true)).toThrow(/named group/);
 		expect(() => validateSafeRegexPattern('(?<track>.*)', 'i', true)).not.toThrow();
+	});
+
+	it('rejects quantified alternation/optional groups and wildcard backtracking traps before RegExp construction', () => {
+		const regexpSpy = vi.spyOn(globalThis, 'RegExp');
+		try {
+			for (const bad of [
+				'(a|aa)+b',
+				'(a|a)*x',
+				'(a|a?)*b',
+				'(ab|a|b)*c',
+				'(a?)+',
+				'(?:foo|bar)+',
+				'(a|a){2,}',
+				'(?:a|b)*',
+				'.*.*x',
+				'.*.*.*.*x',
+				'.*a.*a.*a.*a.*x'
+			]) {
+				expect(() => validateSafeRegexPattern(bad), bad).toThrow(EditRuleError);
+			}
+			expect(regexpSpy).not.toHaveBeenCalled();
+		} finally {
+			regexpSpy.mockRestore();
+		}
+
+		// Optional single-pass groups and separated wildcards remain allowed
+		expect(() => validateSafeRegexPattern('\\s*\\(\\d{4}\\s+Remaster(?:ed)?\\)$')).not.toThrow();
+		expect(() => validateSafeRegexPattern('.*a.*')).not.toThrow();
 	});
 });
 
@@ -507,5 +538,244 @@ describe('edit rule HTTP API', () => {
 		} as Parameters<typeof mobileBulkEditApi>[0]);
 		expect(mobileBulk.status).toBe(200);
 		expect(mobileBulk.headers.get('cache-control')).toBe('private, no-store');
+	});
+});
+
+describe('ReDoS eval guards and remember-rule pre-edit snapshots', () => {
+	it('skips unsafe stored regex rules during ingest and caps huge test samples to 300 chars', async () => {
+		const [evilRule] = await db
+			.insert(editRules)
+			.values({
+				actorId,
+				kind: 'regex',
+				name: 'Legacy unsafe rule',
+				enabled: true,
+				priority: 50,
+				regexPattern: '.*.*.*x',
+				regexFlags: 'i',
+				regexFieldsJson: '["track"]',
+				extractMode: false,
+				extractSourceField: 'track',
+				stopAfterMatch: false,
+				replaceTrack: 'HACKED'
+			})
+			.returning();
+
+		try {
+			// `.*.*.*x` on 300 chars takes >1s without the eval guard, but fails fast (no hang)
+			const wildcardTrack = 'a'.repeat(300);
+			let started = Date.now();
+			const wildcardRes = await recordScrobble(actorId, {
+				artistName: 'Timing Wildcard Artist',
+				trackName: wildcardTrack,
+				albumName: 'Timing Album',
+				listenedAt: new Date(Date.now() - 30_000),
+				skipFederation: true,
+				skipStream: true
+			});
+			expect(Date.now() - started).toBeLessThan(1000);
+			const [wildcardRow] = await db
+				.select({ trackName: scrobbles.trackName })
+				.from(scrobbles)
+				.where(eq(scrobbles.id, wildcardRes.scrobbleId!))
+				.limit(1);
+			expect(wildcardRow?.trackName).toBe(wildcardTrack);
+
+			// `(a|aa)+b` on 300 chars never terminates without the eval guard
+			await db
+				.update(editRules)
+				.set({ regexPattern: '(a|aa)+b' })
+				.where(eq(editRules.id, evilRule.id));
+			const evilTrack = 'a'.repeat(300);
+			started = Date.now();
+			const evilRes = await recordScrobble(actorId, {
+				artistName: 'Timing Artist',
+				trackName: evilTrack,
+				albumName: 'Timing Album',
+				listenedAt: new Date(),
+				skipFederation: true,
+				skipStream: true
+			});
+			expect(Date.now() - started).toBeLessThan(1000);
+			const [timingRow] = await db
+				.select({ trackName: scrobbles.trackName })
+				.from(scrobbles)
+				.where(eq(scrobbles.id, evilRes.scrobbleId!))
+				.limit(1);
+			expect(timingRow?.trackName).toBe(evilTrack);
+		} finally {
+			await db.delete(editRules).where(eq(editRules.id, evilRule.id));
+		}
+
+		const hugeTrack = 'x'.repeat(2 * 1024 * 1024);
+		const started = Date.now();
+		const payload = testEditRulePayload({
+			actorId,
+			rule: {
+				kind: 'regex',
+				regex_pattern: 'x+$',
+				regex_fields: ['track'],
+				replace_track: 'Y'
+			},
+			sample: { artist: 'A', track: hugeTrack, album: '' }
+		});
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(payload.before.track.length).toBe(300);
+		expect(payload.after.track).toBe('Y');
+
+		const hugeRes = await testRuleApi({
+			locals,
+			request: new Request('https://fediscrobble.app/api/edit-rules/test', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					rule: {
+						kind: 'regex',
+						regex_pattern: 'x+$',
+						regex_fields: ['track'],
+						replace_track: 'Y'
+					},
+					sample: { artist: 'A', track: hugeTrack, album: '' }
+				})
+			})
+		} as Parameters<typeof testRuleApi>[0]);
+		expect(hugeRes.status).toBe(200);
+		const hugeBody = (await hugeRes.json()) as {
+			before: { track: string };
+			after: { track: string };
+		};
+		expect(hugeBody.before.track.length).toBe(300);
+		expect(hugeBody.after.track).toBe('Y');
+	});
+
+	it('builds the remembered rule from the pre-edit snapshot on web remember-only edits', async () => {
+		const originalRes = await recordScrobble(actorId, {
+			artistName: 'Remember Web Old Artist',
+			trackName: 'Remember Web Old Track',
+			albumName: 'Remember Web Old Album',
+			listenedAt: new Date(Date.now() - 60_000),
+			skipFederation: true,
+			skipStream: true,
+			skipEditRules: true
+		});
+		const scrobbleId = originalRes.scrobbleId!;
+		expect(scrobbleId).toBeTruthy();
+
+		const form = new URLSearchParams({
+			trackName: 'Remember Web New Track',
+			artistName: 'Remember Web New Artist',
+			albumName: 'Remember Web New Album',
+			rememberRule: 'on'
+		});
+		const actionRes = await _editListenAction({
+			identifier: 'rulesactor',
+			id: scrobbleId,
+			request: new Request(`https://fediscrobble.app/users/rulesactor/listens/${scrobbleId}`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/x-www-form-urlencoded',
+					origin: 'https://fediscrobble.app'
+				},
+				body: form
+			}),
+			locals
+		});
+		expect(isActionFailure(actionRes)).toBe(false);
+		const ruleId = (actionRes as { ruleId?: string | null }).ruleId;
+		expect(ruleId).toBeTruthy();
+
+		const [rule] = await db.select().from(editRules).where(eq(editRules.id, ruleId!)).limit(1);
+		expect(rule.matchArtist).toBe('remember web old artist');
+		expect(rule.matchTrack).toBe('remember web old track');
+		expect(rule.matchAlbum).toBe('remember web old album');
+		expect(rule.replaceArtist).toBe('Remember Web New Artist');
+		expect(rule.replaceTrack).toBe('Remember Web New Track');
+		expect(rule.replaceAlbum).toBe('Remember Web New Album');
+
+		const rewritten = await recordScrobble(actorId, {
+			artistName: 'Remember Web Old Artist',
+			trackName: 'Remember Web Old Track',
+			albumName: 'Remember Web Old Album',
+			listenedAt: new Date(),
+			skipFederation: true,
+			skipStream: true
+		});
+		const [rewrittenRow] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, rewritten.scrobbleId!))
+			.limit(1);
+		expect(rewrittenRow.artistName).toBe('Remember Web New Artist');
+		expect(rewrittenRow.trackName).toBe('Remember Web New Track');
+		expect(rewrittenRow.albumName).toBe('Remember Web New Album');
+
+		await db.delete(editRules).where(eq(editRules.id, ruleId!));
+	});
+
+	it('builds the remembered rule from the pre-edit snapshot on mobile remember-only PATCH', async () => {
+		const originalRes = await recordScrobble(actorId, {
+			artistName: 'Remember Mobile Old Artist',
+			trackName: 'Remember Mobile Old Track',
+			albumName: 'Remember Mobile Old Album',
+			listenedAt: new Date(Date.now() - 60_000),
+			skipFederation: true,
+			skipStream: true,
+			skipEditRules: true
+		});
+		const scrobbleId = originalRes.scrobbleId!;
+		expect(scrobbleId).toBeTruthy();
+
+		const patchRes = await patchMobileScrobble({
+			params: { id: scrobbleId },
+			request: new Request(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`, {
+				method: 'PATCH',
+				headers: {
+					Authorization: `Token ${token}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					artist: 'Remember Mobile New Artist',
+					track: 'Remember Mobile New Track',
+					album: 'Remember Mobile New Album',
+					remember_rule: true
+				})
+			}),
+			url: new URL(`https://fediscrobble.app/api/v1/mobile/scrobbles/${scrobbleId}`)
+		} as Parameters<typeof patchMobileScrobble>[0]);
+		expect(patchRes.status).toBe(200);
+		expect(patchRes.headers.get('cache-control')).toBe('private, no-store');
+		const patchBody = (await patchRes.json()) as { rule_id: string | null };
+		expect(patchBody.rule_id).toBeTruthy();
+
+		const [rule] = await db
+			.select()
+			.from(editRules)
+			.where(eq(editRules.id, patchBody.rule_id!))
+			.limit(1);
+		expect(rule.matchArtist).toBe('remember mobile old artist');
+		expect(rule.matchTrack).toBe('remember mobile old track');
+		expect(rule.matchAlbum).toBe('remember mobile old album');
+		expect(rule.replaceArtist).toBe('Remember Mobile New Artist');
+		expect(rule.replaceTrack).toBe('Remember Mobile New Track');
+		expect(rule.replaceAlbum).toBe('Remember Mobile New Album');
+
+		const rewritten = await recordScrobble(actorId, {
+			artistName: 'Remember Mobile Old Artist',
+			trackName: 'Remember Mobile Old Track',
+			albumName: 'Remember Mobile Old Album',
+			listenedAt: new Date(),
+			skipFederation: true,
+			skipStream: true
+		});
+		const [rewrittenRow] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, rewritten.scrobbleId!))
+			.limit(1);
+		expect(rewrittenRow.artistName).toBe('Remember Mobile New Artist');
+		expect(rewrittenRow.trackName).toBe('Remember Mobile New Track');
+		expect(rewrittenRow.albumName).toBe('Remember Mobile New Album');
+
+		await db.delete(editRules).where(eq(editRules.id, patchBody.rule_id!));
 	});
 });
