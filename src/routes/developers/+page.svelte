@@ -9,11 +9,14 @@
 	let { data }: { data: PageData } = $props();
 
 	let originInput = $state('');
-	let handleInput = $state('jcrabapple');
+	let handleInput = $state('');
 	let tsInput = $state('');
 	let previewTheme = $state<'dark' | 'light'>('dark');
 	let previewArtwork = $state(true);
-	let activeSnippet = $state<'webcomponent' | 'react' | 'vue' | 'swift' | 'kotlin'>('react');
+	let simulateLivePreview = $state(false);
+	let activeSnippet = $state<'vue' | 'preact' | 'react' | 'webcomponent' | 'swift' | 'kotlin'>(
+		'vue'
+	);
 
 	let loading = $state(false);
 	let errorMsg = $state<string | null>(null);
@@ -24,9 +27,14 @@
 	let handleInvalid = $derived(
 		Boolean(errorMsg && (errorTarget === 'handle' || errorTarget === 'both'))
 	);
-	let wellKnownJson = $state<string | null>(null);
-	let nowPlayingJson = $state<string | null>(null);
-	let atJson = $state<string | null>(null);
+
+	interface EndpointResult<T = unknown> {
+		ok: boolean;
+		status: number | null;
+		durationMs: number;
+		jsonText: string;
+		data: T | null;
+	}
 
 	interface NowPlayingPayload {
 		playing?: boolean;
@@ -34,6 +42,7 @@
 		artist?: string | null;
 		album?: string | null;
 		cover_url?: string | null;
+		started_at?: string | null;
 		url?: string;
 	}
 
@@ -44,11 +53,72 @@
 		artist?: string | null;
 		album?: string | null;
 		cover_url?: string | null;
+		listened_at?: string | null;
+		delta_seconds?: number | null;
 		url?: string;
 	}
 
-	let nowPlayingTrack = $state<NowPlayingPayload | null>(null);
-	let atTrack = $state<AtPayload | null>(null);
+	let wellKnownResult = $state<EndpointResult | null>(null);
+	let nowPlayingResult = $state<EndpointResult<NowPlayingPayload> | null>(null);
+	let atResult = $state<EndpointResult<AtPayload> | null>(null);
+
+	let nowPlayingTrack = $derived(nowPlayingResult?.ok ? nowPlayingResult.data : null);
+	let atTrack = $derived(atResult?.ok ? atResult.data : null);
+	let latestKnownTimestamp = $derived(
+		nowPlayingTrack?.started_at || data.samplePlay?.listenedAt || null
+	);
+
+	let simulatedTrack = $derived.by<NowPlayingPayload | null>(() => {
+		if (!simulateLivePreview) return null;
+		if (nowPlayingTrack?.track && nowPlayingTrack?.artist) {
+			return {
+				playing: true,
+				track: nowPlayingTrack.track,
+				artist: nowPlayingTrack.artist,
+				album: nowPlayingTrack.album ?? null,
+				cover_url: nowPlayingTrack.cover_url ?? null,
+				url: nowPlayingTrack.url
+			};
+		}
+		if (atTrack?.matched && atTrack.track && atTrack.artist) {
+			return {
+				playing: true,
+				track: atTrack.track,
+				artist: atTrack.artist,
+				album: atTrack.album ?? null,
+				cover_url: atTrack.cover_url ?? null,
+				url: atTrack.url
+			};
+		}
+		if (data.samplePlay) {
+			return {
+				playing: true,
+				track: data.samplePlay.track,
+				artist: data.samplePlay.artist,
+				album: data.samplePlay.album,
+				cover_url: data.samplePlay.coverUrl,
+				url: data.samplePlay.url
+			};
+		}
+		return {
+			playing: true,
+			track: 'Digital Bath',
+			artist: 'Deftones',
+			album: 'White Pony',
+			cover_url: null,
+			url: `${effectiveOrigin()}/users/${encodeURIComponent(handleInput.trim().replace(/^@/, '') || 'jcrabapple')}`
+		};
+	});
+
+	let activeProfilePreview = $derived.by(() => {
+		if (nowPlayingTrack?.playing && nowPlayingTrack.track && nowPlayingTrack.artist) {
+			return { track: nowPlayingTrack, simulated: false };
+		}
+		if (simulatedTrack?.track && simulatedTrack.artist) {
+			return { track: simulatedTrack, simulated: true };
+		}
+		return null;
+	});
 
 	function sanitizeHttpUrl(raw: string | null | undefined, fallback = '#'): string {
 		if (!raw || typeof raw !== 'string') return fallback;
@@ -60,22 +130,84 @@
 		}
 	}
 
-	onMount(() => {
-		if (!tsInput) {
-			tsInput = new Date().toISOString();
+	function normalizeOrigin(raw: string): string | null {
+		const trimmed = raw.trim().replace(/\/+$/, '');
+		if (!trimmed) return null;
+		try {
+			const parsed = new URL(trimmed);
+			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+			return parsed.origin;
+		} catch {
+			return null;
 		}
-	});
+	}
 
-	$effect(() => {
+	async function fetchEndpointJson<T>(url: string, timeoutMs = 8000): Promise<EndpointResult<T>> {
+		const startedAt = performance.now();
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		try {
+			const res = await fetch(url, { signal: controller.signal });
+			const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
+			const rawText = await res.text();
+			let parsed: unknown = null;
+			if (rawText.trim()) {
+				try {
+					parsed = JSON.parse(rawText);
+				} catch {
+					parsed = {
+						error: `HTTP ${res.status} (non-JSON response)`,
+						preview: rawText.slice(0, 240)
+					};
+				}
+			} else {
+				parsed = res.ok ? {} : { error: `HTTP ${res.status}` };
+			}
+			return {
+				ok: res.ok,
+				status: res.status,
+				durationMs,
+				jsonText: JSON.stringify(parsed, null, 2),
+				data: res.ok ? (parsed as T) : null
+			};
+		} catch (err) {
+			const durationMs = Math.max(1, Math.round(performance.now() - startedAt));
+			const message =
+				err instanceof DOMException && err.name === 'AbortError'
+					? `Timed out after ${timeoutMs}ms`
+					: err instanceof Error
+						? err.message
+						: 'Network error';
+			return {
+				ok: false,
+				status: null,
+				durationMs,
+				jsonText: JSON.stringify({ error: message }, null, 2),
+				data: null
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	onMount(() => {
 		if (!originInput && data.origin) {
 			originInput = data.origin;
 		}
+		if (!handleInput) {
+			handleInput = data.samplePlay?.handle || 'jcrabapple';
+		}
+		if (!tsInput) {
+			tsInput = data.samplePlay?.listenedAt || new Date().toISOString();
+		}
+		void runPlayground({ announce: false });
 	});
 
 	const snippetTabs = [
+		{ id: 'vue', label: 'Vue & Elk' },
+		{ id: 'preact', label: 'Preact & Phanpy' },
 		{ id: 'react', label: 'React & Solarium' },
 		{ id: 'webcomponent', label: 'Web Component' },
-		{ id: 'vue', label: 'Vue & Elk' },
 		{ id: 'swift', label: 'Swift (iOS)' },
 		{ id: 'kotlin', label: 'Kotlin (Android)' }
 	] as const;
@@ -100,71 +232,65 @@
 	}
 
 	function effectiveOrigin(): string {
-		return (originInput.trim() || data.origin).replace(/\/+$/, '');
+		return normalizeOrigin(originInput) ?? data.origin.replace(/\/+$/, '');
 	}
 
-	async function runPlayground() {
+	async function runPlayground(options: { announce?: boolean } = {}) {
+		const shouldAnnounce = options.announce ?? true;
 		if (loading) return;
-		const origin = originInput.trim().replace(/\/+$/, '');
+		const normalizedOrigin = normalizeOrigin(originInput);
 		const handle = handleInput.trim().replace(/^@/, '');
-		if (!origin || !handle) {
-			if (!origin && !handle) {
-				errorMsg = 'Enter a FediScrobble origin URL and a listener username to test endpoints.';
+		if (!normalizedOrigin || !handle) {
+			if (!normalizedOrigin && !handle) {
+				errorMsg =
+					'Enter a valid http(s) FediScrobble origin URL and a listener username to test endpoints.';
 				errorTarget = 'both';
-			} else if (!origin) {
-				errorMsg = 'Enter a FediScrobble origin URL to test endpoints.';
+				document.getElementById('pg-origin')?.focus();
+			} else if (!normalizedOrigin) {
+				errorMsg = 'Enter a valid http(s) FediScrobble origin URL (e.g. https://fediscrobble.app).';
 				errorTarget = 'origin';
+				document.getElementById('pg-origin')?.focus();
 			} else {
 				errorMsg = 'Enter a listener username to test endpoints.';
 				errorTarget = 'handle';
+				document.getElementById('pg-handle')?.focus();
 			}
-			announceAssertive(errorMsg);
+			if (shouldAnnounce) announceAssertive(errorMsg);
 			return;
 		}
 
 		loading = true;
 		errorMsg = null;
 		errorTarget = null;
+		const queryTs = tsInput.trim() || new Date().toISOString();
 		try {
 			const [wkRes, npRes, atRes] = await Promise.all([
-				fetch(`${origin}/.well-known/fediscrobble`),
-				fetch(`${origin}/api/v1/actors/${encodeURIComponent(handle)}/now-playing`),
-				fetch(
-					`${origin}/api/v1/actors/${encodeURIComponent(handle)}/at?ts=${encodeURIComponent(tsInput.trim() || new Date().toISOString())}`
+				fetchEndpointJson(`${normalizedOrigin}/.well-known/fediscrobble`),
+				fetchEndpointJson<NowPlayingPayload>(
+					`${normalizedOrigin}/api/v1/actors/${encodeURIComponent(handle)}/now-playing`
+				),
+				fetchEndpointJson<AtPayload>(
+					`${normalizedOrigin}/api/v1/actors/${encodeURIComponent(handle)}/at?ts=${encodeURIComponent(queryTs)}`
 				)
 			]);
 
-			const wkBody = wkRes.ok
-				? ((await wkRes.json()) as unknown)
-				: { error: `HTTP ${wkRes.status}` };
-			const npBody = npRes.ok
-				? ((await npRes.json()) as NowPlayingPayload)
-				: ({ error: `HTTP ${npRes.status}` } as unknown);
-			const atBody = atRes.ok
-				? ((await atRes.json()) as AtPayload)
-				: ({ error: `HTTP ${atRes.status}` } as unknown);
+			wellKnownResult = wkRes;
+			nowPlayingResult = npRes;
+			atResult = atRes;
 
-			wellKnownJson = JSON.stringify(wkBody, null, 2);
-			nowPlayingJson = JSON.stringify(npBody, null, 2);
-			atJson = JSON.stringify(atBody, null, 2);
-			nowPlayingTrack = npRes.ok ? (npBody as NowPlayingPayload) : null;
-			atTrack = atRes.ok ? (atBody as AtPayload) : null;
-
-			const okCount = [wkRes.ok, npRes.ok, atRes.ok].filter(Boolean).length;
-			if (okCount === 3) {
-				announcePolite('Endpoint test complete. All 3 endpoints succeeded.');
-			} else if (okCount === 0) {
-				announceAssertive('Endpoint test failed. All 3 endpoints returned errors.');
-			} else {
-				const failedCount = 3 - okCount;
-				announcePolite(
-					`Endpoint test complete. ${okCount} of 3 endpoints succeeded, ${failedCount} failed.`
-				);
+			if (shouldAnnounce) {
+				const okCount = [wkRes.ok, npRes.ok, atRes.ok].filter(Boolean).length;
+				if (okCount === 3) {
+					announcePolite('Endpoint test complete. All 3 endpoints succeeded.');
+				} else if (okCount === 0) {
+					announceAssertive('Endpoint test failed. All 3 endpoints returned errors.');
+				} else {
+					const failedCount = 3 - okCount;
+					announcePolite(
+						`Endpoint test complete. ${okCount} of 3 endpoints succeeded, ${failedCount} failed.`
+					);
+				}
 			}
-		} catch (err) {
-			errorMsg = err instanceof Error ? err.message : 'Request failed';
-			errorTarget = 'both';
-			announceAssertive(`Endpoint test failed: ${errorMsg}`);
 		} finally {
 			loading = false;
 		}
@@ -172,6 +298,12 @@
 
 	function setNowTimestamp() {
 		tsInput = new Date().toISOString();
+	}
+
+	function setLatestScrobbleTimestamp() {
+		if (!latestKnownTimestamp) return;
+		tsInput = latestKnownTimestamp;
+		void runPlayground();
 	}
 
 	let snippetCode = $derived.by(() => {
@@ -201,30 +333,6 @@
 			);
 		}
 
-		if (activeSnippet === 'react') {
-			return `// Copy packages/fediscrobble-pill/index.ts into your app or import directly from ${origin}/sdk/fediscrobble-pill.js
-import {
-  FediScrobbleClient,
-  discoverFediScrobbleProfile,
-  shouldShowPostListeningPill,
-} from 'fediscrobble-pill';
-
-const fediScrobble = new FediScrobbleClient({ timeoutMs: 2500, batchDelayMs: 25 });
-
-// Inside your StatusCard component:
-if (!shouldShowPostListeningPill(status, userPrefs)) return null;
-
-const profile = discoverFediScrobbleProfile(status.account.fields, {
-  note: status.account.note,
-  requireVerified: userPrefs.requireVerified,
-});
-
-if (profile) {
-  const track = await fediScrobble.getListeningAt(profile, status.created_at);
-  // Concurrent timeline calls automatically coalesce into 1 batched POST!
-}`;
-		}
-
 		if (activeSnippet === 'vue') {
 			return (
 				`<script setup lang="ts">
@@ -234,11 +342,15 @@ import {
   FediScrobbleClient,
   discoverFediScrobbleProfile,
   shouldShowPostListeningPill,
+  type FediScrobbleUserPreferences,
   type ListeningTrack,
-} from 'fediscrobble-pill';
+} from './fediscrobble-pill';
 
-const client = new FediScrobbleClient();
-const props = defineProps<{ status: MastodonStatus; prefs: FediScrobblePrefs }>();
+const client = new FediScrobbleClient({ timeoutMs: 2500, batchDelayMs: 25 });
+const props = defineProps<{
+  status: MastodonStatus;
+  prefs: FediScrobbleUserPreferences;
+}>();
 const track = ref<ListeningTrack | null>(null);
 
 const profile = computed(() =>
@@ -250,13 +362,115 @@ const profile = computed(() =>
     : null
 );
 
-watchEffect(async () => {
-  track.value = profile.value
-    ? await client.getListeningAt(profile.value, props.status.created_at)
-    : null;
+watchEffect((onCleanup) => {
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  const currentProfile = profile.value;
+  if (!currentProfile) {
+    track.value = null;
+    return;
+  }
+  // Concurrent timeline calls for the same author automatically coalesce into 1 batched POST!
+  client.getListeningAt(currentProfile, props.status.created_at).then((result) => {
+    if (!cancelled) track.value = result;
+  });
 });
 </` + `script>`
 			);
+		}
+
+		if (activeSnippet === 'preact') {
+			return `// Copy packages/fediscrobble-pill/index.ts into your app or import from ${origin}/sdk/fediscrobble-pill.js
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import {
+  FediScrobbleClient,
+  discoverFediScrobbleProfile,
+  shouldShowPostListeningPill,
+} from './fediscrobble-pill';
+
+const fediScrobble = new FediScrobbleClient({ timeoutMs: 2500, batchDelayMs: 25 });
+
+export function StatusListeningPill({ status, prefs }) {
+  const [track, setTrack] = useState(null);
+
+  const profile = useMemo(() => {
+    if (!shouldShowPostListeningPill(status, prefs)) return null;
+    return discoverFediScrobbleProfile(status.account?.fields, {
+      note: status.account?.note,
+      requireVerified: prefs.requireVerified,
+    });
+  }, [status, prefs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!profile) {
+      setTrack(null);
+      return;
+    }
+    fediScrobble.getListeningAt(profile, status.created_at).then((result) => {
+      if (!cancelled) setTrack(result);
+    });
+    return () => { cancelled = true; };
+  }, [profile, status.created_at]);
+
+  if (!track) return null;
+  return (
+    <a href={track.url} target="_blank" rel="noopener noreferrer" class="listening-pill">
+      Listening to: {track.artist} — {track.track}
+    </a>
+  );
+}`;
+		}
+
+		if (activeSnippet === 'react') {
+			return `// Copy packages/fediscrobble-pill/index.ts into your app or import from ${origin}/sdk/fediscrobble-pill.js
+import { useEffect, useMemo, useState } from 'react';
+import {
+  FediScrobbleClient,
+  discoverFediScrobbleProfile,
+  shouldShowPostListeningPill,
+  type FediScrobbleUserPreferences,
+  type ListeningTrack,
+} from './fediscrobble-pill';
+
+const fediScrobble = new FediScrobbleClient({ timeoutMs: 2500, batchDelayMs: 25 });
+
+export function ListeningPill({
+  status,
+  prefs,
+}: {
+  status: MastodonStatus;
+  prefs: FediScrobbleUserPreferences;
+}) {
+  const [track, setTrack] = useState<ListeningTrack | null>(null);
+
+  const profile = useMemo(() => {
+    if (!shouldShowPostListeningPill(status, prefs)) return null;
+    return discoverFediScrobbleProfile(status.account.fields, {
+      note: status.account.note,
+      requireVerified: prefs.requireVerified,
+    });
+  }, [status, prefs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!profile) {
+      setTrack(null);
+      return;
+    }
+    fediScrobble.getListeningAt(profile, status.created_at).then((result) => {
+      if (!cancelled) setTrack(result);
+    });
+    return () => { cancelled = true; };
+  }, [profile, status.created_at]);
+
+  if (!track) return null;
+  return (
+    <a href={track.url} target="_blank" rel="noopener noreferrer">
+      Listening to: {track.artist} — {track.track}
+    </a>
+  );
+}`;
 		}
 
 		if (activeSnippet === 'swift') {
@@ -372,10 +586,12 @@ if (allowed) {
 		<h2 class="fs-h2">Live endpoint &amp; pill tester</h2>
 		<p class="fs-body mt-1 text-[var(--fs-muted)]">
 			Query any FediScrobble node and listener handle right from your browser using the public CORS
-			endpoints.
+			endpoints. Pre-loaded with a real recent public scrobble so you can inspect a live match
+			immediately.
 		</p>
 
 		<form
+			novalidate
 			class="mt-5 grid gap-4 sm:grid-cols-3"
 			onsubmit={(e) => {
 				e.preventDefault();
@@ -395,7 +611,7 @@ if (allowed) {
 						required
 						bind:value={originInput}
 						aria-describedby={describedby}
-						aria-invalid={invalid}
+						aria-invalid={invalid ? 'true' : 'false'}
 						class="fs-input w-full"
 					/>
 				{/snippet}
@@ -414,7 +630,7 @@ if (allowed) {
 						required
 						bind:value={handleInput}
 						aria-describedby={describedby}
-						aria-invalid={invalid}
+						aria-invalid={invalid ? 'true' : 'false'}
 						placeholder="jcrabapple"
 						class="fs-input w-full"
 					/>
@@ -422,17 +638,29 @@ if (allowed) {
 			</FormField>
 
 			<div>
-				<div class="flex items-center justify-between">
+				<div class="flex flex-wrap items-center justify-between gap-2">
 					<label for="pg-ts" class="fs-meta block font-medium text-[var(--fs-muted)]">
 						Post timestamp (ISO 8601)
 					</label>
-					<button
-						type="button"
-						onclick={setNowTimestamp}
-						class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-accent)] hover:underline"
-					>
-						Use current time
-					</button>
+					<div class="flex items-center gap-1">
+						{#if latestKnownTimestamp}
+							<button
+								type="button"
+								onclick={setLatestScrobbleTimestamp}
+								class="fs-meta min-h-8 cursor-pointer px-1.5 py-1 font-medium text-[var(--fs-accent)] hover:underline"
+							>
+								Latest scrobble
+							</button>
+							<span class="text-[var(--fs-line)]" aria-hidden="true">·</span>
+						{/if}
+						<button
+							type="button"
+							onclick={setNowTimestamp}
+							class="fs-meta min-h-8 cursor-pointer px-1.5 py-1 font-medium text-[var(--fs-accent)] hover:underline"
+						>
+							Now
+						</button>
+					</div>
 				</div>
 				<input id="pg-ts" type="text" bind:value={tsInput} class="fs-input mt-1.5 w-full" />
 			</div>
@@ -450,9 +678,18 @@ if (allowed) {
 					</select>
 				</label>
 
-				<label class="fs-meta flex items-center gap-2 text-[var(--fs-ink)]">
+				<label class="fs-meta flex cursor-pointer items-center gap-2 text-[var(--fs-ink)]">
 					<input type="checkbox" bind:checked={previewArtwork} class="accent-[var(--fs-accent)]" />
 					Show album art
+				</label>
+
+				<label class="fs-meta flex cursor-pointer items-center gap-2 text-[var(--fs-ink)]">
+					<input
+						type="checkbox"
+						bind:checked={simulateLivePreview}
+						class="accent-[var(--fs-accent)]"
+					/>
+					Preview live profile pill
 				</label>
 			</div>
 		</form>
@@ -471,12 +708,25 @@ if (allowed) {
 		>
 			<div class="grid grid-cols-1 gap-6 md:grid-cols-2">
 				<div class="min-w-0">
-					<h3 class="fs-body font-semibold">Profile header (live now playing)</h3>
+					<div class="flex flex-wrap items-center gap-2">
+						<h3 class="fs-body font-semibold">Profile header (live now playing)</h3>
+						{#if activeProfilePreview?.simulated}
+							<span
+								class="rounded-full border px-2 py-0.5 text-[11px] font-medium {previewTheme ===
+								'dark'
+									? 'border-[var(--fs-line)] text-[var(--fs-muted)]'
+									: 'border-slate-300 text-slate-600'}"
+							>
+								Simulated preview
+							</span>
+						{/if}
+					</div>
 					<p class="fs-meta mt-0.5 opacity-70">@{handleInput.trim().replace(/^@/, '')}</p>
 					<div class="mt-3.5">
-						{#if nowPlayingTrack?.playing && nowPlayingTrack.track && nowPlayingTrack.artist}
-							{@const safeNowUrl = sanitizeHttpUrl(nowPlayingTrack.url)}
-							{@const safeNowCover = sanitizeHttpUrl(nowPlayingTrack.cover_url, '')}
+						{#if activeProfilePreview}
+							{@const liveItem = activeProfilePreview.track}
+							{@const safeNowUrl = sanitizeHttpUrl(liveItem.url)}
+							{@const safeNowCover = sanitizeHttpUrl(liveItem.cover_url, '')}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<a
 								href={safeNowUrl}
@@ -493,6 +743,16 @@ if (allowed) {
 										alt=""
 										class="h-5 w-5 shrink-0 rounded-full object-cover"
 									/>
+								{:else}
+									<span
+										aria-hidden="true"
+										class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] {previewTheme ===
+										'dark'
+											? 'bg-[var(--fs-accent)]/20 text-[var(--fs-accent)]'
+											: 'bg-teal-600/15 text-teal-700'}"
+									>
+										♫
+									</span>
 								{/if}
 								<span class="truncate">
 									<span
@@ -502,17 +762,20 @@ if (allowed) {
 									>
 										Listening now ·
 									</span>
-									<strong class="font-semibold">{nowPlayingTrack.artist}</strong>
+									<strong class="font-semibold">{liveItem.artist}</strong>
 									<span class="opacity-65"> · </span>
-									<span>{nowPlayingTrack.track}</span>
+									<span>{liveItem.track}</span>
 								</span>
 							</a>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						{:else}
-							<p class="fs-meta opacity-65">
-								{nowPlayingJson
-									? 'Not currently playing (pill stays hidden cleanly).'
-									: 'Run the live test above to preview profile data.'}
+							<p class="fs-meta opacity-75">
+								{#if nowPlayingResult}
+									Not currently playing (pill stays hidden cleanly). Enable
+									<strong>Preview live profile pill</strong> above to inspect the live badge style.
+								{:else}
+									Run the live test above to preview profile data.
+								{/if}
 							</p>
 						{/if}
 					</div>
@@ -546,6 +809,16 @@ if (allowed) {
 										alt=""
 										class="h-4 w-4 shrink-0 rounded-full object-cover"
 									/>
+								{:else}
+									<span
+										aria-hidden="true"
+										class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] {previewTheme ===
+										'dark'
+											? 'bg-[var(--fs-accent)]/20 text-[var(--fs-accent)]'
+											: 'bg-teal-600/15 text-teal-700'}"
+									>
+										♫
+									</span>
 								{/if}
 								<span class="truncate">
 									<span class="opacity-75">Listening to: </span>
@@ -556,8 +829,8 @@ if (allowed) {
 							</a>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						{:else}
-							<p class="fs-meta opacity-65">
-								{atJson
+							<p class="fs-meta opacity-75">
+								{atResult
 									? 'No public or unlisted scrobble within 5 minutes of timestamp (pill stays hidden).'
 									: 'Run the live test above to preview post-time matching.'}
 							</p>
@@ -567,31 +840,64 @@ if (allowed) {
 			</div>
 		</div>
 
-		{#if wellKnownJson || nowPlayingJson || atJson}
+		{#if wellKnownResult || nowPlayingResult || atResult}
 			<div class="mt-6 grid grid-cols-1 gap-4 border-t border-[var(--fs-line)] pt-6 lg:grid-cols-3">
 				<div class="min-w-0">
-					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">
-						/.well-known/fediscrobble
-					</h3>
+					<div class="flex items-center justify-between gap-2">
+						<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">
+							/.well-known/fediscrobble
+						</h3>
+						{#if wellKnownResult}
+							<span
+								class="fs-meta font-mono text-xs {wellKnownResult.ok
+									? 'text-[var(--fs-accent)]'
+									: 'text-[var(--fs-danger)]'}"
+							>
+								{wellKnownResult.status ?? 'ERR'} · {wellKnownResult.durationMs}ms
+							</span>
+						{/if}
+					</div>
 					<ScrollableCode
 						label="/.well-known/fediscrobble JSON response"
-						code={wellKnownJson ?? ''}
+						code={wellKnownResult?.jsonText ?? ''}
 						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
 					/>
 				</div>
 				<div class="min-w-0">
-					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/now-playing</h3>
+					<div class="flex items-center justify-between gap-2">
+						<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/now-playing</h3>
+						{#if nowPlayingResult}
+							<span
+								class="fs-meta font-mono text-xs {nowPlayingResult.ok
+									? 'text-[var(--fs-accent)]'
+									: 'text-[var(--fs-danger)]'}"
+							>
+								{nowPlayingResult.status ?? 'ERR'} · {nowPlayingResult.durationMs}ms
+							</span>
+						{/if}
+					</div>
 					<ScrollableCode
 						label="/now-playing JSON response"
-						code={nowPlayingJson ?? ''}
+						code={nowPlayingResult?.jsonText ?? ''}
 						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
 					/>
 				</div>
 				<div class="min-w-0">
-					<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/at?ts=...</h3>
+					<div class="flex items-center justify-between gap-2">
+						<h3 class="fs-meta font-mono font-semibold text-[var(--fs-accent)]">/at?ts=...</h3>
+						{#if atResult}
+							<span
+								class="fs-meta font-mono text-xs {atResult.ok
+									? 'text-[var(--fs-accent)]'
+									: 'text-[var(--fs-danger)]'}"
+							>
+								{atResult.status ?? 'ERR'} · {atResult.durationMs}ms
+							</span>
+						{/if}
+					</div>
 					<ScrollableCode
 						label="/at JSON response"
-						code={atJson ?? ''}
+						code={atResult?.jsonText ?? ''}
 						class="mt-2 max-h-56 overflow-auto rounded-lg p-3"
 					/>
 				</div>

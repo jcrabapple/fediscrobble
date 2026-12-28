@@ -390,11 +390,26 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		expect(sanitized?.url).toBe('https://music.example.org/users/alice');
 	});
 
-	it('keeps static/sdk/fediscrobble-pill.js exports in parity with packages/fediscrobble-pill/index.ts', async () => {
+	it('keeps hosted fediscrobble-pill.js exports in parity with packages/fediscrobble-pill/index.ts and serves CORS headers', async () => {
 		const tsMod = await import('../../../packages/fediscrobble-pill/index');
-		const jsUrl = new URL('../../../static/sdk/fediscrobble-pill.js', import.meta.url).href;
+		const jsUrl = new URL(
+			'../../../packages/fediscrobble-pill/dist/fediscrobble-pill.js',
+			import.meta.url
+		).href;
 		const jsMod = (await import(/* @vite-ignore */ jsUrl)) as Record<string, unknown>;
 		expect(Object.keys(jsMod).sort()).toEqual(Object.keys(tsMod).sort());
+
+		const sdkRoute = await import('../../routes/sdk/fediscrobble-pill.js/+server');
+		const res = await sdkRoute.GET({} as never);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('access-control-allow-origin')).toBe('*');
+		expect(res.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+		expect(res.headers.get('content-type')).toContain('text/javascript');
+		expect(await res.text()).toContain('registerFediScrobblePillElement');
+
+		const preflight = await sdkRoute.OPTIONS({} as never);
+		expect(preflight.status).toBe(204);
+		expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
 	});
 
 	it('renders <fediscrobble-pill> live and post-time anchors without aria-label so visible text provides the accessible name', async () => {
