@@ -5,6 +5,7 @@ import { renderAsync } from '@resvg/resvg-js';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, releases, scrobbles } from './db/schema';
+import { queueMissingArtworkLookups } from './metadata';
 import {
 	getStatsPeriodAltLabel,
 	getStatsPeriodSince,
@@ -190,10 +191,14 @@ function detectSatoriSupportedMime(buf: Buffer): string | null {
 
 async function downloadCoverAsDataUri(rawUrl: string): Promise<string | null> {
 	try {
-		const res = await safePublicFetch(rawUrl, {
-			headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)' },
-			signal: AbortSignal.timeout(5000)
-		});
+		const res = await safePublicFetch(
+			rawUrl,
+			{
+				headers: { 'User-Agent': 'FediScrobble/0.4.0 (https://fediscrobble.app)' },
+				signal: AbortSignal.timeout(8000)
+			},
+			5
+		);
 		if (!res.ok) return null;
 
 		const declaredLen = Number(res.headers.get('content-length') || '0');
@@ -319,6 +324,11 @@ export async function getTopAlbumsForCollage(
 		.groupBy(releases.id)
 		.orderBy(desc(sql`count(*)`))
 		.limit(size * size);
+
+	const missingReleaseIds = rows.filter((r) => !r.coverUrl).map((r) => r.releaseId);
+	if (missingReleaseIds.length > 0) {
+		queueMissingArtworkLookups(missingReleaseIds, size * size);
+	}
 
 	return rows.map((r) => ({
 		releaseId: r.releaseId,

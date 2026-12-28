@@ -11,9 +11,12 @@ import {
 } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import {
+	isReleaseArtworkEligible,
+	lookupTrackArtwork,
 	normalizeAlbumKey,
 	normalizeKeyPart,
 	normalizeTrackKey,
+	queueMissingArtworkLookups,
 	resolveReleaseArtwork
 } from './metadata';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
@@ -267,6 +270,7 @@ interface CachedRelease {
 	mbid: string | null;
 	coverUrl: string | null;
 	artworkCheckedAt: Date | null;
+	metadataJson: string | null;
 }
 
 interface NormalizedScrobbleInput {
@@ -444,7 +448,8 @@ function upsertReleaseSync(
 			cached.mbid = cleanMbid;
 			populatedMbid = true;
 		}
-		const shouldResolveArtwork = !cached.coverUrl && (!cached.artworkCheckedAt || populatedMbid);
+		const shouldResolveArtwork =
+			!cached.coverUrl && (populatedMbid || isReleaseArtworkEligible(cached));
 		return {
 			id: cached.id,
 			coverUrl: cached.coverUrl,
@@ -483,11 +488,12 @@ function upsertReleaseSync(
 			id: existing.id,
 			mbid: finalMbid,
 			coverUrl,
-			artworkCheckedAt: existing.artworkCheckedAt ?? null
+			artworkCheckedAt: existing.artworkCheckedAt ?? null,
+			metadataJson: existing.metadataJson ?? null
 		});
 	}
 
-	const shouldResolveArtwork = !coverUrl && (!existing.artworkCheckedAt || populatedMbid);
+	const shouldResolveArtwork = !coverUrl && (populatedMbid || isReleaseArtworkEligible(existing));
 
 	return {
 		id: existing.id,
@@ -650,6 +656,25 @@ export async function updateNowPlaying(
 				expiresAt
 			}
 		});
+
+	if (!albumName && !coverUrl && process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH !== '1') {
+		void lookupTrackArtwork(artistName, trackName)
+			.then(async (trackCoverUrl) => {
+				if (!trackCoverUrl) return;
+				await db
+					.update(nowPlaying)
+					.set({ coverUrl: trackCoverUrl })
+					.where(
+						and(
+							eq(nowPlaying.actorId, actorId),
+							isNull(nowPlaying.coverUrl),
+							eq(nowPlaying.artistName, artistName),
+							eq(nowPlaying.trackName, trackName)
+						)
+					);
+			})
+			.catch(() => {});
+	}
 }
 
 export async function recordScrobble(
@@ -1233,9 +1258,20 @@ export async function getProfileStats(
 	const isJumpOldest = Boolean(options?.jumpOldest) && maxTs === null && minTs === null;
 	const isAscending = isForwardFromMinTs || isJumpOldest;
 
-	const [current] = await db
-		.select()
+	const [currentRow] = await db
+		.select({
+			actorId: nowPlaying.actorId,
+			releaseId: nowPlaying.releaseId,
+			trackName: nowPlaying.trackName,
+			artistName: nowPlaying.artistName,
+			albumName: nowPlaying.albumName,
+			coverUrl: nowPlaying.coverUrl,
+			releaseCoverUrl: releases.coverUrl,
+			visibility: nowPlaying.visibility,
+			expiresAt: nowPlaying.expiresAt
+		})
 		.from(nowPlaying)
+		.leftJoin(releases, eq(nowPlaying.releaseId, releases.id))
 		.where(
 			and(
 				eq(nowPlaying.actorId, actorId),
@@ -1244,6 +1280,19 @@ export async function getProfileStats(
 			)
 		)
 		.limit(1);
+
+	const current = currentRow
+		? {
+				actorId: currentRow.actorId,
+				releaseId: currentRow.releaseId,
+				trackName: currentRow.trackName,
+				artistName: currentRow.artistName,
+				albumName: currentRow.albumName,
+				coverUrl: currentRow.coverUrl ?? currentRow.releaseCoverUrl ?? null,
+				visibility: currentRow.visibility,
+				expiresAt: currentRow.expiresAt
+			}
+		: null;
 
 	const [rawRecent, bounds] = await Promise.all([
 		db
@@ -1368,6 +1417,20 @@ export async function getProfileStats(
 			.where(visibilityClause)
 			.then((rows) => rows[0])
 	]);
+
+	const missingReleaseIds: string[] = [];
+	if (current?.releaseId && !current.coverUrl) {
+		missingReleaseIds.push(current.releaseId);
+	}
+	for (const album of topAlbums) {
+		if (!album.coverUrl) missingReleaseIds.push(album.releaseId);
+	}
+	for (const item of recent) {
+		if (item.releaseId && !item.coverUrl) missingReleaseIds.push(item.releaseId);
+	}
+	if (missingReleaseIds.length > 0) {
+		queueMissingArtworkLookups(missingReleaseIds, 5);
+	}
 
 	return {
 		nowPlaying: current ?? null,

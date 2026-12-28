@@ -4,6 +4,7 @@ import { actors, localAccounts } from './db/schema';
 import { runAtProtoInboundSyncPass } from './atproto';
 import { generateAlbumCollage, type CollageGridSize } from './collage';
 import { publishCollageToFediverse } from './federation';
+import { runArtworkBackfillPass } from './metadata';
 
 export interface WeeklyDigestPrefs {
 	enabled: boolean;
@@ -246,13 +247,19 @@ async function executeWeeklyDigestPass(options?: {
 }
 
 const SCHEDULER_GLOBAL_KEY = '__fediscrobbleSchedulerTimer' as const;
+const ARTWORK_BACKFILL_INTERVAL_KEY = '__fediscrobbleArtworkBackfillTimer' as const;
+const ARTWORK_BACKFILL_STARTUP_KEY = '__fediscrobbleArtworkBackfillStartup' as const;
+const ARTWORK_BACKFILL_INTERVAL_MS = 5 * 60 * 1000;
+const ARTWORK_BACKFILL_STARTUP_DELAY_MS = 10 * 1000;
+
 type GlobalWithScheduler = typeof globalThis & {
 	[SCHEDULER_GLOBAL_KEY]?: ReturnType<typeof setInterval>;
+	[ARTWORK_BACKFILL_INTERVAL_KEY]?: ReturnType<typeof setInterval>;
+	[ARTWORK_BACKFILL_STARTUP_KEY]?: ReturnType<typeof setTimeout>;
 };
 
 export function startWeeklyDigestScheduler() {
 	const g = globalThis as GlobalWithScheduler;
-	if (g[SCHEDULER_GLOBAL_KEY]) return;
 	if (
 		process.env.NODE_ENV === 'test' ||
 		process.env.VITEST === 'true' ||
@@ -261,27 +268,48 @@ export function startWeeklyDigestScheduler() {
 		return;
 	}
 
-	// Check every 30 minutes whether any opt-in users are due for their weekly digest or ATProto sync
-	const timer = setInterval(
-		() => {
-			void runWeeklyDigestPass().catch((err) => {
-				console.error('[scheduler] Weekly digest pass error:', err);
+	if (!g[SCHEDULER_GLOBAL_KEY]) {
+		// Check every 30 minutes whether any opt-in users are due for their weekly digest or ATProto sync
+		const timer = setInterval(
+			() => {
+				void runWeeklyDigestPass().catch((err) => {
+					console.error('[scheduler] Weekly digest pass error:', err);
+				});
+				if (!atprotoSyncInFlight) {
+					atprotoSyncInFlight = true;
+					void runAtProtoInboundSyncPass()
+						.catch((err) => {
+							console.error('[scheduler] ATProto inbound sync error:', err);
+						})
+						.finally(() => {
+							atprotoSyncInFlight = false;
+						});
+				}
+			},
+			30 * 60 * 1000
+		);
+		timer.unref();
+		g[SCHEDULER_GLOBAL_KEY] = timer;
+	}
+
+	if (process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH !== '1' && !g[ARTWORK_BACKFILL_INTERVAL_KEY]) {
+		const triggerArtworkBackfill = () => {
+			void runArtworkBackfillPass({ limit: 12 }).catch((err) => {
+				console.error('[scheduler] Artwork backfill pass error:', err);
 			});
-			if (!atprotoSyncInFlight) {
-				atprotoSyncInFlight = true;
-				void runAtProtoInboundSyncPass()
-					.catch((err) => {
-						console.error('[scheduler] ATProto inbound sync error:', err);
-					})
-					.finally(() => {
-						atprotoSyncInFlight = false;
-					});
-			}
-		},
-		30 * 60 * 1000
-	);
-	timer.unref();
-	g[SCHEDULER_GLOBAL_KEY] = timer;
+		};
+
+		const startupTimer = setTimeout(() => {
+			delete g[ARTWORK_BACKFILL_STARTUP_KEY];
+			triggerArtworkBackfill();
+		}, ARTWORK_BACKFILL_STARTUP_DELAY_MS);
+		startupTimer.unref();
+		g[ARTWORK_BACKFILL_STARTUP_KEY] = startupTimer;
+
+		const artworkTimer = setInterval(triggerArtworkBackfill, ARTWORK_BACKFILL_INTERVAL_MS);
+		artworkTimer.unref();
+		g[ARTWORK_BACKFILL_INTERVAL_KEY] = artworkTimer;
+	}
 }
 
 export function stopWeeklyDigestScheduler(): void {
@@ -290,5 +318,15 @@ export function stopWeeklyDigestScheduler(): void {
 	if (timer) {
 		clearInterval(timer);
 		delete g[SCHEDULER_GLOBAL_KEY];
+	}
+	const startupTimer = g[ARTWORK_BACKFILL_STARTUP_KEY];
+	if (startupTimer) {
+		clearTimeout(startupTimer);
+		delete g[ARTWORK_BACKFILL_STARTUP_KEY];
+	}
+	const artworkTimer = g[ARTWORK_BACKFILL_INTERVAL_KEY];
+	if (artworkTimer) {
+		clearInterval(artworkTimer);
+		delete g[ARTWORK_BACKFILL_INTERVAL_KEY];
 	}
 }

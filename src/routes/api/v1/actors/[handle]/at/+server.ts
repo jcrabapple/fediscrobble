@@ -107,8 +107,15 @@ async function resolveMatchesForTimestamps(
 			.limit(MAX_CANDIDATE_SCROBBLES),
 		hasRecentQuery
 			? db
-					.select()
+					.select({
+						trackName: nowPlaying.trackName,
+						artistName: nowPlaying.artistName,
+						albumName: nowPlaying.albumName,
+						coverUrl: nowPlaying.coverUrl,
+						releaseCoverUrl: releases.coverUrl
+					})
 					.from(nowPlaying)
+					.leftJoin(releases, eq(nowPlaying.releaseId, releases.id))
 					.where(
 						and(
 							eq(nowPlaying.actorId, actorId),
@@ -161,7 +168,7 @@ async function resolveMatchesForTimestamps(
 				track: currentNowPlaying.trackName,
 				artist: currentNowPlaying.artistName,
 				album: currentNowPlaying.albumName,
-				cover_url: currentNowPlaying.coverUrl,
+				cover_url: currentNowPlaying.coverUrl ?? currentNowPlaying.releaseCoverUrl ?? null,
 				listened_at: null,
 				delta_seconds: Math.round(Math.abs(nowMs - targetMs) / 1000)
 			});

@@ -8,6 +8,7 @@ import {
 	releases,
 	scrobbles
 } from './db/schema';
+import { queueMissingArtworkLookups } from './metadata';
 
 export type ViewerFollowState = 'accepted' | 'pending' | null;
 
@@ -53,7 +54,7 @@ export async function isAcceptedFollower(
 export async function getGlobalDiscovery() {
 	const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-	const justPlayed = await db
+	const justPlayedRows = await db
 		.select({
 			id: scrobbles.id,
 			trackName: scrobbles.trackName,
@@ -65,6 +66,7 @@ export async function getGlobalDiscovery() {
 			actorAvatarUrl: actors.avatarUrl,
 			actorUri: actors.uri,
 			isLocal: actors.isLocal,
+			releaseId: scrobbles.releaseId,
 			coverUrl: releases.coverUrl
 		})
 		.from(scrobbles)
@@ -73,6 +75,20 @@ export async function getGlobalDiscovery() {
 		.where(eq(scrobbles.visibility, 'public'))
 		.orderBy(desc(scrobbles.listenedAt))
 		.limit(20);
+
+	const justPlayed = justPlayedRows.map((row) => ({
+		id: row.id,
+		trackName: row.trackName,
+		artistName: row.artistName,
+		albumName: row.albumName,
+		listenedAt: row.listenedAt,
+		actorHandle: row.actorHandle,
+		actorDisplayName: row.actorDisplayName,
+		actorAvatarUrl: row.actorAvatarUrl,
+		actorUri: row.actorUri,
+		isLocal: row.isLocal,
+		coverUrl: row.coverUrl
+	}));
 
 	const weeklyClause = and(eq(scrobbles.visibility, 'public'), gte(scrobbles.listenedAt, weekAgo));
 
@@ -139,6 +155,17 @@ export async function getGlobalDiscovery() {
 		.orderBy(desc(sql`count(*)`))
 		.limit(6);
 
+	const missingReleaseIds: string[] = [];
+	for (const album of topAlbums) {
+		if (!album.coverUrl) missingReleaseIds.push(album.releaseId);
+	}
+	for (const play of justPlayedRows) {
+		if (play.releaseId && !play.coverUrl) missingReleaseIds.push(play.releaseId);
+	}
+	if (missingReleaseIds.length > 0) {
+		queueMissingArtworkLookups(missingReleaseIds, 5);
+	}
+
 	return {
 		justPlayed,
 		weeklySummary: {
@@ -175,7 +202,7 @@ export async function getFriendsFeed(viewerActorId: string) {
 
 	const roomActorIds = [viewerActorId, ...acceptedTargetIds];
 
-	const listeningRoom = await db
+	const listeningRoomRows = await db
 		.select({
 			actorId: actors.id,
 			handle: actors.handle,
@@ -187,11 +214,18 @@ export async function getFriendsFeed(viewerActorId: string) {
 			artistName: nowPlaying.artistName,
 			albumName: nowPlaying.albumName,
 			coverUrl: nowPlaying.coverUrl,
+			releaseCoverUrl: releases.coverUrl,
 			expiresAt: nowPlaying.expiresAt
 		})
 		.from(nowPlaying)
 		.innerJoin(actors, eq(nowPlaying.actorId, actors.id))
+		.leftJoin(releases, eq(nowPlaying.releaseId, releases.id))
 		.where(and(inArray(nowPlaying.actorId, roomActorIds), gte(nowPlaying.expiresAt, now)));
+
+	const listeningRoom = listeningRoomRows.map(({ releaseCoverUrl, coverUrl, ...rest }) => ({
+		...rest,
+		coverUrl: coverUrl ?? releaseCoverUrl ?? null
+	}));
 
 	const recentPlays =
 		acceptedTargetIds.length === 0

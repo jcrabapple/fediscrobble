@@ -24,8 +24,16 @@ export const GET: RequestHandler = async ({ params, url }) => {
 
 	const now = new Date();
 	const [current] = await db
-		.select()
+		.select({
+			trackName: nowPlaying.trackName,
+			artistName: nowPlaying.artistName,
+			albumName: nowPlaying.albumName,
+			coverUrl: nowPlaying.coverUrl,
+			releaseCoverUrl: releases.coverUrl,
+			expiresAt: nowPlaying.expiresAt
+		})
 		.from(nowPlaying)
+		.leftJoin(releases, eq(nowPlaying.releaseId, releases.id))
 		.where(
 			and(
 				eq(nowPlaying.actorId, resolved.actor.id),
@@ -47,7 +55,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
 				track: current.trackName,
 				artist: current.artistName,
 				album: current.albumName,
-				cover_url: current.coverUrl,
+				cover_url: current.coverUrl ?? current.releaseCoverUrl ?? null,
 				started_at: null,
 				expires_at: current.expiresAt.toISOString(),
 				url: profileUrl
