@@ -130,10 +130,17 @@ export function ruleRowToDto(row: typeof editRules.$inferSelect): EditRuleDto {
 	};
 }
 
+const MAX_WILDCARD_QUANTIFIERS = 3;
+const MAX_REPEATING_QUANTIFIERS = 3;
+const MAX_TOTAL_QUANTIFIERS = 5;
+const MAX_CONSECUTIVE_REPEATING = 2;
+const MAX_ALTERNATIONS = 8;
+const MAX_BRACE_REPEAT = 50;
+
 function parseQuantifierAt(
 	pattern: string,
 	idx: number
-): { kind: 'repeating' | 'optional'; endIdx: number } | null {
+): { kind: 'repeating' | 'optional' | 'fixed'; count?: number; endIdx: number } | null {
 	const ch = pattern[idx];
 	if (ch === '*' || ch === '+') {
 		const lazy = pattern[idx + 1] === '?' ? 1 : 0;
@@ -149,19 +156,170 @@ function parseQuantifierAt(
 		const min = Number(match[1]);
 		const hasComma = match[2] !== undefined;
 		const maxStr = match[2];
-		const isRepeating = hasComma ? maxStr === '' || Number(maxStr) > 1 : min > 1;
+		if (
+			min > MAX_BRACE_REPEAT ||
+			(maxStr !== undefined && maxStr !== '' && Number(maxStr) > MAX_BRACE_REPEAT)
+		) {
+			throw new EditRuleError(
+				`This pattern can take too long to evaluate. Limit brace repetitions to ${MAX_BRACE_REPEAT} or fewer.`,
+				400
+			);
+		}
 		const endBase = idx + match[0].length - 1;
 		const lazy = pattern[endBase + 1] === '?' ? 1 : 0;
-		return { kind: isRepeating ? 'repeating' : 'optional', endIdx: endBase + lazy };
+		if (!hasComma) {
+			return { kind: 'fixed', count: min, endIdx: endBase + lazy };
+		}
+		if (maxStr !== '' && Number(maxStr) < min) {
+			throw new EditRuleError('Invalid quantifier range in regex pattern.', 400);
+		}
+		if (maxStr !== '' && Number(maxStr) === min) {
+			return { kind: 'fixed', count: min, endIdx: endBase + lazy };
+		}
+		if (min === 0 && maxStr === '1') {
+			return { kind: 'optional', endIdx: endBase + lazy };
+		}
+		return { kind: 'repeating', endIdx: endBase + lazy };
 	}
 	return null;
 }
 
+function isWildcardCharClass(body: string): boolean {
+	if (body.startsWith('^')) {
+		return true;
+	}
+	let hasLowerS = false;
+	let hasUpperS = false;
+	let hasLowerD = false;
+	let hasUpperD = false;
+	let hasLowerW = false;
+	let hasUpperW = false;
+	let hasLowerP = false;
+	let hasUpperP = false;
+	let hasAnyProp = false;
+
+	type ClassToken = { type: 'char'; cp: number; isUnescapedDash?: boolean } | { type: 'other' };
+	const tokens: ClassToken[] = [];
+
+	for (let j = 0; j < body.length; j += 1) {
+		const c = body[j];
+		if (c === '\\') {
+			const next = body[j + 1];
+			if (next === undefined) break;
+			if (next === 's') {
+				hasLowerS = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if (next === 'S') {
+				hasUpperS = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if (next === 'd') {
+				hasLowerD = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if (next === 'D') {
+				hasUpperD = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if (next === 'w') {
+				hasLowerW = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if (next === 'W') {
+				hasUpperW = true;
+				tokens.push({ type: 'other' });
+				j += 1;
+			} else if ((next === 'p' || next === 'P') && body[j + 2] === '{') {
+				const closeBrace = body.indexOf('}', j + 3);
+				if (closeBrace !== -1) {
+					const prop = body.slice(j + 3, closeBrace);
+					if (next === 'P') hasUpperP = true;
+					else hasLowerP = true;
+					if (prop === 'Any' || prop === 'Assigned') hasAnyProp = true;
+					j = closeBrace;
+				} else {
+					j += 1;
+				}
+				tokens.push({ type: 'other' });
+			} else if (next === 'x' && /^[0-9a-fA-F]{2}/.test(body.slice(j + 2, j + 4))) {
+				tokens.push({ type: 'char', cp: Number.parseInt(body.slice(j + 2, j + 4), 16) });
+				j += 3;
+			} else if (next === 'u') {
+				const braceMatch =
+					body[j + 2] === '{' ? /^\{([0-9a-fA-F]+)\}/.exec(body.slice(j + 2)) : null;
+				if (braceMatch) {
+					tokens.push({ type: 'char', cp: Number.parseInt(braceMatch[1], 16) });
+					j += 1 + braceMatch[0].length;
+				} else if (/^[0-9a-fA-F]{4}/.test(body.slice(j + 2, j + 6))) {
+					tokens.push({ type: 'char', cp: Number.parseInt(body.slice(j + 2, j + 6), 16) });
+					j += 5;
+				} else {
+					tokens.push({ type: 'other' });
+					j += 1;
+				}
+			} else if (next === '0') {
+				tokens.push({ type: 'char', cp: 0 });
+				j += 1;
+			} else if (next === 't') {
+				tokens.push({ type: 'char', cp: 9 });
+				j += 1;
+			} else if (next === 'n') {
+				tokens.push({ type: 'char', cp: 10 });
+				j += 1;
+			} else if (next === 'r') {
+				tokens.push({ type: 'char', cp: 13 });
+				j += 1;
+			} else {
+				tokens.push({ type: 'char', cp: next.codePointAt(0) ?? 0 });
+				j += 1;
+			}
+			continue;
+		}
+		const cp = body.codePointAt(j) ?? 0;
+		tokens.push({ type: 'char', cp, isUnescapedDash: c === '-' });
+		if (cp > 0xffff) {
+			j += 1;
+		}
+	}
+
+	if (
+		(hasLowerS && hasUpperS) ||
+		(hasLowerD && hasUpperD) ||
+		(hasLowerW && hasUpperW) ||
+		(hasLowerP && hasUpperP) ||
+		hasUpperP ||
+		hasAnyProp
+	) {
+		return true;
+	}
+
+	for (let k = 0; k + 2 < tokens.length; k += 1) {
+		const startTok = tokens[k];
+		const dashTok = tokens[k + 1];
+		const endTok = tokens[k + 2];
+		if (
+			startTok.type === 'char' &&
+			dashTok.type === 'char' &&
+			dashTok.isUnescapedDash &&
+			endTok.type === 'char'
+		) {
+			if (endTok.cp - startTok.cp >= 64) {
+				return true;
+			}
+			k += 2;
+		}
+	}
+
+	return false;
+}
+
 /**
  * Static ReDoS validator: rejects >200 chars, backreferences, lookbehinds,
- * nested quantifiers (e.g. `(a+)+`, `(a?)+`), quantified alternation/optional groups
- * (e.g. `(a|aa)+b`, `(a|a?)*b`), consecutive/excessive wildcards (e.g. `.*.*.*x`),
- * and invalid regex syntax BEFORE `new RegExp()` is ever invoked on untrusted patterns.
+ * nested quantifiers (e.g. `(a+)+`, `(a+)?`, `(a?)+`), quantified alternation/optional groups
+ * (e.g. `(a|aa)+b`, `(a|a?)*b`), consecutive/excessive wildcards and wildcard-equivalent char
+ * classes (e.g. `.*.*.*x`, `[\s\S]*a[\s\S]*b[\s\S]*c[\s\S]*x`), whole-pattern quantifier/alternation
+ * storms (`a?`x30, `(?:a|a)`x15), and invalid regex syntax BEFORE `new RegExp()` is ever invoked.
  */
 export function validateSafeRegexPattern(
 	rawPattern: string,
@@ -187,39 +345,106 @@ export function validateSafeRegexPattern(
 	}
 
 	// Scan pattern structurally for lookbehinds, backreferences, nested quantifiers,
-	// quantified alternation/optional branches, and wildcard backtracking traps.
+	// quantified alternation/optional branches, wildcard/class traps, and quantifier budgets.
 	interface GroupFrame {
+		isLookaround: boolean;
 		hasInnerQuantifier: boolean;
 		hasAlternation: boolean;
 		hasEmptyAlt: boolean;
 		lastBranchStartedAt: number;
 		lastTokenWasQuantifiable: boolean;
-		consecutiveQuantifiedAtoms: number;
+		consecutiveRepeating: number;
 		lastAtomWasWildcardQuantifier: boolean;
+		atomCount: number;
+		singleWildcardAtom: boolean;
+		seenSeparator: boolean;
+		leadingRepeating: number;
+		startsWithWildcardQuantifier: boolean;
 	}
 
-	const stack: GroupFrame[] = [
-		{
-			hasInnerQuantifier: false,
-			hasAlternation: false,
-			hasEmptyAlt: false,
-			lastBranchStartedAt: 0,
-			lastTokenWasQuantifiable: false,
-			consecutiveQuantifiedAtoms: 0,
-			lastAtomWasWildcardQuantifier: false
-		}
-	];
-	let inCharClass = false;
+	const makeFrame = (lastBranchStartedAt: number, isLookaround = false): GroupFrame => ({
+		isLookaround,
+		hasInnerQuantifier: false,
+		hasAlternation: false,
+		hasEmptyAlt: false,
+		lastBranchStartedAt,
+		lastTokenWasQuantifiable: false,
+		consecutiveRepeating: 0,
+		lastAtomWasWildcardQuantifier: false,
+		atomCount: 0,
+		singleWildcardAtom: false,
+		seenSeparator: false,
+		leadingRepeating: 0,
+		startsWithWildcardQuantifier: false
+	});
+
+	const stack: GroupFrame[] = [makeFrame(0)];
 	let lastAtomWasWildcard = false;
 	let wildcardQuantifierCount = 0;
+	let repeatingQuantifierCount = 0;
+	let totalQuantifierCount = 0;
+	let alternationCount = 0;
 	const namedGroups: string[] = [];
 
 	const top = () => stack[stack.length - 1];
-	const resetStreakIfUnrepeated = (nextIdx: number) => {
+	const resetStreakIfFixedOrUnquantified = (nextIdx: number) => {
 		const nextQ = parseQuantifierAt(pattern, nextIdx);
-		if (!nextQ || nextQ.kind !== 'repeating') {
-			top().consecutiveQuantifiedAtoms = 0;
+		if (!nextQ || nextQ.kind === 'fixed') {
+			top().consecutiveRepeating = 0;
 			top().lastAtomWasWildcardQuantifier = false;
+			if (!nextQ || (nextQ.count ?? 0) > 0) {
+				top().seenSeparator = true;
+			}
+		}
+	};
+
+	const recordQuantifier = (qKind: 'repeating' | 'optional', isWildcardAtom: boolean) => {
+		totalQuantifierCount += 1;
+		if (totalQuantifierCount > MAX_TOTAL_QUANTIFIERS) {
+			throw new EditRuleError(
+				`This pattern can take too long to evaluate. Limit quantified expressions to at most ${MAX_TOTAL_QUANTIFIERS}.`,
+				400
+			);
+		}
+		if (qKind === 'repeating') {
+			repeatingQuantifierCount += 1;
+			if (repeatingQuantifierCount > MAX_REPEATING_QUANTIFIERS) {
+				throw new EditRuleError(
+					`This pattern can take too long to evaluate. Limit repeating quantifiers (*, +, {m,}) to at most ${MAX_REPEATING_QUANTIFIERS}.`,
+					400
+				);
+			}
+			if (isWildcardAtom) {
+				wildcardQuantifierCount += 1;
+				if (top().lastAtomWasWildcardQuantifier) {
+					throw new EditRuleError(
+						'This pattern can take too long to evaluate. Remove consecutive wildcard quantifiers such as .*.*.',
+						400
+					);
+				}
+				if (wildcardQuantifierCount > MAX_WILDCARD_QUANTIFIERS) {
+					throw new EditRuleError(
+						`This pattern can take too long to evaluate. Limit wildcard quantifiers (.* / [\\s\\S]*) to at most ${MAX_WILDCARD_QUANTIFIERS}.`,
+						400
+					);
+				}
+				top().lastAtomWasWildcardQuantifier = true;
+			} else {
+				top().lastAtomWasWildcardQuantifier = false;
+			}
+			top().consecutiveRepeating += 1;
+			if (top().consecutiveRepeating > MAX_CONSECUTIVE_REPEATING) {
+				throw new EditRuleError(
+					'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+					400
+				);
+			}
+			if (!top().seenSeparator) {
+				top().leadingRepeating += 1;
+				if (top().leadingRepeating === 1 && isWildcardAtom) {
+					top().startsWithWildcardQuantifier = true;
+				}
+			}
 		}
 	};
 
@@ -231,33 +456,76 @@ export function validateSafeRegexPattern(
 			if (next === undefined) {
 				throw new EditRuleError('Trailing backslash in regex pattern.', 400);
 			}
-			if (!inCharClass && /^[1-9]$/.test(next)) {
+			if (/^[1-9]$/.test(next)) {
 				throw new EditRuleError('Backreferences (\\1-\\9) are not allowed for safety.', 400);
 			}
-			if (!inCharClass && next === 'k' && pattern[i + 2] === '<') {
+			if (next === 'k' && pattern[i + 2] === '<') {
 				throw new EditRuleError('Named backreferences (\\k<...>) are not allowed for safety.', 400);
 			}
-			top().lastTokenWasQuantifiable = !inCharClass;
-			if (!inCharClass) {
+			if (next === 'b' || next === 'B') {
+				top().lastTokenWasQuantifiable = false;
 				lastAtomWasWildcard = false;
-				resetStreakIfUnrepeated(i + 2);
+				i += 1;
+				continue;
 			}
-			i += 1;
-			continue;
-		}
-
-		if (inCharClass) {
-			if (ch === ']') {
-				inCharClass = false;
-				top().lastTokenWasQuantifiable = true;
-				lastAtomWasWildcard = false;
-				resetStreakIfUnrepeated(i + 1);
+			let escapeEnd = i + 1;
+			let escapeWildcard = false;
+			if ((next === 'p' || next === 'P') && pattern[i + 2] === '{') {
+				const closeBrace = pattern.indexOf('}', i + 3);
+				if (closeBrace !== -1) {
+					const prop = pattern.slice(i + 3, closeBrace);
+					escapeWildcard = next === 'P' || prop === 'Any' || prop === 'Assigned';
+					escapeEnd = closeBrace;
+				}
+			} else if (next === 'x' && /^[0-9a-fA-F]{2}/.test(pattern.slice(i + 2, i + 4))) {
+				escapeEnd = i + 3;
+			} else if (next === 'u') {
+				const braceMatch =
+					pattern[i + 2] === '{' ? /^\{([0-9a-fA-F]+)\}/.exec(pattern.slice(i + 2)) : null;
+				if (braceMatch) {
+					escapeEnd = i + 1 + braceMatch[0].length;
+				} else if (/^[0-9a-fA-F]{4}/.test(pattern.slice(i + 2, i + 6))) {
+					escapeEnd = i + 5;
+				}
 			}
+			top().lastTokenWasQuantifiable = true;
+			lastAtomWasWildcard = escapeWildcard;
+			top().atomCount += 1;
+			top().singleWildcardAtom = escapeWildcard && top().atomCount === 1 && !top().hasAlternation;
+			resetStreakIfFixedOrUnquantified(escapeEnd + 1);
+			i = escapeEnd;
 			continue;
 		}
 
 		if (ch === '[') {
-			inCharClass = true;
+			let closeIdx = -1;
+			for (let j = i + 1; j < pattern.length; j += 1) {
+				if (pattern[j] === '\\') {
+					if (j + 1 >= pattern.length) {
+						throw new EditRuleError('Trailing backslash in regex pattern.', 400);
+					}
+					j += 1;
+					continue;
+				}
+				if (pattern[j] === ']') {
+					closeIdx = j;
+					break;
+				}
+			}
+			if (closeIdx === -1) {
+				throw new EditRuleError('Unclosed character class in regex pattern.', 400);
+			}
+			const classWildcard = isWildcardCharClass(pattern.slice(i + 1, closeIdx));
+			top().lastTokenWasQuantifiable = true;
+			lastAtomWasWildcard = classWildcard;
+			top().atomCount += 1;
+			top().singleWildcardAtom = classWildcard && top().atomCount === 1 && !top().hasAlternation;
+			resetStreakIfFixedOrUnquantified(closeIdx + 1);
+			i = closeIdx;
+			continue;
+		}
+
+		if (ch === '^' || ch === '$') {
 			top().lastTokenWasQuantifiable = false;
 			lastAtomWasWildcard = false;
 			continue;
@@ -266,6 +534,7 @@ export function validateSafeRegexPattern(
 		if (ch === '(') {
 			lastAtomWasWildcard = false;
 			let groupStart = i + 1;
+			let isLookaround = false;
 			if (pattern[i + 1] === '?') {
 				if (pattern[i + 2] === '<' && (pattern[i + 3] === '=' || pattern[i + 3] === '!')) {
 					throw new EditRuleError('Lookbehind assertions (?<= / (?<!) are not allowed.', 400);
@@ -280,7 +549,11 @@ export function validateSafeRegexPattern(
 						i += 1;
 						groupStart = i + 1;
 					}
-				} else if (pattern[i + 2] === ':' || pattern[i + 2] === '=' || pattern[i + 2] === '!') {
+				} else if (pattern[i + 2] === '=' || pattern[i + 2] === '!') {
+					isLookaround = true;
+					i += 2;
+					groupStart = i + 1;
+				} else if (pattern[i + 2] === ':') {
 					i += 2;
 					groupStart = i + 1;
 				} else {
@@ -288,15 +561,7 @@ export function validateSafeRegexPattern(
 					groupStart = i + 1;
 				}
 			}
-			stack.push({
-				hasInnerQuantifier: false,
-				hasAlternation: false,
-				hasEmptyAlt: false,
-				lastBranchStartedAt: groupStart,
-				lastTokenWasQuantifiable: false,
-				consecutiveQuantifiedAtoms: 0,
-				lastAtomWasWildcardQuantifier: false
-			});
+			stack.push(makeFrame(groupStart, isLookaround));
 			continue;
 		}
 
@@ -310,6 +575,12 @@ export function validateSafeRegexPattern(
 			}
 			const q = parseQuantifierAt(pattern, i + 1);
 			if (q) {
+				if (closed.isLookaround && q.kind !== 'fixed') {
+					throw new EditRuleError(
+						'This pattern can take too long to evaluate. Remove quantifiers on lookaround assertions.',
+						400
+					);
+				}
 				if (q.kind === 'repeating') {
 					if (closed.hasInnerQuantifier) {
 						throw new EditRuleError(
@@ -329,30 +600,104 @@ export function validateSafeRegexPattern(
 							400
 						);
 					}
-					top().consecutiveQuantifiedAtoms += 1;
-					if (top().consecutiveQuantifiedAtoms >= 4) {
+					const groupSingleWildcard = !closed.hasInnerQuantifier && closed.singleWildcardAtom;
+					recordQuantifier('repeating', groupSingleWildcard);
+					top().hasInnerQuantifier = true;
+					top().atomCount += 1;
+					top().singleWildcardAtom = false;
+				} else if (q.kind === 'optional') {
+					if (closed.hasInnerQuantifier) {
 						throw new EditRuleError(
-							'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+							'This pattern can take too long to evaluate. Simplify optional groups containing quantified expressions such as (a+)?.',
 							400
 						);
 					}
-				} else {
 					if (closed.hasEmptyAlt) {
 						throw new EditRuleError(
 							'This pattern can take too long to evaluate. Remove empty alternatives inside optional groups.',
 							400
 						);
 					}
-					top().consecutiveQuantifiedAtoms = 0;
+					recordQuantifier('optional', false);
+					top().hasInnerQuantifier = true;
+					top().atomCount += 1;
+					top().singleWildcardAtom = false;
+				} else {
+					if ((q.count ?? 0) > 1) {
+						if (closed.hasInnerQuantifier) {
+							throw new EditRuleError(
+								'This pattern can take too long to evaluate. Simplify repeated groups such as (a+){2}.',
+								400
+							);
+						}
+						if (closed.hasAlternation) {
+							throw new EditRuleError(
+								'This pattern can take too long to evaluate. Remove alternation inside repeated groups such as (a|b){2}.',
+								400
+							);
+						}
+						if (closed.hasEmptyAlt) {
+							throw new EditRuleError(
+								'This pattern can take too long to evaluate. Remove empty alternatives inside repeated groups.',
+								400
+							);
+						}
+					}
+					if ((q.count ?? 0) > 0) {
+						top().consecutiveRepeating = 0;
+						top().lastAtomWasWildcardQuantifier = false;
+						top().seenSeparator = true;
+					}
+					top().atomCount += 1;
+					top().singleWildcardAtom = false;
 				}
-				top().hasInnerQuantifier = true;
-				top().lastAtomWasWildcardQuantifier = false;
 				top().lastTokenWasQuantifiable = false;
 				lastAtomWasWildcard = false;
 				i = q.endIdx;
 			} else {
-				top().consecutiveQuantifiedAtoms = 0;
-				top().lastAtomWasWildcardQuantifier = false;
+				top().atomCount += 1;
+				top().singleWildcardAtom =
+					!closed.isLookaround &&
+					!closed.hasInnerQuantifier &&
+					closed.singleWildcardAtom &&
+					top().atomCount === 1 &&
+					!top().hasAlternation;
+				if (!closed.isLookaround) {
+					if (top().lastAtomWasWildcardQuantifier && closed.startsWithWildcardQuantifier) {
+						throw new EditRuleError(
+							'This pattern can take too long to evaluate. Remove consecutive wildcard quantifiers such as .*.*.',
+							400
+						);
+					}
+					if (!closed.seenSeparator) {
+						top().consecutiveRepeating += closed.consecutiveRepeating;
+						if (top().consecutiveRepeating > MAX_CONSECUTIVE_REPEATING) {
+							throw new EditRuleError(
+								'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+								400
+							);
+						}
+						if (closed.consecutiveRepeating > 0) {
+							top().lastAtomWasWildcardQuantifier = closed.lastAtomWasWildcardQuantifier;
+						}
+						if (!top().seenSeparator) {
+							top().leadingRepeating += closed.leadingRepeating;
+							if (top().leadingRepeating === 1 && closed.startsWithWildcardQuantifier) {
+								top().startsWithWildcardQuantifier = true;
+							}
+						}
+					} else {
+						if (top().consecutiveRepeating + closed.leadingRepeating > MAX_CONSECUTIVE_REPEATING) {
+							throw new EditRuleError(
+								'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
+								400
+							);
+						}
+						top().consecutiveRepeating = closed.consecutiveRepeating;
+						top().lastAtomWasWildcardQuantifier = closed.lastAtomWasWildcardQuantifier;
+						top().seenSeparator = true;
+					}
+				}
 				top().lastTokenWasQuantifiable = true;
 				lastAtomWasWildcard = false;
 			}
@@ -362,18 +707,29 @@ export function validateSafeRegexPattern(
 			if (closed.hasAlternation) {
 				top().hasAlternation = true;
 			}
+			if (closed.hasEmptyAlt) {
+				top().hasEmptyAlt = true;
+			}
 			continue;
 		}
 
 		if (ch === '|') {
+			alternationCount += 1;
+			if (alternationCount > MAX_ALTERNATIONS) {
+				throw new EditRuleError(
+					`This pattern can take too long to evaluate. Limit alternation branches (|) to at most ${MAX_ALTERNATIONS}.`,
+					400
+				);
+			}
 			if (top().lastBranchStartedAt === i) {
 				top().hasEmptyAlt = true;
 			}
 			top().hasAlternation = true;
 			top().lastBranchStartedAt = i + 1;
 			top().lastTokenWasQuantifiable = false;
-			top().consecutiveQuantifiedAtoms = 0;
+			top().consecutiveRepeating = 0;
 			top().lastAtomWasWildcardQuantifier = false;
+			top().seenSeparator = true;
 			lastAtomWasWildcard = false;
 			continue;
 		}
@@ -382,42 +738,25 @@ export function validateSafeRegexPattern(
 			const q = parseQuantifierAt(pattern, i);
 			if (!q) {
 				top().lastTokenWasQuantifiable = true;
-				top().consecutiveQuantifiedAtoms = 0;
-				top().lastAtomWasWildcardQuantifier = false;
 				lastAtomWasWildcard = false;
+				top().atomCount += 1;
+				top().singleWildcardAtom = false;
+				resetStreakIfFixedOrUnquantified(i + 1);
+				continue;
+			}
+			if (q.kind === 'fixed') {
+				if ((q.count ?? 0) > 0) {
+					top().consecutiveRepeating = 0;
+					top().lastAtomWasWildcardQuantifier = false;
+					top().seenSeparator = true;
+				}
+				top().lastTokenWasQuantifiable = false;
+				lastAtomWasWildcard = false;
+				i = q.endIdx;
 				continue;
 			}
 			top().hasInnerQuantifier = true;
-			if (q.kind === 'repeating') {
-				if (lastAtomWasWildcard) {
-					wildcardQuantifierCount += 1;
-					if (top().lastAtomWasWildcardQuantifier) {
-						throw new EditRuleError(
-							'This pattern can take too long to evaluate. Remove consecutive wildcard quantifiers such as .*.*.',
-							400
-						);
-					}
-					if (wildcardQuantifierCount > 3) {
-						throw new EditRuleError(
-							'This pattern can take too long to evaluate. Limit wildcard quantifiers (.* / .+) to at most 3.',
-							400
-						);
-					}
-					top().lastAtomWasWildcardQuantifier = true;
-				} else {
-					top().lastAtomWasWildcardQuantifier = false;
-				}
-				top().consecutiveQuantifiedAtoms += 1;
-				if (top().consecutiveQuantifiedAtoms >= 4) {
-					throw new EditRuleError(
-						'This pattern can take too long to evaluate. Simplify consecutive repeated expressions.',
-						400
-					);
-				}
-			} else {
-				top().consecutiveQuantifiedAtoms = 0;
-				top().lastAtomWasWildcardQuantifier = false;
-			}
+			recordQuantifier(q.kind, lastAtomWasWildcard);
 			top().lastTokenWasQuantifiable = false;
 			lastAtomWasWildcard = false;
 			i = q.endIdx;
@@ -425,13 +764,13 @@ export function validateSafeRegexPattern(
 		}
 
 		top().lastTokenWasQuantifiable = true;
-		lastAtomWasWildcard = ch === '.';
-		resetStreakIfUnrepeated(i + 1);
+		const dotWildcard = ch === '.';
+		lastAtomWasWildcard = dotWildcard;
+		top().atomCount += 1;
+		top().singleWildcardAtom = dotWildcard && top().atomCount === 1 && !top().hasAlternation;
+		resetStreakIfFixedOrUnquantified(i + 1);
 	}
 
-	if (inCharClass) {
-		throw new EditRuleError('Unclosed character class in regex pattern.', 400);
-	}
 	if (stack.length !== 1) {
 		throw new EditRuleError('Unclosed parenthesis in regex pattern.', 400);
 	}

@@ -102,9 +102,30 @@ describe('ReDoS static validation', () => {
 				'(?:a|b)*',
 				'.*.*x',
 				'.*.*.*.*x',
-				'.*a.*a.*a.*a.*x'
+				'.*a.*a.*a.*a.*x',
+				'[\\s\\S]*a[\\s\\S]*b[\\s\\S]*c[\\s\\S]*x',
+				'[\\d\\D]*a[\\d\\D]*b[\\d\\D]*c[\\d\\D]*x',
+				'[\\w\\W]*a[\\w\\W]*b[\\w\\W]*c[\\w\\W]*x',
+				'[^x]*a[^x]*b[^x]*c[^x]*x',
+				'(a+)?',
+				'(a+)?(a+)?(a+)?(a+)?x',
+				'a?'.repeat(30) + 'x',
+				'(.)*a(.)*b(.)*c(.)*x',
+				'[a-z]*a[a-z]*b[a-z]*c[a-z]*x',
+				'(?:a|a)'.repeat(15) + 'x',
+				'a*a*a*x',
+				'(.*)(.*)x',
+				'[\\s\\S]*[\\s\\S]*x',
+				'[^x]*[^y]*x'
 			]) {
-				expect(() => validateSafeRegexPattern(bad), bad).toThrow(EditRuleError);
+				let caught: unknown;
+				try {
+					validateSafeRegexPattern(bad);
+				} catch (err) {
+					caught = err;
+				}
+				expect(caught, bad).toBeInstanceOf(EditRuleError);
+				expect((caught as EditRuleError).status, bad).toBe(400);
 			}
 			expect(regexpSpy).not.toHaveBeenCalled();
 		} finally {
@@ -114,6 +135,31 @@ describe('ReDoS static validation', () => {
 		// Optional single-pass groups and separated wildcards remain allowed
 		expect(() => validateSafeRegexPattern('\\s*\\(\\d{4}\\s+Remaster(?:ed)?\\)$')).not.toThrow();
 		expect(() => validateSafeRegexPattern('.*a.*')).not.toThrow();
+	});
+
+	it('enforces whole-pattern quantifier and wildcard-class budgets while allowing up to 3', () => {
+		const regexpSpy = vi.spyOn(globalThis, 'RegExp');
+		try {
+			for (const bad of [
+				'[\\s\\S]*a[\\s\\S]*b[\\s\\S]*c[\\s\\S]*d[\\s\\S]*x',
+				'(?:a)?(?:b)?(?:c)?(?:d)?(?:e)?(?:f)?'
+			]) {
+				let caught: unknown;
+				try {
+					validateSafeRegexPattern(bad);
+				} catch (err) {
+					caught = err;
+				}
+				expect(caught, bad).toBeInstanceOf(EditRuleError);
+				expect((caught as EditRuleError).status, bad).toBe(400);
+			}
+			expect(regexpSpy).not.toHaveBeenCalled();
+		} finally {
+			regexpSpy.mockRestore();
+		}
+
+		expect(() => validateSafeRegexPattern('[\\s\\S]*a[\\s\\S]*b[\\s\\S]*x')).not.toThrow();
+		expect(() => validateSafeRegexPattern('(?:a)?(?:b)?(?:c)?')).not.toThrow();
 	});
 });
 
@@ -424,6 +470,26 @@ describe('edit rule HTTP API', () => {
 		expect(badRes.status).toBe(400);
 		expect(((await badRes.json()) as { error: string }).error).toMatch(/too long to evaluate/);
 
+		for (const residualBad of [
+			'[\\s\\S]*a[\\s\\S]*b[\\s\\S]*c[\\s\\S]*x',
+			'(a+)?(a+)?(a+)?(a+)?x',
+			'a?'.repeat(30) + 'x'
+		]) {
+			const residualRes = await postRuleApi({
+				locals,
+				request: new Request('https://fediscrobble.app/api/edit-rules', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						kind: 'regex',
+						regex_pattern: residualBad,
+						regex_fields: ['track']
+					})
+				})
+			} as Parameters<typeof postRuleApi>[0]);
+			expect(residualRes.status, residualBad).toBe(400);
+		}
+
 		const createRes = await postRuleApi({
 			locals,
 			request: new Request('https://fediscrobble.app/api/edit-rules', {
@@ -603,6 +669,29 @@ describe('ReDoS eval guards and remember-rule pre-edit snapshots', () => {
 				.where(eq(scrobbles.id, evilRes.scrobbleId!))
 				.limit(1);
 			expect(timingRow?.trackName).toBe(evilTrack);
+
+			// `[\s\S]*a[\s\S]*b[\s\S]*c[\s\S]*d[\s\S]*x` stored pre-fix would hang >20s without the eval guard
+			await db
+				.update(editRules)
+				.set({ regexPattern: '[\\s\\S]*a[\\s\\S]*b[\\s\\S]*c[\\s\\S]*d[\\s\\S]*x' })
+				.where(eq(editRules.id, evilRule.id));
+			const classWildcardTrack = 'abcd'.repeat(75);
+			started = Date.now();
+			const classWildcardRes = await recordScrobble(actorId, {
+				artistName: 'Timing Class Wildcard Artist',
+				trackName: classWildcardTrack,
+				albumName: 'Timing Album',
+				listenedAt: new Date(Date.now() - 10_000),
+				skipFederation: true,
+				skipStream: true
+			});
+			expect(Date.now() - started).toBeLessThan(1000);
+			const [classWildcardRow] = await db
+				.select({ trackName: scrobbles.trackName })
+				.from(scrobbles)
+				.where(eq(scrobbles.id, classWildcardRes.scrobbleId!))
+				.limit(1);
+			expect(classWildcardRow?.trackName).toBe(classWildcardTrack);
 		} finally {
 			await db.delete(editRules).where(eq(editRules.id, evilRule.id));
 		}
