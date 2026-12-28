@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, apFollows, localAccounts, releases, scrobbles } from './db/schema';
 import {
@@ -157,29 +157,41 @@ export async function handleAudioscrobblerExtended(
 		];
 		const fromRaw = Number.parseInt(params.get('from') || '', 10);
 		const toRaw = Number.parseInt(params.get('to') || '', 10);
+		if (Number.isFinite(fromRaw) && fromRaw > 0) {
+			conditions.push(gte(scrobbles.listenedAt, new Date(fromRaw * 1000)));
+		}
+		if (Number.isFinite(toRaw) && toRaw > 0) {
+			conditions.push(lte(scrobbles.listenedAt, new Date(toRaw * 1000 + 999)));
+		}
 
-		const rows = await db
-			.select({
-				id: scrobbles.id,
-				trackName: scrobbles.trackName,
-				artistName: scrobbles.artistName,
-				albumName: scrobbles.albumName,
-				listenedAt: scrobbles.listenedAt,
-				recordingMbid: scrobbles.recordingMbid,
-				releaseMbid: releases.mbid
-			})
+		const [countRow] = await db
+			.select({ total: sql<number>`count(*)` })
 			.from(scrobbles)
-			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(and(...conditions))
-			.orderBy(desc(scrobbles.listenedAt));
+			.where(and(...conditions));
+		const total = Number(countRow?.total ?? 0);
+		const totalPages = Math.max(1, Math.ceil(total / limit));
+		const safePage = Math.min(page, totalPages);
+		const offset = (safePage - 1) * limit;
 
-		const filtered = rows.filter((r) => {
-			const ts = Math.floor(r.listenedAt.getTime() / 1000);
-			if (Number.isFinite(fromRaw) && fromRaw > 0 && ts < fromRaw) return false;
-			if (Number.isFinite(toRaw) && toRaw > 0 && ts > toRaw) return false;
-			return true;
-		});
-		const { slice, total, totalPages, page: safePage } = paginate(filtered, page, limit);
+		const slice =
+			total === 0
+				? []
+				: await db
+						.select({
+							id: scrobbles.id,
+							trackName: scrobbles.trackName,
+							artistName: scrobbles.artistName,
+							albumName: scrobbles.albumName,
+							listenedAt: scrobbles.listenedAt,
+							recordingMbid: scrobbles.recordingMbid,
+							releaseMbid: releases.mbid
+						})
+						.from(scrobbles)
+						.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+						.where(and(...conditions))
+						.orderBy(desc(scrobbles.listenedAt))
+						.limit(limit)
+						.offset(offset);
 
 		if (asJson) {
 			return lfmJson({
