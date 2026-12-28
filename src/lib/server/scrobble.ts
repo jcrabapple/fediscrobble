@@ -1198,7 +1198,7 @@ function validateOptionalEditMetadata(input: {
 	};
 }
 
-function parseStoredArtistMbids(rawJson: string | null | undefined): ArtistMbidCredit[] {
+export function parseStoredArtistMbids(rawJson: string | null | undefined): ArtistMbidCredit[] {
 	if (!rawJson) return [];
 	try {
 		const parsed = JSON.parse(rawJson) as unknown;
@@ -1209,7 +1209,7 @@ function parseStoredArtistMbids(rawJson: string | null | undefined): ArtistMbidC
 	}
 }
 
-function dispatchEditSyncHooks(payload: FederatedScrobblePayload) {
+export function dispatchEditSyncHooks(payload: FederatedScrobblePayload) {
 	if (process.env.FEDISCROBBLE_DISABLE_FEDERATION === '1') return;
 	if (editFederationHook && payload.apActivityUri) {
 		const fedHook = editFederationHook;

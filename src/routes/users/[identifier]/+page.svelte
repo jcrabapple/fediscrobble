@@ -1395,6 +1395,14 @@
 						/>
 						Cross-post shared spins to {data.profile.instanceDomain}
 					</label>
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<a
+						href={`${resolve('/duplicates')}?from=profile`}
+						class="fs-btn-ghost shrink-0 !py-1.5 !text-sm"
+					>
+						Clean duplicates
+					</a>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
 					<button
 						type="button"
 						onclick={(e) => openManualScrobble(e.currentTarget)}

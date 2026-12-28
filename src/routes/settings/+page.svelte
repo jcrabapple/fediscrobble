@@ -1499,6 +1499,21 @@
 		hidden={activeTab !== 'rules'}
 		class="mt-6 space-y-6"
 	>
+		<section class="fs-panel flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+			<div class="max-w-xl">
+				<h2 class="fs-h2">Duplicate cleanup</h2>
+				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Scan your listening history for overlapping plays from imports or multiple clients, merge
+					missing metadata into the richest copy, and remove extras in batches.
+				</p>
+			</div>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<a href={`${resolve('/duplicates')}?from=settings`} class="fs-btn-primary shrink-0 !text-sm">
+				Scan for duplicates
+			</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+		</section>
+
 		<EditRulesPanel />
 	</div>
 
