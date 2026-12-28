@@ -1,8 +1,8 @@
 import { error, fail } from '@sveltejs/kit';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Actions, PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
-import { actors, localAccounts, scrobbles } from '#lib/server/db/schema';
+import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
@@ -137,6 +137,11 @@ function parseQueryParam(raw: string | null): string {
 	return raw.trim().slice(0, 100);
 }
 
+function parseEntityParam(raw: string | null, maxLen: number): string {
+	if (!raw) return '';
+	return raw.trim().slice(0, maxLen);
+}
+
 function parseIsoCalendarDate(raw: string): { year: number; month: number; day: number } | null {
 	const match = ISO_DATE_RE.exec(raw);
 	if (!match) return null;
@@ -264,6 +269,9 @@ export async function _loadProfilePageData(args: {
 	const maxTs = rawMaxTs ?? jumpDateMaxTs;
 	const minTs = parseCursorParam(url.searchParams.get('min_ts'));
 	const query = parseQueryParam(url.searchParams.get('q'));
+	const artist = parseEntityParam(url.searchParams.get('artist'), 300);
+	const release = parseEntityParam(url.searchParams.get('release'), 100);
+	const track = parseEntityParam(url.searchParams.get('track'), 300);
 	const fromParsed = parseFilterDateParam(url.searchParams.get('from'), 'start');
 	const toParsed = parseFilterDateParam(url.searchParams.get('to'), 'end');
 	const jumpOldest = url.searchParams.get('jump') === 'oldest' && maxTs === null && minTs === null;
@@ -272,6 +280,9 @@ export async function _loadProfilePageData(args: {
 	const viewerFollow =
 		locals.user && !isOwner ? await getViewerFollowStatus(locals.user.actor.id, row.actorId) : null;
 	const canViewFollowersOnly = isOwner || viewerFollow?.state === 'accepted';
+	const allowedVisibilities: ScrobbleVisibility[] = canViewFollowersOnly
+		? ['public', 'unlisted', 'followers']
+		: ['public', 'unlisted'];
 
 	const [stats, milestones, rotation, recentLikes] = await Promise.all([
 		getProfileStats(row.actorId, period, {
@@ -279,6 +290,9 @@ export async function _loadProfilePageData(args: {
 			maxTs,
 			minTs,
 			query: query || null,
+			artist: artist || null,
+			releaseId: release || null,
+			trackKey: track || null,
 			fromDate: fromParsed?.date ?? null,
 			toDate: toParsed?.date ?? null,
 			jumpOldest
@@ -291,6 +305,59 @@ export async function _loadProfilePageData(args: {
 			includeFollowersOnly: canViewFollowersOnly
 		})
 	]);
+
+	let releaseLabel: string | null = null;
+	if (release) {
+		const matched = stats.recentScrobbles.find((s) => s.releaseId === release && s.albumName);
+		if (matched) {
+			releaseLabel = `${matched.albumName} — ${matched.artistName}`;
+		} else {
+			const [visibleRelease] = await db
+				.select({
+					albumName: releases.albumName,
+					artistName: releases.artistName
+				})
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(
+					and(
+						eq(scrobbles.actorId, row.actorId),
+						inArray(scrobbles.visibility, allowedVisibilities),
+						eq(scrobbles.releaseId, release)
+					)
+				)
+				.limit(1);
+			if (visibleRelease) {
+				releaseLabel = `${visibleRelease.albumName} — ${visibleRelease.artistName}`;
+			}
+		}
+	}
+
+	let trackLabel: string | null = null;
+	if (track) {
+		const matched = stats.recentScrobbles.find((s) => s.normalizedTrackKey === track);
+		if (matched) {
+			trackLabel = `${matched.trackName} — ${matched.artistName}`;
+		} else {
+			const [visibleTrack] = await db
+				.select({
+					trackName: scrobbles.trackName,
+					artistName: scrobbles.artistName
+				})
+				.from(scrobbles)
+				.where(
+					and(
+						eq(scrobbles.actorId, row.actorId),
+						inArray(scrobbles.visibility, allowedVisibilities),
+						eq(scrobbles.normalizedTrackKey, track)
+					)
+				)
+				.limit(1);
+			if (visibleTrack) {
+				trackLabel = `${visibleTrack.trackName} — ${visibleTrack.artistName}`;
+			}
+		}
+	}
 
 	let tasteWithViewer = null;
 	if (locals.user && !isOwner) {
@@ -347,9 +414,14 @@ export async function _loadProfilePageData(args: {
 			to: toParsed?.inputValue ?? '',
 			fromParam: fromParsed?.rawParam ?? null,
 			toParam: toParsed?.rawParam ?? null,
+			artist,
+			release,
+			releaseLabel,
+			track,
+			trackLabel,
 			jump: jumpOldest ? ('oldest' as const) : null,
 			jumpDate: jumpDateValue,
-			hasActiveFilters: Boolean(query || fromParsed || toParsed)
+			hasActiveFilters: Boolean(query || fromParsed || toParsed || artist || release || track)
 		},
 		stats
 	};

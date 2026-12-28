@@ -2,7 +2,14 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { isActionFailure } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
-import { actors, localAccounts, releases, scrobbles, trackFeedback } from '#lib/server/db/schema';
+import {
+	actors,
+	apFollows,
+	localAccounts,
+	releases,
+	scrobbles,
+	trackFeedback
+} from '#lib/server/db/schema';
 import { escapeLikePattern, getProfileStats, recordScrobble } from '#lib/server/scrobble';
 import {
 	_addScrobbleAction,
@@ -13,6 +20,7 @@ import { actions as shortProfileActions } from '../../@[identifier]/+page.server
 import { _loadLikesPageData, actions as usersLikesActions } from './likes/+page.server';
 import { actions as shortLikesActions } from '../../@[identifier]/likes/+page.server';
 import { GET as getActorTop } from '../../api/v1/actors/[handle]/top/+server';
+import { GET as getProfileCharts } from './charts/+server';
 
 let ownerActorId: string;
 let otherActorId: string;
@@ -1273,5 +1281,356 @@ describe('Manual scrobble form action (_addScrobbleAction / addScrobble)', () =>
 		const rows = await db.select().from(scrobbles).where(eq(scrobbles.actorId, manualActorId));
 		const matching = rows.filter((r) => r.trackName === 'The Creator Has a Master Plan');
 		expect(matching).toHaveLength(1);
+	});
+});
+
+describe('Inline activity chart, entity filters, and paginated chart drawers', () => {
+	let chartActorId: string;
+	let chartOwnerLocals: App.Locals;
+	let followerLocals: App.Locals;
+	let emptyActorId: string;
+	let publicReleaseId: string;
+	let publicTrackKey: string;
+	let followersOnlyReleaseId: string;
+	let followersOnlyTrackKey: string;
+	let publicDayIso: string;
+
+	beforeAll(async () => {
+		const [chartActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/chartfan',
+				handle: '@chartfan@fediscrobble.app',
+				displayName: 'Chart Fan',
+				isLocal: true
+			})
+			.returning();
+		chartActorId = chartActor.id;
+
+		const [chartAccount] = await db
+			.insert(localAccounts)
+			.values({
+				actorId: chartActorId,
+				username: 'chartfan',
+				instanceDomain: 'mastodon.social',
+				mastodonActorUri: 'https://mastodon.social/@chartfan',
+				accessToken: 'dummy-chartfan'
+			})
+			.returning();
+		chartOwnerLocals = { user: { actor: chartActor, account: chartAccount } };
+
+		const [followerActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/chartfollower',
+				handle: '@chartfollower@fediscrobble.app',
+				displayName: 'Chart Follower',
+				isLocal: true
+			})
+			.returning();
+		const [followerAccount] = await db
+			.insert(localAccounts)
+			.values({
+				actorId: followerActor.id,
+				username: 'chartfollower',
+				instanceDomain: 'mastodon.social',
+				mastodonActorUri: 'https://mastodon.social/@chartfollower',
+				accessToken: 'dummy-chartfollower'
+			})
+			.returning();
+		followerLocals = { user: { actor: followerActor, account: followerAccount } };
+
+		await db.insert(apFollows).values({
+			followerActorId: followerActor.id,
+			targetActorId: chartActorId,
+			state: 'accepted'
+		});
+
+		const [emptyActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/emptylistener',
+				handle: '@emptylistener@fediscrobble.app',
+				displayName: 'Empty Listener',
+				isLocal: true
+			})
+			.returning();
+		emptyActorId = emptyActor.id;
+		await db.insert(localAccounts).values({
+			actorId: emptyActorId,
+			username: 'emptylistener',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@emptylistener',
+			accessToken: 'dummy-empty'
+		});
+
+		const nowMs = Date.now();
+		const dayMs = 24 * 60 * 60 * 1000;
+		const twoDaysAgo = new Date(nowMs - 2 * dayMs);
+		publicDayIso = twoDaysAgo.toISOString().slice(0, 10);
+
+		// Seed 30 distinct public artists/albums/tracks inside the past 30 days
+		for (let i = 1; i <= 30; i += 1) {
+			const plays = i === 1 ? 4 : i === 2 ? 3 : 1;
+			for (let p = 0; p < plays; p += 1) {
+				const listenedAt = new Date(twoDaysAgo.getTime() - i * 3600_000 + p * 180_000);
+				const res = await recordScrobble(chartActorId, {
+					artistName: `Chart Artist ${String(i).padStart(2, '0')}`,
+					trackName: `Chart Track ${String(i).padStart(2, '0')}`,
+					albumName: `Chart Album ${String(i).padStart(2, '0')}`,
+					listenedAt,
+					visibility: 'public',
+					skipFederation: true,
+					skipStream: true
+				});
+				expect(res.status).toBe('recorded');
+				if (i === 1 && p === 0 && res.releaseId) {
+					publicReleaseId = res.releaseId;
+				}
+			}
+		}
+
+		const [firstTrackRow] = await db
+			.select({ normalizedTrackKey: scrobbles.normalizedTrackKey })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, chartActorId))
+			.limit(1);
+		publicTrackKey = firstTrackRow.normalizedTrackKey;
+
+		// Seed followers-only scrobbles in the past 7 days
+		const secretRes = await recordScrobble(chartActorId, {
+			artistName: 'Secret Followers Artist',
+			trackName: 'Secret Followers Track',
+			albumName: 'Secret Followers Album',
+			listenedAt: new Date(nowMs - dayMs),
+			visibility: 'followers',
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(secretRes.status).toBe('recorded');
+		followersOnlyReleaseId = secretRes.releaseId!;
+		const [secretRow] = await db
+			.select({ normalizedTrackKey: scrobbles.normalizedTrackKey })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, secretRes.scrobbleId!));
+		followersOnlyTrackKey = secretRow.normalizedTrackKey;
+	});
+
+	it('computes listeningActivity buckets and chartTotals across periods and handles empty periods without NaN', async () => {
+		const stats30d = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL('https://fediscrobble.app/users/chartfan?period=30d'),
+			locals: anonLocals
+		});
+		expect(stats30d.stats.listeningActivity.granularity).toBe('day');
+		expect(stats30d.stats.listeningActivity.totalSpins).toBe(35);
+		expect(Number.isFinite(stats30d.stats.listeningActivity.averagePerBucket)).toBe(true);
+		expect(stats30d.stats.chartTotals).toEqual({ artists: 30, albums: 30, tracks: 30 });
+
+		const stats90d = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL('https://fediscrobble.app/users/chartfan?period=90d'),
+			locals: anonLocals
+		});
+		expect(stats90d.stats.listeningActivity.granularity).toBe('week');
+		expect(stats90d.stats.listeningActivity.totalSpins).toBe(35);
+
+		const stats1y = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL('https://fediscrobble.app/users/chartfan?period=1y'),
+			locals: anonLocals
+		});
+		expect(stats1y.stats.listeningActivity.granularity).toBe('month');
+		expect(stats1y.stats.listeningActivity.totalSpins).toBe(35);
+
+		const emptyAll = await _loadProfilePageData({
+			identifier: 'emptylistener',
+			url: new URL('https://fediscrobble.app/users/emptylistener?period=all'),
+			locals: anonLocals
+		});
+		expect(emptyAll.stats.listeningActivity.totalSpins).toBe(0);
+		expect(emptyAll.stats.listeningActivity.averagePerBucket).toBe(0);
+		expect(Number.isNaN(emptyAll.stats.listeningActivity.averagePerBucket)).toBe(false);
+		expect(emptyAll.stats.listeningActivity.buckets).toEqual([]);
+		expect(emptyAll.stats.chartTotals).toEqual({ artists: 0, albums: 0, tracks: 0 });
+	});
+
+	it('filters Recent spins accurately by exact artist, release, track, and timeline date range', async () => {
+		const byArtist = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL('https://fediscrobble.app/users/chartfan?period=30d&artist=Chart+Artist+01'),
+			locals: anonLocals
+		});
+		expect(byArtist.filters.hasActiveFilters).toBe(true);
+		expect(byArtist.filters.artist).toBe('Chart Artist 01');
+		expect(byArtist.stats.recentScrobbles).toHaveLength(4);
+		expect(byArtist.stats.recentScrobbles.every((s) => s.artistName === 'Chart Artist 01')).toBe(
+			true
+		);
+
+		const byRelease = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&release=${encodeURIComponent(publicReleaseId)}`
+			),
+			locals: anonLocals
+		});
+		expect(byRelease.filters.hasActiveFilters).toBe(true);
+		expect(byRelease.filters.releaseLabel).toBe('Chart Album 01 — Chart Artist 01');
+		expect(byRelease.stats.recentScrobbles).toHaveLength(4);
+		expect(byRelease.stats.recentScrobbles.every((s) => s.releaseId === publicReleaseId)).toBe(
+			true
+		);
+
+		const byTrack = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&track=${encodeURIComponent(publicTrackKey)}`
+			),
+			locals: anonLocals
+		});
+		expect(byTrack.filters.hasActiveFilters).toBe(true);
+		expect(byTrack.filters.trackLabel).toBe('Chart Track 01 — Chart Artist 01');
+		expect(byTrack.stats.recentScrobbles).toHaveLength(4);
+
+		const byDate = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&from=${publicDayIso}&to=${publicDayIso}`
+			),
+			locals: anonLocals
+		});
+		expect(byDate.filters.hasActiveFilters).toBe(true);
+		expect(byDate.stats.recentScrobbles.length).toBeGreaterThan(0);
+		expect(
+			byDate.stats.recentScrobbles.every(
+				(s) => s.listenedAt.toISOString().slice(0, 10) === publicDayIso
+			)
+		).toBe(true);
+	});
+
+	it('paginates /users/[identifier]/charts at 25 items per page and validates params', async () => {
+		const res1 = await getProfileCharts({
+			params: { identifier: 'chartfan' },
+			url: new URL(
+				'https://fediscrobble.app/users/chartfan/charts?category=artists&period=30d&page=1'
+			),
+			locals: anonLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		expect(res1.status).toBe(200);
+		const page1 = (await res1.json()) as {
+			page: number;
+			totalCount: number;
+			totalPages: number;
+			maxPlayCount: number;
+			items: Array<{ rank: number; artistName: string; playCount: number }>;
+		};
+		expect(page1.page).toBe(1);
+		expect(page1.totalCount).toBe(30);
+		expect(page1.totalPages).toBe(2);
+		expect(page1.maxPlayCount).toBe(4);
+		expect(page1.items).toHaveLength(25);
+		expect(page1.items[0]).toMatchObject({ rank: 1, artistName: 'Chart Artist 01', playCount: 4 });
+		expect(page1.items[24].rank).toBe(25);
+
+		const res2 = await getProfileCharts({
+			params: { identifier: 'chartfan' },
+			url: new URL(
+				'https://fediscrobble.app/users/chartfan/charts?category=artists&period=30d&page=2'
+			),
+			locals: anonLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		expect(res2.status).toBe(200);
+		const page2 = (await res2.json()) as {
+			page: number;
+			maxPlayCount: number;
+			items: Array<{ rank: number; artistName: string; playCount: number }>;
+		};
+		expect(page2.page).toBe(2);
+		expect(page2.maxPlayCount).toBe(4);
+		expect(page2.items).toHaveLength(5);
+		expect(page2.items[0].rank).toBe(26);
+		expect(page2.items[4].rank).toBe(30);
+
+		const badCategory = await getProfileCharts({
+			params: { identifier: 'chartfan' },
+			url: new URL('https://fediscrobble.app/users/chartfan/charts?category=invalid'),
+			locals: anonLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		expect(badCategory.status).toBe(400);
+
+		const unknownUser = await getProfileCharts({
+			params: { identifier: 'nobody-here' },
+			url: new URL('https://fediscrobble.app/users/nobody-here/charts?category=albums'),
+			locals: anonLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		expect(unknownUser.status).toBe(404);
+	});
+
+	it('excludes followers-only scrobbles for unauthorized viewers and includes them for owners and accepted followers', async () => {
+		const anonData = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&release=${encodeURIComponent(followersOnlyReleaseId)}`
+			),
+			locals: anonLocals
+		});
+		expect(anonData.stats.listeningActivity.totalSpins).toBe(35);
+		expect(anonData.stats.chartTotals).toEqual({ artists: 30, albums: 30, tracks: 30 });
+		expect(anonData.stats.recentScrobbles).toHaveLength(0);
+		expect(anonData.filters.releaseLabel).toBeNull();
+
+		const anonTrackProbe = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&track=${encodeURIComponent(followersOnlyTrackKey)}`
+			),
+			locals: otherLocals
+		});
+		expect(anonTrackProbe.stats.recentScrobbles).toHaveLength(0);
+		expect(anonTrackProbe.filters.trackLabel).toBeNull();
+
+		const anonChartsRes = await getProfileCharts({
+			params: { identifier: 'chartfan' },
+			url: new URL(
+				'https://fediscrobble.app/users/chartfan/charts?category=artists&period=30d&page=2'
+			),
+			locals: otherLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		const anonCharts = (await anonChartsRes.json()) as {
+			totalCount: number;
+			items: Array<{ artistName: string }>;
+		};
+		expect(anonCharts.totalCount).toBe(30);
+		expect(anonCharts.items.some((i) => i.artistName === 'Secret Followers Artist')).toBe(false);
+
+		// Accepted follower sees followers-only scrobbles in timeline, totals, drawer, and filters
+		const followerData = await _loadProfilePageData({
+			identifier: 'chartfan',
+			url: new URL(
+				`https://fediscrobble.app/users/chartfan?period=30d&release=${encodeURIComponent(followersOnlyReleaseId)}`
+			),
+			locals: followerLocals
+		});
+		expect(followerData.stats.listeningActivity.totalSpins).toBe(36);
+		expect(followerData.stats.chartTotals).toEqual({ artists: 31, albums: 31, tracks: 31 });
+		expect(followerData.stats.recentScrobbles).toHaveLength(1);
+		expect(followerData.filters.releaseLabel).toBe(
+			'Secret Followers Album — Secret Followers Artist'
+		);
+
+		const ownerChartsRes = await getProfileCharts({
+			params: { identifier: 'chartfan' },
+			url: new URL(
+				'https://fediscrobble.app/users/chartfan/charts?category=artists&period=30d&page=2'
+			),
+			locals: chartOwnerLocals
+		} as Parameters<typeof getProfileCharts>[0]);
+		const ownerCharts = (await ownerChartsRes.json()) as {
+			totalCount: number;
+			items: Array<{ artistName: string }>;
+		};
+		expect(ownerCharts.totalCount).toBe(31);
+		expect(ownerCharts.items.some((i) => i.artistName === 'Secret Followers Artist')).toBe(true);
 	});
 });

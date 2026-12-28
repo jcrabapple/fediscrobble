@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import {
 	actors,
@@ -20,6 +20,18 @@ import {
 	resolveReleaseArtwork
 } from './metadata';
 import { getStreamSubscriberCount, publishPublicListen } from './stream';
+import {
+	buildListeningActivitySummary,
+	resolveActivityGranularity,
+	type ActivityGranularity,
+	type ListeningActivitySummary,
+	type ProfileChartAlbumItem,
+	type ProfileChartArtistItem,
+	type ProfileChartCategory,
+	type ProfileChartPageResult,
+	type ProfileChartTotals,
+	type ProfileChartTrackItem
+} from '#lib/listening-activity';
 import {
 	getStatsPeriodAltLabel,
 	getStatsPeriodCaptionLabel,
@@ -1157,6 +1169,31 @@ export interface RecentPagination {
 	oldestListenAt: Date | null;
 }
 
+export type {
+	ProfileChartAlbumItem,
+	ProfileChartArtistItem,
+	ProfileChartCategory,
+	ProfileChartPageResult,
+	ProfileChartTotals,
+	ProfileChartTrackItem
+};
+
+export const CHART_DRAWER_PAGE_SIZE = 25;
+export const CHART_DRAWER_MAX_ENTITIES = 1000;
+
+function getActivityBucketSqlExpr(granularity: ActivityGranularity) {
+	switch (granularity) {
+		case 'day':
+			return sql<string>`strftime('%Y-%m-%d', ${scrobbles.listenedAt} / 1000, 'unixepoch')`;
+		case 'week':
+			return sql<string>`date(${scrobbles.listenedAt} / 1000, 'unixepoch', 'weekday 0', '-6 days')`;
+		case 'month':
+			return sql<string>`strftime('%Y-%m', ${scrobbles.listenedAt} / 1000, 'unixepoch')`;
+		case 'year':
+			return sql<string>`strftime('%Y', ${scrobbles.listenedAt} / 1000, 'unixepoch')`;
+	}
+}
+
 export function escapeLikePattern(raw: string): string {
 	return raw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 }
@@ -1172,6 +1209,9 @@ export async function getProfileStats(
 		query?: string | null;
 		fromDate?: Date | null;
 		toDate?: Date | null;
+		artist?: string | null;
+		releaseId?: string | null;
+		trackKey?: string | null;
 		jumpOldest?: boolean;
 	}
 ) {
@@ -1209,10 +1249,30 @@ export async function getProfileStats(
 		options?.toDate instanceof Date && Number.isFinite(options.toDate.getTime())
 			? options.toDate
 			: null;
+	const rawArtist = typeof options?.artist === 'string' ? options.artist.trim().slice(0, 300) : '';
+	const rawReleaseId =
+		typeof options?.releaseId === 'string' ? options.releaseId.trim().slice(0, 100) : '';
+	const rawTrackKey =
+		typeof options?.trackKey === 'string' ? options.trackKey.trim().slice(0, 300) : '';
 
 	// Scope by actorId, visibility, and time bounds first to leverage
-	// scrobbles_actor_vis_time_idx and scrobbles_actor_vis_artist_time_idx.
+	// scrobbles_actor_vis_time_idx, scrobbles_actor_vis_artist_time_idx,
+	// scrobbles_actor_vis_release_idx, and scrobbles_dedup_idx.
 	const filterConditions = [visibilityClause];
+	if (rawArtist.length > 0) {
+		const normalizedArtist = normalizeKeyPart(rawArtist);
+		if (normalizedArtist.length > 0) {
+			filterConditions.push(eq(scrobbles.normalizedArtistKey, normalizedArtist));
+		} else {
+			filterConditions.push(sql`lower(${scrobbles.artistName}) = ${rawArtist.toLowerCase()}`);
+		}
+	}
+	if (rawReleaseId.length > 0) {
+		filterConditions.push(eq(scrobbles.releaseId, rawReleaseId));
+	}
+	if (rawTrackKey.length > 0) {
+		filterConditions.push(eq(scrobbles.normalizedTrackKey, rawTrackKey));
+	}
 	if (fromDate !== null) {
 		filterConditions.push(gte(scrobbles.listenedAt, fromDate));
 	}
@@ -1374,49 +1434,108 @@ export async function getProfileStats(
 		oldestListenAt: oldestMs !== null ? new Date(oldestMs) : null
 	};
 
-	const [topArtists, topAlbums, topTracks, countRow] = await Promise.all([
-		db
-			.select({
-				artistName: scrobbles.artistName,
-				playCount: sql<number>`count(*)`.as('play_count')
-			})
-			.from(scrobbles)
-			.where(periodFilter)
-			.groupBy(scrobbles.artistName)
-			.orderBy(desc(sql`count(*)`))
-			.limit(10),
-		db
-			.select({
-				releaseId: releases.id,
-				artistName: releases.artistName,
-				albumName: releases.albumName,
-				coverUrl: releases.coverUrl,
-				playCount: sql<number>`count(*)`.as('play_count')
-			})
-			.from(scrobbles)
-			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(periodFilter)
-			.groupBy(releases.id)
-			.orderBy(desc(sql`count(*)`))
-			.limit(9),
-		db
-			.select({
-				normalizedTrackKey: scrobbles.normalizedTrackKey,
-				trackName: scrobbles.trackName,
-				artistName: scrobbles.artistName,
-				playCount: sql<number>`count(*)`.as('play_count')
-			})
-			.from(scrobbles)
-			.where(periodFilter)
-			.groupBy(scrobbles.normalizedTrackKey)
-			.orderBy(desc(sql`count(*)`))
-			.limit(10),
-		db
-			.select({ total: sql<number>`count(*)` })
-			.from(scrobbles)
-			.where(visibilityClause)
-			.then((rows) => rows[0])
-	]);
+	const earliestVisibleListenAt =
+		period === 'all'
+			? await db
+					.select({ oldest: sql<number | null>`min(${scrobbles.listenedAt})` })
+					.from(scrobbles)
+					.where(visibilityClause)
+					.then((rows) => {
+						const raw = rows[0]?.oldest;
+						return raw !== null && raw !== undefined ? new Date(Number(raw)) : null;
+					})
+			: null;
+
+	const activityGranularity = resolveActivityGranularity(period, earliestVisibleListenAt, now);
+	const activityBucketExpr = getActivityBucketSqlExpr(activityGranularity);
+
+	const [topArtists, topAlbums, topTracks, countRow, chartTotalsRow, albumTotalRow, activityRows] =
+		await Promise.all([
+			db
+				.select({
+					artistName: scrobbles.artistName,
+					playCount: sql<number>`count(*)`.as('play_count')
+				})
+				.from(scrobbles)
+				.where(periodFilter)
+				.groupBy(scrobbles.artistName)
+				.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
+				.limit(10),
+			db
+				.select({
+					releaseId: releases.id,
+					artistName: releases.artistName,
+					albumName: releases.albumName,
+					coverUrl: releases.coverUrl,
+					playCount: sql<number>`count(*)`.as('play_count')
+				})
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(periodFilter)
+				.groupBy(releases.id)
+				.orderBy(desc(sql`count(*)`), asc(releases.albumName))
+				.limit(9),
+			db
+				.select({
+					normalizedTrackKey: scrobbles.normalizedTrackKey,
+					trackName: scrobbles.trackName,
+					artistName: scrobbles.artistName,
+					playCount: sql<number>`count(*)`.as('play_count')
+				})
+				.from(scrobbles)
+				.where(periodFilter)
+				.groupBy(scrobbles.normalizedTrackKey)
+				.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
+				.limit(10),
+			db
+				.select({ total: sql<number>`count(*)` })
+				.from(scrobbles)
+				.where(visibilityClause)
+				.then((rows) => rows[0]),
+			db
+				.select({
+					artists: sql<number>`count(distinct ${scrobbles.artistName})`,
+					tracks: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})`
+				})
+				.from(scrobbles)
+				.where(periodFilter)
+				.then((rows) => rows[0]),
+			db
+				.select({
+					albums: sql<number>`count(distinct ${scrobbles.releaseId})`
+				})
+				.from(scrobbles)
+				.where(and(periodFilter, isNotNull(scrobbles.releaseId)))
+				.then((rows) => rows[0]),
+			db
+				.select({
+					bucketKey: activityBucketExpr.as('bucket_key'),
+					count: sql<number>`count(*)`.as('bucket_count')
+				})
+				.from(scrobbles)
+				.where(periodFilter)
+				.groupBy(activityBucketExpr)
+		]);
+
+	const countsByBucketKey = new Map<string, number>();
+	for (const row of activityRows) {
+		if (row.bucketKey) {
+			countsByBucketKey.set(row.bucketKey, Number(row.count));
+		}
+	}
+
+	const listeningActivity: ListeningActivitySummary = buildListeningActivitySummary({
+		period,
+		countsByBucketKey,
+		earliestListenAt: earliestVisibleListenAt,
+		now
+	});
+
+	const chartTotals: ProfileChartTotals = {
+		artists: Number(chartTotalsRow?.artists ?? 0),
+		albums: Number(albumTotalRow?.albums ?? 0),
+		tracks: Number(chartTotalsRow?.tracks ?? 0)
+	};
 
 	const missingReleaseIds: string[] = [];
 	if (current?.releaseId && !current.coverUrl) {
@@ -1439,7 +1558,226 @@ export async function getProfileStats(
 		topArtists,
 		topAlbums,
 		topTracks,
+		chartTotals,
+		listeningActivity,
 		totalScrobbles: Number(countRow?.total ?? 0)
+	};
+}
+
+export async function getProfileChartPage(
+	actorId: string,
+	options: {
+		category: ProfileChartCategory;
+		period?: StatsPeriod;
+		page?: number;
+		pageSize?: number;
+		includeFollowersOnly?: boolean;
+	}
+): Promise<ProfileChartPageResult> {
+	const period = options.period ?? '7d';
+	const pageSize = Math.min(
+		CHART_DRAWER_PAGE_SIZE,
+		Math.max(1, Math.floor(options.pageSize ?? CHART_DRAWER_PAGE_SIZE))
+	);
+	const allowedVisibilities: ScrobbleVisibility[] = options.includeFollowersOnly
+		? ['public', 'unlisted', 'followers']
+		: ['public', 'unlisted'];
+
+	const visibilityClause = and(
+		eq(scrobbles.actorId, actorId),
+		inArray(scrobbles.visibility, allowedVisibilities)
+	);
+	const since = getStatsPeriodSince(period);
+	const periodFilter = since
+		? and(visibilityClause, gte(scrobbles.listenedAt, since))
+		: visibilityClause;
+
+	const requestedPage =
+		typeof options.page === 'number' && Number.isFinite(options.page) && options.page >= 1
+			? Math.floor(options.page)
+			: 1;
+
+	if (options.category === 'artists') {
+		const [totalRow, topOne] = await Promise.all([
+			db
+				.select({ total: sql<number>`count(distinct ${scrobbles.artistName})` })
+				.from(scrobbles)
+				.where(periodFilter)
+				.then((r) => r[0]),
+			db
+				.select({ playCount: sql<number>`count(*)`.as('play_count') })
+				.from(scrobbles)
+				.where(periodFilter)
+				.groupBy(scrobbles.artistName)
+				.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
+				.limit(1)
+				.then((r) => r[0])
+		]);
+
+		const totalCount = Number(totalRow?.total ?? 0);
+		const cappedTotalCount = Math.min(totalCount, CHART_DRAWER_MAX_ENTITIES);
+		const totalPages = Math.max(1, Math.ceil(cappedTotalCount / pageSize));
+		const page = Math.min(requestedPage, totalPages);
+		const offset = (page - 1) * pageSize;
+		const limit = Math.min(pageSize, Math.max(0, CHART_DRAWER_MAX_ENTITIES - offset));
+
+		const rows =
+			limit > 0 && cappedTotalCount > 0
+				? await db
+						.select({
+							artistName: scrobbles.artistName,
+							playCount: sql<number>`count(*)`.as('play_count')
+						})
+						.from(scrobbles)
+						.where(periodFilter)
+						.groupBy(scrobbles.artistName)
+						.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
+						.limit(limit)
+						.offset(offset)
+				: [];
+
+		return {
+			category: 'artists',
+			period,
+			page,
+			pageSize,
+			totalCount,
+			cappedTotalCount,
+			totalPages,
+			maxPlayCount: Number(topOne?.playCount ?? 0),
+			items: rows.map((row, idx) => ({
+				rank: offset + idx + 1,
+				artistName: row.artistName,
+				playCount: Number(row.playCount)
+			}))
+		};
+	}
+
+	if (options.category === 'albums') {
+		const [totalRow, topOne] = await Promise.all([
+			db
+				.select({ total: sql<number>`count(distinct ${scrobbles.releaseId})` })
+				.from(scrobbles)
+				.where(and(periodFilter, isNotNull(scrobbles.releaseId)))
+				.then((r) => r[0]),
+			db
+				.select({ playCount: sql<number>`count(*)`.as('play_count') })
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(periodFilter)
+				.groupBy(releases.id)
+				.orderBy(desc(sql`count(*)`), asc(releases.albumName))
+				.limit(1)
+				.then((r) => r[0])
+		]);
+
+		const totalCount = Number(totalRow?.total ?? 0);
+		const cappedTotalCount = Math.min(totalCount, CHART_DRAWER_MAX_ENTITIES);
+		const totalPages = Math.max(1, Math.ceil(cappedTotalCount / pageSize));
+		const page = Math.min(requestedPage, totalPages);
+		const offset = (page - 1) * pageSize;
+		const limit = Math.min(pageSize, Math.max(0, CHART_DRAWER_MAX_ENTITIES - offset));
+
+		const rows =
+			limit > 0 && cappedTotalCount > 0
+				? await db
+						.select({
+							releaseId: releases.id,
+							artistName: releases.artistName,
+							albumName: releases.albumName,
+							coverUrl: releases.coverUrl,
+							playCount: sql<number>`count(*)`.as('play_count')
+						})
+						.from(scrobbles)
+						.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+						.where(periodFilter)
+						.groupBy(releases.id)
+						.orderBy(desc(sql`count(*)`), asc(releases.albumName))
+						.limit(limit)
+						.offset(offset)
+				: [];
+
+		const missingReleaseIds = rows.filter((r) => !r.coverUrl).map((r) => r.releaseId);
+		if (missingReleaseIds.length > 0) {
+			queueMissingArtworkLookups(missingReleaseIds, 5);
+		}
+
+		return {
+			category: 'albums',
+			period,
+			page,
+			pageSize,
+			totalCount,
+			cappedTotalCount,
+			totalPages,
+			maxPlayCount: Number(topOne?.playCount ?? 0),
+			items: rows.map((row, idx) => ({
+				rank: offset + idx + 1,
+				releaseId: row.releaseId,
+				artistName: row.artistName,
+				albumName: row.albumName,
+				coverUrl: row.coverUrl,
+				playCount: Number(row.playCount)
+			}))
+		};
+	}
+
+	const [totalRow, topOne] = await Promise.all([
+		db
+			.select({ total: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})` })
+			.from(scrobbles)
+			.where(periodFilter)
+			.then((r) => r[0]),
+		db
+			.select({ playCount: sql<number>`count(*)`.as('play_count') })
+			.from(scrobbles)
+			.where(periodFilter)
+			.groupBy(scrobbles.normalizedTrackKey)
+			.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
+			.limit(1)
+			.then((r) => r[0])
+	]);
+
+	const totalCount = Number(totalRow?.total ?? 0);
+	const cappedTotalCount = Math.min(totalCount, CHART_DRAWER_MAX_ENTITIES);
+	const totalPages = Math.max(1, Math.ceil(cappedTotalCount / pageSize));
+	const page = Math.min(requestedPage, totalPages);
+	const offset = (page - 1) * pageSize;
+	const limit = Math.min(pageSize, Math.max(0, CHART_DRAWER_MAX_ENTITIES - offset));
+
+	const rows =
+		limit > 0 && cappedTotalCount > 0
+			? await db
+					.select({
+						normalizedTrackKey: scrobbles.normalizedTrackKey,
+						trackName: scrobbles.trackName,
+						artistName: scrobbles.artistName,
+						playCount: sql<number>`count(*)`.as('play_count')
+					})
+					.from(scrobbles)
+					.where(periodFilter)
+					.groupBy(scrobbles.normalizedTrackKey)
+					.orderBy(desc(sql`count(*)`), asc(scrobbles.trackName))
+					.limit(limit)
+					.offset(offset)
+			: [];
+
+	return {
+		category: 'tracks',
+		period,
+		page,
+		pageSize,
+		totalCount,
+		cappedTotalCount,
+		totalPages,
+		maxPlayCount: Number(topOne?.playCount ?? 0),
+		items: rows.map((row, idx) => ({
+			rank: offset + idx + 1,
+			normalizedTrackKey: row.normalizedTrackKey,
+			trackName: row.trackName,
+			artistName: row.artistName,
+			playCount: Number(row.playCount)
+		}))
 	};
 }
 
