@@ -704,6 +704,18 @@ describe('Audioscrobbler /2.0/ Wave 2 methods', () => {
 		);
 		expect(xml).toContain('<name>At From Exact</name>');
 		expect(xml).not.toContain('<name>Followers Only</name>');
+
+		// 7. Extreme from/to timestamps clamp to valid Date bounds without throwing
+		const hugeFromRes = await getRecent('from=99999999999999999&limit=5&format=json');
+		expect(hugeFromRes.status).toBe(200);
+		const hugeFromBody = (await hugeFromRes.json()) as RecentJson;
+		expect(hugeFromBody.recenttracks['@attr'].total).toBe('0');
+		expect(hugeFromBody.recenttracks.track).toEqual([]);
+
+		const hugeToRes = await getRecent('to=99999999999999999&limit=5&format=json');
+		expect(hugeToRes.status).toBe(200);
+		const hugeToBody = (await hugeToRes.json()) as RecentJson;
+		expect(hugeToBody.recenttracks['@attr'].total).toBe('5');
 	});
 
 	it('advertises Wave 2 discovery endpoints in /.well-known/fediscrobble', async () => {

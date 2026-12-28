@@ -155,13 +155,16 @@ export async function handleAudioscrobblerExtended(
 			eq(scrobbles.actorId, target.actor.id),
 			inArray(scrobbles.visibility, visibilities)
 		];
+		const MAX_DATE_MS = 8_640_000_000_000_000;
 		const fromRaw = Number.parseInt(params.get('from') || '', 10);
 		const toRaw = Number.parseInt(params.get('to') || '', 10);
 		if (Number.isFinite(fromRaw) && fromRaw > 0) {
-			conditions.push(gte(scrobbles.listenedAt, new Date(fromRaw * 1000)));
+			conditions.push(gte(scrobbles.listenedAt, new Date(Math.min(fromRaw * 1000, MAX_DATE_MS))));
 		}
 		if (Number.isFinite(toRaw) && toRaw > 0) {
-			conditions.push(lte(scrobbles.listenedAt, new Date(toRaw * 1000 + 999)));
+			conditions.push(
+				lte(scrobbles.listenedAt, new Date(Math.min(toRaw * 1000 + 999, MAX_DATE_MS)))
+			);
 		}
 
 		const [countRow] = await db
