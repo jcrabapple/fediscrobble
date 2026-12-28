@@ -8,12 +8,19 @@
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ListeningActivityChart from '#lib/components/ListeningActivityChart.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
+	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import { formatScrobbleSource } from '#lib/format-source';
+	import {
+		formatDateRangeChip,
+		type ActivityBucket,
+		type ProfileChartCategory
+	} from '#lib/listening-activity';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
@@ -170,6 +177,18 @@
 	let followBusy = $state(false);
 	let followError = $state<string | null>(null);
 
+	let chartDrawerCategory = $state<ProfileChartCategory | null>(null);
+	let chartDrawerTriggerEl = $state<HTMLElement | null>(null);
+
+	function openChartDrawer(category: ProfileChartCategory, trigger?: HTMLElement | null) {
+		chartDrawerTriggerEl = trigger ?? null;
+		chartDrawerCategory = category;
+	}
+
+	function closeChartDrawer() {
+		chartDrawerCategory = null;
+	}
+
 	let lastProfileId = $state<string | null>(null);
 	$effect(() => {
 		if (lastProfileId !== data.profile.actorId) {
@@ -186,6 +205,7 @@
 			featError = null;
 			rotMsg = null;
 			followError = null;
+			chartDrawerCategory = null;
 		}
 	});
 
@@ -212,6 +232,59 @@
 	);
 	let todayDateStr = $derived(new Date().toISOString().slice(0, 10));
 
+	let activeFilterChips = $derived.by(() => {
+		const chips: Array<{ label: string; value: string }> = [];
+		if (data.filters.artist) {
+			chips.push({ label: 'Artist', value: data.filters.artist });
+		}
+		if (data.filters.release) {
+			chips.push({
+				label: 'Album',
+				value: data.filters.releaseLabel ?? 'Selected album'
+			});
+		}
+		if (data.filters.track) {
+			chips.push({
+				label: 'Track',
+				value: data.filters.trackLabel ?? 'Selected track'
+			});
+		}
+		if (data.filters.from || data.filters.to) {
+			const rangeText = formatDateRangeChip(data.filters.from, data.filters.to);
+			if (rangeText) {
+				chips.push({ label: '', value: rangeText });
+			}
+		}
+		if (data.filters.q) {
+			chips.push({ label: 'Search', value: `“${data.filters.q}”` });
+		}
+		return chips;
+	});
+
+	function buildRecentFilterHref(filter: {
+		artist?: string;
+		release?: string;
+		track?: string;
+		from?: string;
+		to?: string;
+	}): string {
+		const parts: string[] = [];
+		if (data.period !== '7d' || page.url.searchParams.has('period')) {
+			parts.push(`period=${encodeURIComponent(data.period)}`);
+		}
+		if (filter.artist) parts.push(`artist=${encodeURIComponent(filter.artist)}`);
+		if (filter.release) parts.push(`release=${encodeURIComponent(filter.release)}`);
+		if (filter.track) parts.push(`track=${encodeURIComponent(filter.track)}`);
+		if (filter.from) parts.push(`from=${encodeURIComponent(filter.from)}`);
+		if (filter.to) parts.push(`to=${encodeURIComponent(filter.to)}`);
+		const base = parts.length > 0 ? `${profileBasePath}?${parts.join('&')}` : profileBasePath;
+		return `${base}#recent-spins`;
+	}
+
+	function buildBucketHref(bucket: ActivityBucket): string {
+		return buildRecentFilterHref({ from: bucket.fromDate, to: bucket.toDate });
+	}
+
 	function buildCursorHref(params: {
 		maxTs?: number | null;
 		minTs?: number | null;
@@ -224,6 +297,9 @@
 		}
 		if (!params.clearFilters) {
 			if (data.filters.q) parts.push(`q=${encodeURIComponent(data.filters.q)}`);
+			if (data.filters.artist) parts.push(`artist=${encodeURIComponent(data.filters.artist)}`);
+			if (data.filters.release) parts.push(`release=${encodeURIComponent(data.filters.release)}`);
+			if (data.filters.track) parts.push(`track=${encodeURIComponent(data.filters.track)}`);
 			if (data.filters.fromParam) parts.push(`from=${encodeURIComponent(data.filters.fromParam)}`);
 			if (data.filters.toParam) parts.push(`to=${encodeURIComponent(data.filters.toParam)}`);
 		}
@@ -241,6 +317,9 @@
 			parts.push(`period=${encodeURIComponent(data.period)}`);
 		}
 		if (data.filters.q) parts.push(`q=${encodeURIComponent(data.filters.q)}`);
+		if (data.filters.artist) parts.push(`artist=${encodeURIComponent(data.filters.artist)}`);
+		if (data.filters.release) parts.push(`release=${encodeURIComponent(data.filters.release)}`);
+		if (data.filters.track) parts.push(`track=${encodeURIComponent(data.filters.track)}`);
 		if (data.filters.fromParam) parts.push(`from=${encodeURIComponent(data.filters.fromParam)}`);
 		if (data.filters.toParam) parts.push(`to=${encodeURIComponent(data.filters.toParam)}`);
 		const maxTs = page.url.searchParams.get('max_ts');
@@ -897,9 +976,28 @@
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		</div>
 
+		<ListeningActivityChart
+			activity={data.stats.listeningActivity}
+			activeFrom={data.filters.from}
+			activeTo={data.filters.to}
+			{buildBucketHref}
+		/>
+
 		<div class="mt-6 grid grid-cols-1 gap-10 lg:grid-cols-12">
 			<div class="min-w-0 lg:col-span-7">
-				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top albums</h3>
+				<div class="mb-4 flex items-baseline justify-between gap-3">
+					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Top albums</h3>
+					{#if data.stats.chartTotals.albums > data.stats.topAlbums.length}
+						<button
+							type="button"
+							onclick={(e) => openChartDrawer('albums', e.currentTarget)}
+							aria-label={`View all ${data.stats.chartTotals.albums.toLocaleString()} top albums`}
+							class="fs-meta fs-link fs-tabular shrink-0 cursor-pointer"
+						>
+							View all ({data.stats.chartTotals.albums.toLocaleString()})
+						</button>
+					{/if}
+				</div>
 				{#if data.stats.topAlbums.length === 0}
 					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
 						No album spins recorded in this period yet.
@@ -907,7 +1005,18 @@
 				{:else}
 					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{#each data.stats.topAlbums as album (album.releaseId)}
-							<div class="flex min-w-0 flex-col">
+							{@const isSelected = data.filters.release === album.releaseId}
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={buildRecentFilterHref({ release: album.releaseId })}
+								aria-current={isSelected ? 'true' : undefined}
+								aria-label={`${album.albumName} by ${album.artistName}, ${album.playCount} ${album.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by this album`}
+								class={`group flex min-w-0 flex-col rounded-xl transition-colors ${
+									isSelected
+										? 'ring-2 ring-[var(--fs-accent)] ring-offset-2 ring-offset-[var(--fs-bg)]'
+										: ''
+								}`}
+							>
 								<AlbumArt
 									src={album.coverUrl}
 									alt=""
@@ -915,7 +1024,9 @@
 									sizeClass="aspect-square w-full"
 									roundedClass="rounded-xl"
 								/>
-								<p class="fs-body mt-2.5 truncate font-semibold text-[var(--fs-ink)]">
+								<p
+									class="fs-body mt-2.5 truncate font-semibold text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+								>
 									{album.albumName}
 								</p>
 								<div
@@ -927,37 +1038,65 @@
 										{album.playCount === 1 ? 'spin' : 'spins'}
 									</span>
 								</div>
-							</div>
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						{/each}
 					</div>
 				{/if}
 			</div>
 
 			<div class="min-w-0 lg:col-span-5">
-				<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top artists</h3>
+				<div class="mb-4 flex items-baseline justify-between gap-3">
+					<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Top artists</h3>
+					{#if data.stats.chartTotals.artists > data.stats.topArtists.length}
+						<button
+							type="button"
+							onclick={(e) => openChartDrawer('artists', e.currentTarget)}
+							aria-label={`View all ${data.stats.chartTotals.artists.toLocaleString()} top artists`}
+							class="fs-meta fs-link fs-tabular shrink-0 cursor-pointer"
+						>
+							View all ({data.stats.chartTotals.artists.toLocaleString()})
+						</button>
+					{/if}
+				</div>
 				{#if data.stats.topArtists.length === 0}
 					<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">No artist spins yet.</div>
 				{:else}
 					<ol class="fs-panel divide-y divide-[var(--fs-line)] p-4">
 						{#each data.stats.topArtists as artist, i (artist.artistName)}
 							{@const pct = Math.max(8, Math.round((artist.playCount / maxTopArtistPlays) * 100))}
-							<li class="py-2.5 first:pt-0 last:pb-0">
-								<div class="fs-body flex items-center justify-between gap-3">
-									<span class="min-w-0 truncate font-medium text-[var(--fs-ink)]">
-										<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
-											{i + 1}.
-										</span>{artist.artistName}
-									</span>
-									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
-										{artist.playCount}
-									</span>
-								</div>
-								<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
-									<div
-										class="h-full rounded-full bg-[var(--fs-accent)]/75"
-										style={`width: ${pct}%`}
-									></div>
-								</div>
+							{@const isSelected =
+								data.filters.artist.toLowerCase() === artist.artistName.toLowerCase()}
+							<li class="py-1 first:pt-0 last:pb-0">
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a
+									href={buildRecentFilterHref({ artist: artist.artistName })}
+									aria-current={isSelected ? 'true' : undefined}
+									aria-label={`Rank ${i + 1}: ${artist.artistName}, ${artist.playCount} ${artist.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by ${artist.artistName}`}
+									class={`group -mx-2 block rounded-lg px-2 py-2 transition-colors hover:bg-[var(--fs-surface-raised)] ${
+										isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
+									}`}
+								>
+									<div class="fs-body flex items-center justify-between gap-3">
+										<span
+											class="min-w-0 truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+										>
+											<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+												{i + 1}.
+											</span>{artist.artistName}
+										</span>
+										<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+											{artist.playCount}
+										</span>
+									</div>
+									<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+										<div
+											class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-accent)]/75"
+											style={`width: ${pct}%`}
+										></div>
+									</div>
+								</a>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							</li>
 						{/each}
 					</ol>
@@ -966,37 +1105,63 @@
 		</div>
 
 		<div class="mt-10">
-			<h3 class="fs-body mb-4 font-semibold text-[var(--fs-ink)]">Top tracks</h3>
+			<div class="mb-4 flex items-baseline justify-between gap-3">
+				<h3 class="fs-body font-semibold text-[var(--fs-ink)]">Top tracks</h3>
+				{#if data.stats.chartTotals.tracks > data.stats.topTracks.length}
+					<button
+						type="button"
+						onclick={(e) => openChartDrawer('tracks', e.currentTarget)}
+						aria-label={`View all ${data.stats.chartTotals.tracks.toLocaleString()} top tracks`}
+						class="fs-meta fs-link fs-tabular shrink-0 cursor-pointer"
+					>
+						View all ({data.stats.chartTotals.tracks.toLocaleString()})
+					</button>
+				{/if}
+			</div>
 			{#if data.stats.topTracks.length === 0}
 				<div class="fs-panel fs-body p-6 text-[var(--fs-muted)]">
 					No track spins recorded in this period yet.
 				</div>
 			{:else}
-				<ol class="fs-panel grid grid-cols-1 gap-x-8 gap-y-4 p-4 md:grid-cols-2">
+				<ol class="fs-panel grid grid-cols-1 gap-x-8 gap-y-2 p-4 md:grid-cols-2">
 					{#each data.stats.topTracks as track, i (track.normalizedTrackKey)}
 						{@const pct = Math.max(8, Math.round((track.playCount / maxTopTrackPlays) * 100))}
+						{@const isSelected = data.filters.track === track.normalizedTrackKey}
 						<li class="min-w-0">
-							<div class="flex items-baseline justify-between gap-3">
-								<div class="min-w-0">
-									<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
-										<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
-											{i + 1}.
-										</span>{track.trackName}
-									</p>
-									<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
-										{track.artistName}
-									</p>
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={buildRecentFilterHref({ track: track.normalizedTrackKey })}
+								aria-current={isSelected ? 'true' : undefined}
+								aria-label={`Rank ${i + 1}: ${track.trackName} by ${track.artistName}, ${track.playCount} ${track.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by this track`}
+								class={`group -mx-2 block rounded-lg px-2 py-2 transition-colors hover:bg-[var(--fs-surface-raised)] ${
+									isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
+								}`}
+							>
+								<div class="flex items-baseline justify-between gap-3">
+									<div class="min-w-0">
+										<p
+											class="fs-body truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+										>
+											<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+												{i + 1}.
+											</span>{track.trackName}
+										</p>
+										<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+											{track.artistName}
+										</p>
+									</div>
+									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+										{track.playCount}
+									</span>
 								</div>
-								<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
-									{track.playCount}
-								</span>
-							</div>
-							<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
-								<div
-									class="h-full rounded-full bg-[var(--fs-warm)]/80"
-									style={`width: ${pct}%`}
-								></div>
-							</div>
+								<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+									<div
+										class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-warm)]/80"
+										style={`width: ${pct}%`}
+									></div>
+								</div>
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</li>
 					{/each}
 				</ol>
@@ -1117,7 +1282,7 @@
 	{/if}
 
 	<!-- Recent Spins -->
-	<section class="mt-12">
+	<section id="recent-spins" class="mt-12 scroll-mt-24">
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 			<h2 bind:this={recentSpinsHeadingEl} tabindex="-1" class="fs-h2">Recent spins</h2>
 			{#if data.isOwner}
@@ -1140,6 +1305,29 @@
 				</div>
 			{/if}
 		</div>
+
+		{#if activeFilterChips.length > 0}
+			<div
+				role="status"
+				aria-label="Active recent spins filters"
+				class="fs-panel mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+			>
+				<p class="fs-meta text-[var(--fs-muted)]">
+					Filtering Recent spins by:
+					{#each activeFilterChips as chip, i (`${chip.label}:${chip.value}`)}
+						{#if i > 0}<span> · </span>{/if}
+						<span class="font-medium text-[var(--fs-ink)]">
+							{chip.label ? `${chip.label}: ${chip.value}` : chip.value}
+						</span>
+					{/each}
+				</p>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a href={buildCursorHref({ clearFilters: true })} class="fs-meta fs-link shrink-0">
+					{activeFilterChips.length > 1 ? 'Clear filters' : 'Clear filter'}
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+		{/if}
 
 		{#if spinActionStatus}
 			<StatusBanner
@@ -1165,6 +1353,15 @@
 		>
 			{#if data.period !== '7d' || page.url.searchParams.has('period')}
 				<input type="hidden" name="period" value={data.period} />
+			{/if}
+			{#if data.filters.artist}
+				<input type="hidden" name="artist" value={data.filters.artist} />
+			{/if}
+			{#if data.filters.release}
+				<input type="hidden" name="release" value={data.filters.release} />
+			{/if}
+			{#if data.filters.track}
+				<input type="hidden" name="track" value={data.filters.track} />
 			{/if}
 			<div class="relative min-w-[220px] flex-1">
 				<svg
@@ -1836,6 +2033,18 @@
 		</div>
 	</section>
 </main>
+
+<TopChartDrawer
+	open={chartDrawerCategory !== null}
+	category={chartDrawerCategory}
+	period={data.period}
+	username={data.profile.username}
+	triggerEl={chartDrawerTriggerEl}
+	buildArtistHref={(artistName: string) => buildRecentFilterHref({ artist: artistName })}
+	buildAlbumHref={(releaseId: string) => buildRecentFilterHref({ release: releaseId })}
+	buildTrackHref={(trackKey: string) => buildRecentFilterHref({ track: trackKey })}
+	onclose={closeChartDrawer}
+/>
 
 {#if data.isOwner}
 	<ManualScrobbleModal

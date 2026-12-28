@@ -561,14 +561,49 @@ select.fs-input {
 	}
 }
 
+@keyframes fs-drawer-in {
+	from {
+		transform: translateX(100%);
+	}
+	to {
+		transform: translateX(0);
+	}
+}
+
+.fs-drawer[open] {
+	animation: fs-drawer-in 200ms var(--fs-ease);
+}
+
+:root[data-motion='reduced'] .fs-drawer[open] {
+	animation: none;
+}
+
 @media (forced-colors: active) {
 	.fs-panel,
 	.fs-panel-warm,
 	.fs-input,
 	.fs-btn-primary,
 	.fs-btn-ghost,
-	.fs-btn-danger-ghost {
+	.fs-btn-danger-ghost,
+	.fs-drawer {
 		border: 1px solid ButtonText;
+	}
+
+	.fs-activity-bar,
+	.fs-progress-bar-fill {
+		forced-color-adjust: none;
+		background-color: ButtonText;
+		border: 1px solid ButtonText;
+	}
+
+	.fs-activity-bar[data-active='true'] {
+		background-color: Highlight;
+		border-color: Highlight;
+	}
+
+	.fs-activity-bar[data-empty='true'] {
+		background-color: Canvas;
+		border-color: GrayText;
 	}
 
 	.fs-btn-ghost[aria-pressed='true'],
