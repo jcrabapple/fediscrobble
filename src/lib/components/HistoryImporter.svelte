@@ -609,6 +609,7 @@
 						<option value="spotify">Spotify Extended Streaming History JSON</option>
 						<option value="panoscrobbler">PanoScrobbler JSON / JSONL</option>
 						<option value="maloja">Maloja JSON</option>
+						<option value="fediscrobble-portable">FediScrobble Takeout JSON</option>
 					</select>
 				</div>
 

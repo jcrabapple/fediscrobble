@@ -1,8 +1,20 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
-import { actors, localAccounts, releases, scrobbles } from './db/schema';
+import {
+	actors,
+	apFollows,
+	editRules,
+	localAccounts,
+	obsessions,
+	releases,
+	rotationItems,
+	scrobbles,
+	trackFeedback,
+	userTags
+} from './db/schema';
 import { getPublicOrigin } from './federation';
 import { recordScrobblesBatch, type ScrobbleInput, type ScrobbleVisibility } from './scrobble';
+import { assertPublicHttpUrl, readBoundedJson, readBoundedText, safePublicFetch } from './url';
 import { parseCsvRows, parseImportTimestamp, parseLastFmCsvDetailed } from '#lib/import-parsers';
 
 export { parseCsvRows };
@@ -561,6 +573,516 @@ export async function exportCsvArchive(actorId: string): Promise<string> {
 export async function exportJsonlArchive(actorId: string): Promise<string> {
 	const archive = await exportListenBrainzArchive(actorId);
 	return archive.listens.map((listen) => JSON.stringify(listen)).join('\n');
+}
+
+const LASTFM_CSV_HEADER_COLUMNS = [
+	'artist',
+	'album',
+	'track',
+	'timestamp',
+	'album_artist',
+	'duration'
+] as const;
+
+/**
+ * Last.fm-compatible CSV ready for Open Scrobbler, Last.fm Scrubbler, and Finale.
+ * Uses RFC 4180 quoting plus spreadsheet formula-injection neutralization.
+ */
+export async function exportLastFmCsvArchive(actorId: string): Promise<string> {
+	const rows = await db
+		.select({
+			scrobble: scrobbles
+		})
+		.from(scrobbles)
+		.where(eq(scrobbles.actorId, actorId))
+		.orderBy(desc(scrobbles.listenedAt));
+
+	const lines: string[] = [LASTFM_CSV_HEADER_COLUMNS.join(',')];
+	for (const { scrobble } of rows) {
+		const isoUtc = scrobble.listenedAt.toISOString().replace(/\.\d{3}Z$/, 'Z');
+		const durationSeconds =
+			scrobble.durationMs && scrobble.durationMs > 0 ? Math.round(scrobble.durationMs / 1000) : '';
+		const cells: unknown[] = [
+			scrobble.artistName,
+			scrobble.albumName,
+			scrobble.trackName,
+			isoUtc,
+			scrobble.albumArtist ?? '',
+			durationSeconds
+		];
+		lines.push(cells.map((c) => csvEscapeCell(c)).join(','));
+	}
+	return lines.join('\r\n');
+}
+
+/**
+ * Complete, self-describing, platform-agnostic JSON takeout archive containing
+ * all user-owned FediScrobble data (never includes credentials, keys, or tokens).
+ */
+export async function exportPortableTakeoutArchive(actorId: string, originFallback?: string) {
+	const origin = getPublicOrigin(originFallback);
+	const [
+		actorRow,
+		scrobbleRows,
+		feedbackRows,
+		tagRows,
+		rotationRows,
+		obsessionRows,
+		ruleRows,
+		followRows
+	] = await Promise.all([
+		db
+			.select({
+				handle: actors.handle,
+				uri: actors.uri,
+				displayName: actors.displayName,
+				summary: actors.summary,
+				username: localAccounts.username,
+				instanceDomain: localAccounts.instanceDomain,
+				mastodonActorUri: localAccounts.mastodonActorUri,
+				defaultVisibility: localAccounts.defaultVisibility,
+				createdAt: localAccounts.createdAt
+			})
+			.from(actors)
+			.leftJoin(localAccounts, eq(localAccounts.actorId, actors.id))
+			.where(eq(actors.id, actorId))
+			.limit(1)
+			.then((r) => r[0] ?? null),
+		db
+			.select({
+				scrobble: scrobbles,
+				releaseMbid: releases.mbid
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(eq(scrobbles.actorId, actorId))
+			.orderBy(desc(scrobbles.listenedAt)),
+		db
+			.select()
+			.from(trackFeedback)
+			.where(eq(trackFeedback.actorId, actorId))
+			.orderBy(desc(trackFeedback.createdAt)),
+		db
+			.select()
+			.from(userTags)
+			.where(eq(userTags.actorId, actorId))
+			.orderBy(desc(userTags.createdAt)),
+		db
+			.select()
+			.from(rotationItems)
+			.where(eq(rotationItems.actorId, actorId))
+			.orderBy(asc(rotationItems.position), desc(rotationItems.createdAt)),
+		db
+			.select()
+			.from(obsessions)
+			.where(eq(obsessions.actorId, actorId))
+			.orderBy(desc(obsessions.startedAt)),
+		db
+			.select()
+			.from(editRules)
+			.where(eq(editRules.actorId, actorId))
+			.orderBy(asc(editRules.priority), asc(editRules.createdAt)),
+		db
+			.select({
+				handle: actors.handle,
+				uri: actors.uri,
+				displayName: actors.displayName,
+				state: apFollows.state,
+				createdAt: apFollows.createdAt
+			})
+			.from(apFollows)
+			.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+			.where(eq(apFollows.followerActorId, actorId))
+			.orderBy(desc(apFollows.createdAt))
+	]);
+
+	const lovedCount = feedbackRows.filter((f) => f.score > 0).length;
+	const hatedCount = feedbackRows.filter((f) => f.score < 0).length;
+
+	return {
+		format: 'fediscrobble-portable',
+		schema_version: '1.0',
+		exported_at: new Date().toISOString(),
+		source_origin: origin,
+		profile: {
+			handle: actorRow?.handle ?? '',
+			username: actorRow?.username ?? '',
+			display_name: actorRow?.displayName ?? '',
+			summary: actorRow?.summary ?? '',
+			uri: actorRow?.uri ?? '',
+			mastodon_actor_uri: actorRow?.mastodonActorUri ?? '',
+			instance_domain: actorRow?.instanceDomain ?? '',
+			default_visibility: actorRow?.defaultVisibility ?? 'public',
+			created_at: actorRow?.createdAt ? actorRow.createdAt.toISOString() : null
+		},
+		counts: {
+			scrobbles: scrobbleRows.length,
+			loved_tracks: lovedCount,
+			hated_tracks: hatedCount,
+			tags: tagRows.length,
+			rotation_items: rotationRows.length,
+			obsessions: obsessionRows.length,
+			edit_rules: ruleRows.length,
+			following: followRows.length
+		},
+		scrobbles: scrobbleRows.map(({ scrobble, releaseMbid }) => {
+			const meta = buildListenMetadata(scrobble, releaseMbid);
+			return {
+				id: scrobble.id,
+				listened_at: scrobble.listenedAt.toISOString(),
+				uts: Math.floor(scrobble.listenedAt.getTime() / 1000),
+				artist: scrobble.artistName,
+				track: scrobble.trackName,
+				album: scrobble.albumName,
+				album_artist: scrobble.albumArtist ?? null,
+				duration_ms: scrobble.durationMs ?? null,
+				visibility: scrobble.visibility,
+				source: scrobble.source,
+				media_player: meta.mediaPlayer,
+				origin_url: meta.originUrl,
+				isrc: meta.isrc,
+				musicbrainz: {
+					artist_mbids: meta.artistMbids,
+					release_mbid: meta.releaseMbid,
+					recording_mbid: scrobble.recordingMbid ?? null,
+					track_mbid: meta.trackMbid
+				}
+			};
+		}),
+		feedback: feedbackRows.map((row) => ({
+			score: row.score,
+			sentiment: row.score >= 0 ? 'loved' : 'hated',
+			artist: row.artistName,
+			track: row.trackName,
+			album: row.albumName,
+			duration_ms: row.durationMs ?? null,
+			recording_mbid: row.recordingMbid ?? null,
+			release_mbid: row.releaseMbid ?? null,
+			visibility: row.visibility,
+			created_at: row.createdAt.toISOString()
+		})),
+		tags: tagRows.map((row) => ({
+			entity_type: row.entityType,
+			artist: row.entityArtistName,
+			name: row.entityName,
+			tag: row.tag,
+			visibility: row.visibility,
+			created_at: row.createdAt.toISOString()
+		})),
+		rotation: rotationRows.map((row) => ({
+			position: row.position,
+			artist: row.artistName,
+			album: row.albumName,
+			note: row.note,
+			cover_url: row.coverUrl ?? null,
+			created_at: row.createdAt.toISOString()
+		})),
+		obsessions: obsessionRows.map((row) => ({
+			artist: row.artistName,
+			track: row.trackName,
+			album: row.albumName,
+			reason: row.reason,
+			recording_mbid: row.recordingMbid ?? null,
+			visibility: row.visibility,
+			started_at: row.startedAt.toISOString(),
+			expires_at: row.expiresAt.toISOString(),
+			ended_at: row.endedAt ? row.endedAt.toISOString() : null
+		})),
+		edit_rules: ruleRows.map((row) => {
+			let regexFields: string[] = [];
+			try {
+				const parsed = JSON.parse(row.regexFieldsJson) as unknown;
+				if (Array.isArray(parsed)) {
+					regexFields = parsed.filter((v): v is string => typeof v === 'string');
+				}
+			} catch {
+				regexFields = [];
+			}
+			return {
+				kind: row.kind,
+				name: row.name,
+				enabled: row.enabled,
+				priority: row.priority,
+				match: {
+					artist: row.matchArtist ?? null,
+					track: row.matchTrack ?? null,
+					album: row.matchAlbum ?? null
+				},
+				regex: {
+					pattern: row.regexPattern ?? null,
+					flags: row.regexFlags,
+					fields: regexFields,
+					extract_mode: row.extractMode,
+					extract_source_field: row.extractSourceField
+				},
+				replace: {
+					artist: row.replaceArtist ?? null,
+					track: row.replaceTrack ?? null,
+					album: row.replaceAlbum ?? null,
+					album_artist: row.replaceAlbumArtist ?? null
+				},
+				stop_after_match: row.stopAfterMatch,
+				created_at: row.createdAt.toISOString()
+			};
+		}),
+		following: followRows.map((row) => ({
+			handle: row.handle,
+			uri: row.uri,
+			display_name: row.displayName,
+			state: row.state,
+			followed_at: row.createdAt.toISOString()
+		}))
+	};
+}
+
+export const DEFAULT_LISTENBRAINZ_SERVER_URL = 'https://api.listenbrainz.org';
+export const DEFAULT_LISTENBRAINZ_EXPORT_BATCH_SIZE = 250;
+export const MAX_LISTENBRAINZ_EXPORT_BATCH_SIZE = 500;
+const EXPORT_USER_AGENT = 'FediScrobble/0.4.0 (https://fediscrobble.app)';
+
+export class ListenBrainzExportAuthError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ListenBrainzExportAuthError';
+	}
+}
+
+export class ListenBrainzExportRateLimitError extends Error {
+	readonly retryAfterSeconds: number;
+
+	constructor(message: string, retryAfterSeconds = 5) {
+		super(message);
+		this.name = 'ListenBrainzExportRateLimitError';
+		this.retryAfterSeconds = Math.max(1, Math.min(120, Math.floor(retryAfterSeconds)));
+	}
+}
+
+export interface ListenBrainzExportBatchResult {
+	submitted: number;
+	total: number;
+	offset: number;
+	nextOffset: number;
+	hasMore: boolean;
+	targetUser: string | null;
+	serverUrl: string;
+	rateLimitRemaining: number | null;
+	rateLimitResetIn: number | null;
+}
+
+export function normalizeListenBrainzServerUrl(raw?: string | null): string {
+	const candidate = (raw ?? '').trim() || DEFAULT_LISTENBRAINZ_SERVER_URL;
+	const parsed = assertPublicHttpUrl(candidate, 'ListenBrainz server URL');
+	if (parsed.search || parsed.hash) {
+		throw new Error('ListenBrainz server URL must not include a query string or fragment');
+	}
+	const path = parsed.pathname.replace(/\/+$/, '');
+	return `${parsed.origin}${path}`;
+}
+
+function parseRateLimitSeconds(headers: Headers, fallback = 5): number {
+	const raw = headers.get('retry-after') || headers.get('x-ratelimit-reset-in') || '';
+	const parsed = Number.parseInt(raw.trim(), 10);
+	if (Number.isFinite(parsed) && parsed > 0) return parsed;
+	return fallback;
+}
+
+function parseOptionalHeaderInt(headers: Headers, name: string): number | null {
+	const raw = headers.get(name);
+	if (!raw) return null;
+	const n = Number.parseInt(raw.trim(), 10);
+	return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Push a batch of FediScrobble listens directly to ListenBrainz (or any
+ * ListenBrainz-compatible server) using `/1/submit-listens` with
+ * `listen_type: "import"`. The supplied user token is never persisted or logged.
+ */
+export async function pushListenBrainzExportBatch(params: {
+	actorId: string;
+	token: string;
+	serverUrl?: string | null;
+	includeFollowersOnly?: boolean;
+	offset?: number;
+	batchSize?: number;
+	validateToken?: boolean;
+}): Promise<ListenBrainzExportBatchResult> {
+	const token = params.token.trim();
+	if (!token) {
+		throw new ListenBrainzExportAuthError('ListenBrainz user token is required');
+	}
+	if (token.length > 256) {
+		throw new ListenBrainzExportAuthError('ListenBrainz user token is too long');
+	}
+
+	const serverUrl = normalizeListenBrainzServerUrl(params.serverUrl);
+	const includeFollowersOnly = Boolean(params.includeFollowersOnly);
+	const offset = Math.max(0, Math.floor(params.offset ?? 0));
+	const batchSize = Math.max(
+		1,
+		Math.min(
+			MAX_LISTENBRAINZ_EXPORT_BATCH_SIZE,
+			Math.floor(params.batchSize ?? DEFAULT_LISTENBRAINZ_EXPORT_BATCH_SIZE)
+		)
+	);
+	const shouldValidate = params.validateToken ?? offset === 0;
+
+	let targetUser: string | null = null;
+	if (shouldValidate) {
+		const validateRes = await safePublicFetch(`${serverUrl}/1/validate-token`, {
+			method: 'GET',
+			headers: {
+				Authorization: `Token ${token}`,
+				Accept: 'application/json',
+				'User-Agent': EXPORT_USER_AGENT
+			},
+			signal: AbortSignal.timeout(12_000)
+		});
+
+		if (validateRes.status === 429) {
+			throw new ListenBrainzExportRateLimitError(
+				'ListenBrainz rate limit reached while validating token',
+				parseRateLimitSeconds(validateRes.headers)
+			);
+		}
+		if (validateRes.status === 401 || validateRes.status === 403) {
+			throw new ListenBrainzExportAuthError('ListenBrainz rejected the provided user token');
+		}
+		if (!validateRes.ok) {
+			throw new Error(`ListenBrainz token check failed with HTTP ${validateRes.status}`);
+		}
+
+		const data = await readBoundedJson<{ valid?: boolean; user_name?: string; message?: string }>(
+			validateRes,
+			64 * 1024
+		);
+		if (!data.valid) {
+			throw new ListenBrainzExportAuthError(
+				data.message || 'ListenBrainz reported that this user token is invalid'
+			);
+		}
+		targetUser =
+			typeof data.user_name === 'string' && data.user_name.trim() ? data.user_name.trim() : null;
+	}
+
+	const whereClause = includeFollowersOnly
+		? eq(scrobbles.actorId, params.actorId)
+		: and(
+				eq(scrobbles.actorId, params.actorId),
+				inArray(scrobbles.visibility, ['public', 'unlisted'])
+			);
+
+	const [countRow, rows] = await Promise.all([
+		db
+			.select({ total: sql<number>`count(*)` })
+			.from(scrobbles)
+			.where(whereClause)
+			.then((r) => r[0]),
+		db
+			.select({
+				scrobble: scrobbles,
+				releaseMbid: releases.mbid
+			})
+			.from(scrobbles)
+			.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(whereClause)
+			.orderBy(asc(scrobbles.listenedAt), asc(scrobbles.id))
+			.limit(batchSize)
+			.offset(offset)
+	]);
+
+	const total = Number(countRow?.total ?? 0);
+	if (rows.length === 0) {
+		return {
+			submitted: 0,
+			total,
+			offset,
+			nextOffset: offset,
+			hasMore: false,
+			targetUser,
+			serverUrl,
+			rateLimitRemaining: null,
+			rateLimitResetIn: null
+		};
+	}
+
+	const payload = rows.map(({ scrobble, releaseMbid }) => {
+		const meta = buildListenMetadata(scrobble, releaseMbid);
+		return {
+			listened_at: Math.floor(scrobble.listenedAt.getTime() / 1000),
+			track_metadata: {
+				artist_name: scrobble.artistName,
+				track_name: scrobble.trackName,
+				...(scrobble.albumName ? { release_name: scrobble.albumName } : {}),
+				additional_info: {
+					submission_client: 'FediScrobble',
+					...(scrobble.durationMs ? { duration_ms: scrobble.durationMs } : {}),
+					...(meta.releaseMbid ? { release_mbid: meta.releaseMbid } : {}),
+					...(scrobble.recordingMbid ? { recording_mbid: scrobble.recordingMbid } : {}),
+					...(meta.trackMbid ? { track_mbid: meta.trackMbid } : {}),
+					...(meta.artistMbids.length > 0 ? { artist_mbids: meta.artistMbids } : {}),
+					...(meta.isrc ? { isrc: meta.isrc } : {}),
+					...(meta.originUrl ? { origin_url: meta.originUrl } : {}),
+					...(meta.mediaPlayer ? { media_player: meta.mediaPlayer } : {})
+				}
+			}
+		};
+	});
+
+	const submitRes = await safePublicFetch(`${serverUrl}/1/submit-listens`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Token ${token}`,
+			'Content-Type': 'application/json',
+			Accept: 'application/json',
+			'User-Agent': EXPORT_USER_AGENT
+		},
+		body: JSON.stringify({
+			listen_type: 'import',
+			payload
+		}),
+		signal: AbortSignal.timeout(20_000)
+	});
+
+	if (submitRes.status === 429) {
+		await submitRes.body?.cancel().catch(() => {});
+		throw new ListenBrainzExportRateLimitError(
+			'ListenBrainz rate limit reached; pause briefly and resume',
+			parseRateLimitSeconds(submitRes.headers)
+		);
+	}
+	if (submitRes.status === 401 || submitRes.status === 403) {
+		await submitRes.body?.cancel().catch(() => {});
+		throw new ListenBrainzExportAuthError('ListenBrainz rejected the provided user token');
+	}
+	if (!submitRes.ok) {
+		const errText = await readBoundedText(submitRes, 4096).catch(() => '');
+		let errMsg = `ListenBrainz returned HTTP ${submitRes.status}`;
+		try {
+			const parsedErr = JSON.parse(errText) as { error?: string; message?: string };
+			if (parsedErr.error || parsedErr.message) {
+				errMsg = `ListenBrainz error: ${parsedErr.error || parsedErr.message}`;
+			}
+		} catch {
+			// keep status message
+		}
+		throw new Error(errMsg);
+	}
+
+	await submitRes.body?.cancel().catch(() => {});
+
+	const nextOffset = offset + rows.length;
+	return {
+		submitted: rows.length,
+		total,
+		offset,
+		nextOffset,
+		hasMore: nextOffset < total,
+		targetUser,
+		serverUrl,
+		rateLimitRemaining: parseOptionalHeaderInt(submitRes.headers, 'x-ratelimit-remaining'),
+		rateLimitResetIn: parseOptionalHeaderInt(submitRes.headers, 'x-ratelimit-reset-in')
+	};
 }
 
 export async function exportActivityStreamsArchive(actorId: string, originFallback?: string) {

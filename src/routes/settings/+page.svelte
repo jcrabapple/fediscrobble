@@ -7,6 +7,7 @@
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
+	import DataExportPanel from '#lib/components/DataExportPanel.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import HistoryImporter from '#lib/components/HistoryImporter.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
@@ -1297,28 +1298,7 @@
 			/>
 
 			<div class="border-t border-[var(--fs-line)] pt-6 md:border-t-0 md:border-l md:pt-0 md:pl-8">
-				<h2 class="fs-h2">Download your archive</h2>
-				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
-					Your listening history belongs to you. Export every scrobble anytime in standard open
-					formats.
-				</p>
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
-					<a href="/api/export?format=listenbrainz" class="fs-btn-ghost min-h-10 w-full sm:w-auto">
-						Export ListenBrainz JSON
-					</a>
-					<a
-						href="/api/export?format=activitystreams"
-						class="fs-btn-ghost min-h-10 w-full sm:w-auto"
-					>
-						Export ActivityStreams JSON-LD
-					</a>
-				</div>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				<p class="fs-meta mt-3 [text-wrap:pretty] text-[var(--fs-muted)]">
-					ListenBrainz JSON works with other scrobblers; ActivityStreams JSON-LD is the open
-					Fediverse/ActivityPub format for archiving or moving your listening history.
-				</p>
+				<DataExportPanel totalScrobbles={data.account.totalScrobbles} />
 			</div>
 		</div>
 

@@ -1,5 +1,5 @@
 export type DetectedImportFormat =
-	'lastfm-csv' | 'listenbrainz' | 'spotify' | 'panoscrobbler' | 'maloja';
+	'lastfm-csv' | 'listenbrainz' | 'spotify' | 'panoscrobbler' | 'maloja' | 'fediscrobble-portable';
 
 export type ImportFormat = 'auto' | DetectedImportFormat;
 
@@ -36,7 +36,8 @@ export const IMPORT_FORMAT_LABELS: Record<DetectedImportFormat, string> = {
 	listenbrainz: 'ListenBrainz JSON / JSONL',
 	spotify: 'Spotify Streaming History JSON',
 	panoscrobbler: 'PanoScrobbler JSON / JSONL',
-	maloja: 'Maloja JSON'
+	maloja: 'Maloja JSON',
+	'fediscrobble-portable': 'FediScrobble Takeout JSON'
 };
 
 export function parseCsvRows(input: string): string[][] {
@@ -725,6 +726,96 @@ export function parseMalojaArchive(text: string, fileName?: string): ParseArchiv
 	return { format: 'maloja', listens, skipped, issues };
 }
 
+export function parseFediScrobblePortableArchive(
+	text: string,
+	fileName?: string
+): ParseArchiveResult {
+	const issues: ValidationIssue[] = [];
+	const trimmed = text.replace(/^\uFEFF/, '').trim();
+	if (!trimmed) {
+		return { format: 'fediscrobble-portable', listens: [], skipped: 0, issues };
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed) as unknown;
+	} catch {
+		recordIssue(issues, 1, 'Invalid JSON in FediScrobble takeout archive', fileName);
+		return { format: 'fediscrobble-portable', listens: [], skipped: 1, issues };
+	}
+
+	if (
+		!parsed ||
+		typeof parsed !== 'object' ||
+		Array.isArray(parsed) ||
+		!Array.isArray((parsed as Record<string, unknown>).scrobbles)
+	) {
+		recordIssue(
+			issues,
+			1,
+			'Expected a FediScrobble portable JSON object containing a scrobbles array',
+			fileName
+		);
+		return { format: 'fediscrobble-portable', listens: [], skipped: 1, issues };
+	}
+
+	const rawScrobbles = (parsed as Record<string, unknown>).scrobbles as unknown[];
+	const listens: NormalizedListen[] = [];
+	let skipped = 0;
+
+	for (let i = 0; i < rawScrobbles.length; i++) {
+		const rowNum = i + 1;
+		const raw = rawScrobbles[i];
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+			skipped += 1;
+			recordIssue(issues, rowNum, 'Expected a scrobble object', fileName);
+			continue;
+		}
+		const item = raw as Record<string, unknown>;
+		const artistName = cleanOptionalString(item.artist) ?? '';
+		const trackName = cleanOptionalString(item.track) ?? '';
+		const albumName = cleanOptionalString(item.album) ?? '';
+
+		if (!artistName || !trackName) {
+			skipped += 1;
+			recordIssue(
+				issues,
+				rowNum,
+				!artistName ? 'Missing artist name' : 'Missing track name',
+				fileName
+			);
+			continue;
+		}
+
+		const listenedAt = parseImportTimestamp(
+			(item.listened_at as string | number | undefined) ?? (item.uts as string | number | undefined)
+		);
+		if (!listenedAt) {
+			skipped += 1;
+			recordIssue(issues, rowNum, 'Missing or invalid listened_at timestamp', fileName);
+			continue;
+		}
+
+		const mb =
+			item.musicbrainz && typeof item.musicbrainz === 'object'
+				? (item.musicbrainz as Record<string, unknown>)
+				: null;
+
+		listens.push({
+			artistName,
+			trackName,
+			albumName,
+			listenedAt: listenedAt.toISOString(),
+			durationMs: cleanDurationMs(item.duration_ms, false),
+			releaseMbid: cleanOptionalString(mb?.release_mbid) ?? cleanOptionalString(item.release_mbid),
+			recordingMbid:
+				cleanOptionalString(mb?.recording_mbid) ?? cleanOptionalString(item.recording_mbid)
+		});
+	}
+
+	return { format: 'fediscrobble-portable', listens, skipped, issues };
+}
+
 function detectFromSampleObject(obj: Record<string, unknown>): DetectedImportFormat | null {
 	if ('track_metadata' in obj && typeof obj.track_metadata === 'object') {
 		return 'listenbrainz';
@@ -768,6 +859,9 @@ export function detectImportFormat(text: string, fileName?: string): DetectedImp
 			}
 			if (parsed && typeof parsed === 'object') {
 				const obj = parsed as Record<string, unknown>;
+				if (obj.format === 'fediscrobble-portable' && Array.isArray(obj.scrobbles)) {
+					return 'fediscrobble-portable';
+				}
 				if (
 					obj.format === 'listenbrainz' ||
 					Array.isArray(obj.listens) ||
@@ -835,6 +929,8 @@ export function parseImportArchive(
 			return parsePanoScrobblerArchive(text, fileName);
 		case 'maloja':
 			return parseMalojaArchive(text, fileName);
+		case 'fediscrobble-portable':
+			return parseFediScrobblePortableArchive(text, fileName);
 		case 'lastfm-csv':
 		default:
 			return parseLastFmCsvDetailed(text, fileName);

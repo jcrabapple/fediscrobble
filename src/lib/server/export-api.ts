@@ -3,7 +3,9 @@ import {
 	exportActivityStreamsArchive,
 	exportCsvArchive,
 	exportJsonlArchive,
-	exportListenBrainzArchive
+	exportLastFmCsvArchive,
+	exportListenBrainzArchive,
+	exportPortableTakeoutArchive
 } from './portability';
 
 export interface ExportArchiveOptions {
@@ -24,6 +26,8 @@ export async function handleExportArchive({
 		(includeActivityStreams && formatParam === 'activitystreams') ||
 		formatParam === 'csv' ||
 		formatParam === 'jsonl' ||
+		formatParam === 'lastfm-csv' ||
+		formatParam === 'takeout' ||
 		formatParam === 'listenbrainz'
 			? formatParam
 			: 'listenbrainz';
@@ -37,6 +41,30 @@ export async function handleExportArchive({
 				...PRIVATE_NO_STORE,
 				'Content-Type': 'application/activity+json; charset=utf-8',
 				'Content-Disposition': `attachment; filename="fediscrobble-${username}-activitystreams-${dateStamp}.jsonld"`
+			}
+		});
+	}
+
+	if (format === 'takeout') {
+		const archive = await exportPortableTakeoutArchive(actorId, url.origin);
+		return new Response(JSON.stringify(archive, null, 2), {
+			status: 200,
+			headers: {
+				...PRIVATE_NO_STORE,
+				'Content-Type': 'application/json; charset=utf-8',
+				'Content-Disposition': `attachment; filename="fediscrobble-${username}-takeout-${dateStamp}.json"`
+			}
+		});
+	}
+
+	if (format === 'lastfm-csv') {
+		const csv = await exportLastFmCsvArchive(actorId);
+		return new Response(csv, {
+			status: 200,
+			headers: {
+				...PRIVATE_NO_STORE,
+				'Content-Type': 'text/csv; charset=utf-8',
+				'Content-Disposition': `attachment; filename="fediscrobble-${username}-lastfm-${dateStamp}.csv"`
 			}
 		});
 	}
