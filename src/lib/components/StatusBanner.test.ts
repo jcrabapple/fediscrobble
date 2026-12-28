@@ -73,6 +73,23 @@ describe('StatusBanner', () => {
 		expect(errorBox.body).not.toContain('role="alert"');
 	});
 
+	it('forwards optional id attribute to inline and boxed elements', () => {
+		const inline = render(StatusBanner, {
+			props: { id: 'follow-handle-status', message: 'Handle not found.', tone: 'error' }
+		});
+		expect(inline.body).toContain('id="follow-handle-status"');
+
+		const boxed = render(StatusBanner, {
+			props: {
+				id: 'boxed-status',
+				message: 'Saved.',
+				tone: 'success',
+				variant: 'box'
+			}
+		});
+		expect(boxed.body).toContain('id="boxed-status"');
+	});
+
 	it('renders nothing when message is null, undefined, or whitespace', () => {
 		expect(render(StatusBanner, { props: { message: null } }).body).not.toContain('<p');
 		expect(render(StatusBanner, { props: { message: undefined } }).body).not.toContain('<p');

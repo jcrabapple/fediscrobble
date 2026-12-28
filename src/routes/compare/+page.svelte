@@ -46,27 +46,47 @@
 		</div>
 
 		<form method="GET" action="/compare" class="mt-6 grid items-end gap-3 sm:grid-cols-12">
-			<FormField id="compare-a" label="First listener" class="sm:col-span-4">
-				<input
-					id="compare-a"
-					type="text"
-					name="a"
-					required
-					value={data.handleA}
-					placeholder="e.g. jcrabapple"
-					class="fs-input w-full"
-				/>
+			<FormField
+				id="compare-a"
+				label="First listener"
+				describedBy={data.errorMessage ? 'compare-error' : undefined}
+				invalid={Boolean(data.errorMessage)}
+				class="sm:col-span-4"
+			>
+				{#snippet children({ describedby, invalid })}
+					<input
+						id="compare-a"
+						type="text"
+						name="a"
+						required
+						value={data.handleA}
+						aria-describedby={describedby}
+						aria-invalid={invalid}
+						placeholder="e.g. jcrabapple"
+						class="fs-input w-full"
+					/>
+				{/snippet}
 			</FormField>
-			<FormField id="compare-b" label="Second listener" class="sm:col-span-4">
-				<input
-					id="compare-b"
-					type="text"
-					name="b"
-					required
-					value={data.handleB}
-					placeholder="e.g. @friend@music.site"
-					class="fs-input w-full"
-				/>
+			<FormField
+				id="compare-b"
+				label="Second listener"
+				describedBy={data.errorMessage ? 'compare-error' : undefined}
+				invalid={Boolean(data.errorMessage)}
+				class="sm:col-span-4"
+			>
+				{#snippet children({ describedby, invalid })}
+					<input
+						id="compare-b"
+						type="text"
+						name="b"
+						required
+						value={data.handleB}
+						aria-describedby={describedby}
+						aria-invalid={invalid}
+						placeholder="e.g. @friend@music.site"
+						class="fs-input w-full"
+					/>
+				{/snippet}
 			</FormField>
 			<FormField id="compare-period" label="Time window" class="sm:col-span-2">
 				<select id="compare-period" name="period" value={data.period} class="fs-input w-full">
@@ -79,6 +99,7 @@
 
 		{#if data.errorMessage}
 			<p
+				id="compare-error"
 				role="alert"
 				class="fs-body mt-4 border-t border-[var(--fs-line)] pt-4 text-[var(--fs-danger)]"
 			>

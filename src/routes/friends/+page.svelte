@@ -12,16 +12,19 @@
 	let followLoading = $state(false);
 	let followMsg = $state<string | null>(null);
 	let followIsError = $state(false);
+	let followHasError = $derived(followIsError && Boolean(followMsg?.trim()));
 
 	let relayInput = $state('');
 	let relayLoading = $state(false);
 	let relayMsg = $state<string | null>(null);
 	let relayIsError = $state(false);
+	let relayHasError = $derived(relayIsError && Boolean(relayMsg?.trim()));
 
 	let atprotoFriendInput = $state('');
 	let atprotoLoading = $state(false);
 	let atprotoMsg = $state<string | null>(null);
 	let atprotoIsError = $state(false);
+	let atprotoHasError = $derived(atprotoIsError && Boolean(atprotoMsg?.trim()));
 
 	let followerMsg = $state<string | null>(null);
 	let followerIsError = $state(false);
@@ -644,15 +647,21 @@
 					<FormField
 						id="follow-handle-input"
 						label="Listener username or federated handle"
+						describedBy={followHasError ? 'follow-handle-status' : undefined}
+						invalid={followHasError}
 						class="flex-1"
 					>
-						<input
-							id="follow-handle-input"
-							type="text"
-							bind:value={followInput}
-							placeholder="@friend@scrobble.example"
-							class="fs-input w-full"
-						/>
+						{#snippet children({ describedby, invalid })}
+							<input
+								id="follow-handle-input"
+								type="text"
+								bind:value={followInput}
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								placeholder="@friend@scrobble.example"
+								class="fs-input w-full"
+							/>
+						{/snippet}
 					</FormField>
 					<ActionButton
 						type="submit"
@@ -664,6 +673,7 @@
 					</ActionButton>
 				</form>
 				<StatusBanner
+					id="follow-handle-status"
 					message={followMsg}
 					tone={followIsError ? 'error' : 'success'}
 					class="mt-2.5"
@@ -741,14 +751,24 @@
 					onsubmit={pullAtProtoFriend}
 					class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end"
 				>
-					<FormField id="atproto-friend-input" label="Bluesky or teal.fm handle" class="flex-1">
-						<input
-							id="atproto-friend-input"
-							type="text"
-							bind:value={atprotoFriendInput}
-							placeholder="alice.bsky.social"
-							class="fs-input w-full"
-						/>
+					<FormField
+						id="atproto-friend-input"
+						label="Bluesky or teal.fm handle"
+						describedBy={atprotoHasError ? 'atproto-friend-status' : undefined}
+						invalid={atprotoHasError}
+						class="flex-1"
+					>
+						{#snippet children({ describedby, invalid })}
+							<input
+								id="atproto-friend-input"
+								type="text"
+								bind:value={atprotoFriendInput}
+								aria-describedby={describedby}
+								aria-invalid={invalid}
+								placeholder="alice.bsky.social"
+								class="fs-input w-full"
+							/>
+						{/snippet}
 					</FormField>
 					<ActionButton
 						type="submit"
@@ -760,6 +780,7 @@
 					</ActionButton>
 				</form>
 				<StatusBanner
+					id="atproto-friend-status"
 					message={atprotoMsg}
 					tone={atprotoIsError ? 'error' : 'success'}
 					class="mt-2.5"
@@ -774,14 +795,24 @@
 						the club feed and weekly charts.
 					</p>
 					<form onsubmit={submitRelay} class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-end">
-						<FormField id="relay-url-input" label="Music relay URL" class="flex-1">
-							<input
-								id="relay-url-input"
-								type="url"
-								bind:value={relayInput}
-								placeholder="https://relay.example/actor"
-								class="fs-input w-full"
-							/>
+						<FormField
+							id="relay-url-input"
+							label="Music relay URL"
+							describedBy={relayHasError ? 'relay-url-status' : undefined}
+							invalid={relayHasError}
+							class="flex-1"
+						>
+							{#snippet children({ describedby, invalid })}
+								<input
+									id="relay-url-input"
+									type="url"
+									bind:value={relayInput}
+									aria-describedby={describedby}
+									aria-invalid={invalid}
+									placeholder="https://relay.example/actor"
+									class="fs-input w-full"
+								/>
+							{/snippet}
 						</FormField>
 						<ActionButton
 							type="submit"
@@ -793,6 +824,7 @@
 						</ActionButton>
 					</form>
 					<StatusBanner
+						id="relay-url-status"
 						message={relayMsg}
 						tone={relayIsError ? 'error' : 'success'}
 						class="mt-2.5"

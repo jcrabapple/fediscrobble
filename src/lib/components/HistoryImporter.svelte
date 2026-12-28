@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { beforeNavigate } from '$app/navigation';
 	import { announcePolite } from '#lib/announcer.svelte';
+	import FormField from '#lib/components/FormField.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import {
 		announceImportStateTransition,
@@ -611,28 +612,26 @@
 					</select>
 				</div>
 
-				<div>
-					<label
-						for="history-archive-files"
-						class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]"
-					>
-						Export file(s)
-					</label>
-					<input
-						id="history-archive-files"
-						bind:this={fileInputEl}
-						type="file"
-						multiple
-						disabled={isRunning}
-						accept=".csv,.json,.jsonl,.listens,text/csv,application/json"
-						onchange={handleFileChange}
-						class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
-					/>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-						Select one or multiple files (e.g. multi-year Spotify JSON parts). No 10 MB or
-						10,000-row limit.
-					</p>
-				</div>
+				<FormField
+					id="history-archive-files"
+					label="Export file(s)"
+					hint="Select one or multiple files (e.g. multi-year Spotify JSON parts). No 10 MB or 10,000-row limit."
+				>
+					{#snippet children({ describedby, invalid })}
+						<input
+							id="history-archive-files"
+							bind:this={fileInputEl}
+							type="file"
+							multiple
+							disabled={isRunning}
+							accept=".csv,.json,.jsonl,.listens,text/csv,application/json"
+							onchange={handleFileChange}
+							aria-describedby={describedby}
+							aria-invalid={invalid}
+							class="fs-meta file:fs-meta block w-full text-[var(--fs-muted)] file:mr-3 file:rounded-lg file:border file:border-[var(--fs-control-border)] file:bg-[var(--fs-surface-raised)] file:px-3 file:py-1.5 file:font-medium file:text-[var(--fs-ink)]"
+						/>
+					{/snippet}
+				</FormField>
 
 				{#if selectedFiles.length > 0 && runState !== 'parsing'}
 					<div
@@ -681,22 +680,24 @@
 						class="fs-input w-full"
 					/>
 				</div>
-				<div>
-					<label for="lastfm-api-key" class="fs-meta mb-1.5 block font-medium text-[var(--fs-ink)]">
-						Last.fm API key (optional if set on server)
-					</label>
-					<input
-						id="lastfm-api-key"
-						type="password"
-						bind:value={lastfmApiKey}
-						disabled={isRunning}
-						placeholder="Optional Last.fm API key"
-						class="fs-input w-full"
-					/>
-					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-						Fetches your complete Last.fm history page by page with automatic rate-limit backoff.
-					</p>
-				</div>
+				<FormField
+					id="lastfm-api-key"
+					label="Last.fm API key (optional if set on server)"
+					hint="Fetches your complete Last.fm history page by page with automatic rate-limit backoff."
+				>
+					{#snippet children({ describedby, invalid })}
+						<input
+							id="lastfm-api-key"
+							type="password"
+							bind:value={lastfmApiKey}
+							disabled={isRunning}
+							aria-describedby={describedby}
+							aria-invalid={invalid}
+							placeholder="Optional Last.fm API key"
+							class="fs-input w-full"
+						/>
+					{/snippet}
+				</FormField>
 			{/if}
 
 			<div>
