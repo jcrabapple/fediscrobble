@@ -509,6 +509,12 @@ export function mergeAndCleanDuplicates(
 	if (!Array.isArray(input.clusters) || input.clusters.length === 0) {
 		return { status: 'invalid', error: 'Provide at least one duplicate cluster to clean.' };
 	}
+	if (input.clusters.length > MAX_DUPLICATE_DELETE_BATCH) {
+		return {
+			status: 'invalid',
+			error: `At most ${MAX_DUPLICATE_DELETE_BATCH} clusters can be cleaned in one batch.`
+		};
+	}
 
 	const mergeMetadata = input.mergeMetadata !== false;
 	const normalizedClusters: Array<{ keepId: string; deleteIds: string[] }> = [];
@@ -519,6 +525,9 @@ export function mergeAndCleanDuplicates(
 		const keepId = typeof cluster.keep_id === 'string' ? cluster.keep_id.trim() : '';
 		if (!keepId) {
 			return { status: 'invalid', error: 'Each cluster must specify a valid keep_id.' };
+		}
+		if (keepIdSet.has(keepId)) {
+			return { status: 'invalid', error: 'Duplicate keep_id across clusters is not allowed.' };
 		}
 		if (!Array.isArray(cluster.delete_ids)) {
 			return { status: 'invalid', error: 'Each cluster must specify delete_ids as an array.' };
@@ -540,6 +549,12 @@ export function mergeAndCleanDuplicates(
 
 		keepIdSet.add(keepId);
 		for (const delId of deleteIds) {
+			if (allDeleteIdsSet.has(delId)) {
+				return {
+					status: 'invalid',
+					error: 'A scrobble ID cannot appear in delete_ids of multiple clusters.'
+				};
+			}
 			allDeleteIdsSet.add(delId);
 		}
 		normalizedClusters.push({ keepId, deleteIds });

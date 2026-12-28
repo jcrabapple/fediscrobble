@@ -394,6 +394,29 @@ describe('duplicate scanner and merge-clean workflow', () => {
 		});
 		expect(overlapRes.status).toBe('invalid');
 
+		const tooManyClusters = Array.from({ length: 201 }, (_, i) => ({
+			keep_id: `keep-${i}`,
+			delete_ids: [`del-${i}`]
+		}));
+		const clusterCapRes = mergeAndCleanDuplicates(actorId, { clusters: tooManyClusters });
+		expect(clusterCapRes.status).toBe('invalid');
+
+		const dupKeepRes = mergeAndCleanDuplicates(actorId, {
+			clusters: [
+				{ keep_id: 'keep-dup', delete_ids: ['del-1'] },
+				{ keep_id: 'keep-dup', delete_ids: ['del-2'] }
+			]
+		});
+		expect(dupKeepRes.status).toBe('invalid');
+
+		const dupDelRes = mergeAndCleanDuplicates(actorId, {
+			clusters: [
+				{ keep_id: 'keep-1', delete_ids: ['del-shared'] },
+				{ keep_id: 'keep-2', delete_ids: ['del-shared'] }
+			]
+		});
+		expect(dupDelRes.status).toBe('invalid');
+
 		// Cross-actor isolation: otherActorId's scrobbles cannot be touched by actorId
 		const otherKeep = insertRawScrobble(otherActorId, {
 			trackName: 'Private Track',
