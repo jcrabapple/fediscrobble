@@ -14,6 +14,7 @@
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { albumHref, artistHref, formatUtcTimestamp, trackHref } from '#lib/entity-urls';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import { formatScrobbleSource } from '#lib/format-source';
 	import {
@@ -348,6 +349,39 @@
 		if (!Number.isSafeInteger(nextDaySec) || nextDaySec <= 0) return;
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void goto(buildCursorHref({ maxTs: nextDaySec }));
+	}
+
+	const MONTH_NAMES = [
+		'Jan',
+		'Feb',
+		'Mar',
+		'Apr',
+		'May',
+		'Jun',
+		'Jul',
+		'Aug',
+		'Sep',
+		'Oct',
+		'Nov',
+		'Dec'
+	] as const;
+
+	function formatCalendarMonthLabel(entry: { year: number; month: number; count: number }): string {
+		const name = MONTH_NAMES[entry.month - 1] ?? String(entry.month);
+		return `${name} ${entry.year} (${entry.count.toLocaleString()})`;
+	}
+
+	function handleJumpMonthChange(e: Event) {
+		const selectEl = e.currentTarget as HTMLSelectElement;
+		const val = selectEl.value.trim();
+		const match = /^(\d{4})-(\d{2})$/.exec(val);
+		if (!match) return;
+		const year = Number.parseInt(match[1], 10);
+		const month = Number.parseInt(match[2], 10);
+		const nextMonthSec = Math.floor(Date.UTC(year, month, 1, 0, 0, 0, 0) / 1000);
+		if (!Number.isSafeInteger(nextMonthSec) || nextMonthSec <= 0) return;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(buildCursorHref({ maxTs: nextMonthSec }));
 	}
 
 	function formatTimeAgo(dateVal: Date | string): string {
@@ -846,15 +880,33 @@
 							</span>
 							<span>Spinning right now</span>
 						</div>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
 						<p class="fs-body mt-0.5 truncate font-semibold text-[var(--fs-ink)]">
-							{data.stats.nowPlaying.trackName}
+							<a
+								href={trackHref(data.stats.nowPlaying.artistName, data.stats.nowPlaying.trackName)}
+								class="fs-link text-[var(--fs-ink)]"
+							>
+								{data.stats.nowPlaying.trackName}
+							</a>
 						</p>
 						<p class="fs-meta truncate text-[var(--fs-muted)]">
-							{data.stats.nowPlaying.artistName}
+							<a href={artistHref(data.stats.nowPlaying.artistName)} class="fs-link-muted">
+								{data.stats.nowPlaying.artistName}
+							</a>
 							{#if data.stats.nowPlaying.albumName}
-								<span> · {data.stats.nowPlaying.albumName}</span>
+								<span> · </span>
+								<a
+									href={albumHref(
+										data.stats.nowPlaying.artistName,
+										data.stats.nowPlaying.albumName
+									)}
+									class="fs-link-muted"
+								>
+									{data.stats.nowPlaying.albumName}
+								</a>
 							{/if}
 						</p>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
 					</div>
 				</div>
 
@@ -1006,40 +1058,51 @@
 					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{#each data.stats.topAlbums as album (album.releaseId)}
 							{@const isSelected = data.filters.release === album.releaseId}
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a
-								href={buildRecentFilterHref({ release: album.releaseId })}
-								aria-current={isSelected ? 'true' : undefined}
-								aria-label={`${album.albumName} by ${album.artistName}, ${album.playCount} ${album.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by this album`}
+							<div
 								class={`group flex min-w-0 flex-col rounded-xl transition-colors ${
 									isSelected
 										? 'ring-2 ring-[var(--fs-accent)] ring-offset-2 ring-offset-[var(--fs-bg)]'
 										: ''
 								}`}
 							>
-								<AlbumArt
-									src={album.coverUrl}
-									alt=""
-									seed={`${album.artistName}:${album.albumName}`}
-									sizeClass="aspect-square w-full"
-									roundedClass="rounded-xl"
-								/>
-								<p
-									class="fs-body mt-2.5 truncate font-semibold text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a
+									href={albumHref(album.artistName, album.albumName)}
+									class="flex min-w-0 flex-col"
 								>
-									{album.albumName}
-								</p>
+									<AlbumArt
+										src={album.coverUrl}
+										alt=""
+										seed={`${album.artistName}:${album.albumName}`}
+										sizeClass="aspect-square w-full"
+										roundedClass="rounded-xl"
+									/>
+									<span
+										class="fs-body fs-link mt-2.5 truncate font-semibold text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+									>
+										{album.albumName}
+									</span>
+								</a>
 								<div
 									class="fs-meta flex items-baseline justify-between gap-2 text-[var(--fs-muted)]"
 								>
-									<span class="truncate">{album.artistName}</span>
+									<a href={artistHref(album.artistName)} class="fs-link-muted truncate">
+										{album.artistName}
+									</a>
 									<span class="fs-tabular shrink-0">
-										{album.playCount}
-										{album.playCount === 1 ? 'spin' : 'spins'}
+										<a
+											href={buildRecentFilterHref({ release: album.releaseId })}
+											aria-current={isSelected ? 'true' : undefined}
+											aria-label={`Filter recent spins by ${album.albumName} (${album.playCount} ${album.playCount === 1 ? 'spin' : 'spins'})`}
+											class="fs-link-muted"
+										>
+											{album.playCount}
+											{album.playCount === 1 ? 'spin' : 'spins'}
+										</a>
 									</span>
 								</div>
-							</a>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							</div>
 						{/each}
 					</div>
 				{/if}
@@ -1067,36 +1130,47 @@
 							{@const pct = Math.max(8, Math.round((artist.playCount / maxTopArtistPlays) * 100))}
 							{@const isSelected =
 								data.filters.artist.toLowerCase() === artist.artistName.toLowerCase()}
-							<li class="py-1 first:pt-0 last:pb-0">
+							<li
+								class={`-mx-2 rounded-lg px-2 py-2.5 first:pt-1 last:pb-1 ${
+									isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
+								}`}
+							>
 								<!-- eslint-disable svelte/no-navigation-without-resolve -->
-								<a
-									href={buildRecentFilterHref({ artist: artist.artistName })}
-									aria-current={isSelected ? 'true' : undefined}
-									aria-label={`Rank ${i + 1}: ${artist.artistName}, ${artist.playCount} ${artist.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by ${artist.artistName}`}
-									class={`group -mx-2 block rounded-lg px-2 py-2 transition-colors hover:bg-[var(--fs-surface-raised)] ${
-										isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
-									}`}
-								>
-									<div class="fs-body flex items-center justify-between gap-3">
+								<div class="fs-body flex items-center justify-between gap-3">
+									<span class="flex min-w-0 items-baseline font-medium text-[var(--fs-ink)]">
 										<span
-											class="min-w-0 truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+											class="fs-tabular mr-2.5 inline-block w-5 shrink-0 text-[var(--fs-muted)]"
 										>
-											<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
-												{i + 1}.
-											</span>{artist.artistName}
+											{i + 1}.
 										</span>
-										<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+										<a
+											href={artistHref(artist.artistName)}
+											class="fs-link truncate text-[var(--fs-ink)]"
+										>
+											{artist.artistName}
+										</a>
+									</span>
+									<div class="flex shrink-0 items-center gap-2.5">
+										<a
+											href={buildRecentFilterHref({ artist: artist.artistName })}
+											aria-current={isSelected ? 'true' : undefined}
+											aria-label={`Filter recent spins by ${artist.artistName}`}
+											class="fs-meta fs-link-muted"
+										>
+											Filter
+										</a>
+										<span class="fs-meta fs-tabular font-semibold text-[var(--fs-accent)]">
 											{artist.playCount}
 										</span>
 									</div>
-									<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
-										<div
-											class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-accent)]/75"
-											style={`width: ${pct}%`}
-										></div>
-									</div>
-								</a>
+								</div>
 								<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+									<div
+										class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-accent)]/75"
+										style={`width: ${pct}%`}
+									></div>
+								</div>
 							</li>
 						{/each}
 					</ol>
@@ -1127,41 +1201,54 @@
 					{#each data.stats.topTracks as track, i (track.normalizedTrackKey)}
 						{@const pct = Math.max(8, Math.round((track.playCount / maxTopTrackPlays) * 100))}
 						{@const isSelected = data.filters.track === track.normalizedTrackKey}
-						<li class="min-w-0">
+						<li
+							class={`-mx-2 min-w-0 rounded-lg px-2 py-2 ${
+								isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
+							}`}
+						>
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a
-								href={buildRecentFilterHref({ track: track.normalizedTrackKey })}
-								aria-current={isSelected ? 'true' : undefined}
-								aria-label={`Rank ${i + 1}: ${track.trackName} by ${track.artistName}, ${track.playCount} ${track.playCount === 1 ? 'spin' : 'spins'}. Filter recent spins by this track`}
-								class={`group -mx-2 block rounded-lg px-2 py-2 transition-colors hover:bg-[var(--fs-surface-raised)] ${
-									isSelected ? 'bg-[var(--fs-surface-raised)]' : ''
-								}`}
-							>
-								<div class="flex items-baseline justify-between gap-3">
-									<div class="min-w-0">
-										<p
-											class="fs-body truncate font-medium text-[var(--fs-ink)] transition-colors group-hover:text-[var(--fs-accent)]"
+							<div class="flex items-baseline justify-between gap-3">
+								<div class="min-w-0">
+									<p class="fs-body flex items-baseline truncate font-medium text-[var(--fs-ink)]">
+										<span
+											class="fs-tabular mr-2.5 inline-block w-5 shrink-0 text-[var(--fs-muted)]"
 										>
-											<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
-												{i + 1}.
-											</span>{track.trackName}
-										</p>
-										<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+											{i + 1}.
+										</span>
+										<a
+											href={trackHref(track.artistName, track.trackName)}
+											class="fs-link truncate text-[var(--fs-ink)]"
+										>
+											{track.trackName}
+										</a>
+									</p>
+									<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
+										<a href={artistHref(track.artistName)} class="fs-link-muted">
 											{track.artistName}
-										</p>
-									</div>
-									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
+										</a>
+									</p>
+								</div>
+								<div class="flex shrink-0 items-center gap-2.5">
+									<a
+										href={buildRecentFilterHref({ track: track.normalizedTrackKey })}
+										aria-current={isSelected ? 'true' : undefined}
+										aria-label={`Filter recent spins by ${track.trackName}`}
+										class="fs-meta fs-link-muted"
+									>
+										Filter
+									</a>
+									<span class="fs-meta fs-tabular font-semibold text-[var(--fs-accent)]">
 										{track.playCount}
 									</span>
 								</div>
-								<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
-									<div
-										class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-warm)]/80"
-										style={`width: ${pct}%`}
-									></div>
-								</div>
-							</a>
+							</div>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							<div class="mt-1.5 ml-7 h-1.5 overflow-hidden rounded-full bg-[#1a2231]">
+								<div
+									class="fs-progress-bar-fill h-full rounded-full bg-[var(--fs-warm)]/80"
+									style={`width: ${pct}%`}
+								></div>
+							</div>
 						</li>
 					{/each}
 				</ol>
@@ -1185,17 +1272,23 @@
 				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
 					{#each data.rotation as item (item.id)}
 						<div class="flex flex-col">
-							<AlbumArt
-								src={item.coverUrl}
-								alt=""
-								seed={`${item.artistName}:${item.albumName}`}
-								sizeClass="aspect-square w-full"
-								roundedClass="rounded-xl"
-							/>
-							<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
-								{item.albumName}
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a href={albumHref(item.artistName, item.albumName)} class="flex min-w-0 flex-col">
+								<AlbumArt
+									src={item.coverUrl}
+									alt=""
+									seed={`${item.artistName}:${item.albumName}`}
+									sizeClass="aspect-square w-full"
+									roundedClass="rounded-xl"
+								/>
+								<span class="fs-body fs-link mt-2 truncate font-semibold text-[var(--fs-ink)]">
+									{item.albumName}
+								</span>
+							</a>
+							<p class="fs-meta truncate text-[var(--fs-muted)]">
+								<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
 							</p>
-							<p class="fs-meta truncate text-[var(--fs-muted)]">{item.artistName}</p>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							{#if item.note}
 								<p class="fs-meta mt-1 break-words text-[var(--fs-muted)]">{item.note}</p>
 							{/if}
@@ -1477,22 +1570,46 @@
 									sizeClass="h-11 w-11"
 								/>
 								<div class="min-w-0 flex-1">
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
 									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-										{item.trackName}
+										<a
+											href={trackHref(item.artistName, item.trackName)}
+											class="fs-link text-[var(--fs-ink)]"
+										>
+											{item.trackName}
+										</a>
 									</p>
 									<p class="fs-meta truncate text-[var(--fs-muted)]">
-										{item.artistName}
+										<a href={artistHref(item.artistName)} class="fs-link-muted">
+											{item.artistName}
+										</a>
 										{#if item.albumName}
-											<span> · {item.albumName}</span>
+											<span> · </span>
+											<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
+												{item.albumName}
+											</a>
 										{/if}
 									</p>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 								</div>
 							</div>
 							<div
 								class="flex flex-wrap items-center justify-between gap-3 pl-[3.625rem] sm:shrink-0 sm:justify-end sm:pl-0"
 							>
 								<div class="fs-meta text-[var(--fs-muted)] sm:order-2 sm:text-right">
-									<p class="fs-tabular">{formatTimeAgo(item.listenedAt)}</p>
+									<p class="fs-tabular">
+										<!-- eslint-disable svelte/no-navigation-without-resolve -->
+										<a
+											href={`${profileBasePath}/listens/${encodeURIComponent(item.id)}`}
+											title={formatUtcTimestamp(item.listenedAt)}
+											class="fs-link-muted"
+										>
+											<time datetime={formatUtcTimestamp(item.listenedAt)}>
+												{formatTimeAgo(item.listenedAt)}
+											</time>
+										</a>
+										<!-- eslint-enable svelte/no-navigation-without-resolve -->
+									</p>
 									<p>
 										{formatScrobbleSource(item.source)}{item.visibility !== 'public'
 											? ` · ${item.visibility}`
@@ -1855,38 +1972,62 @@
 					{/if}
 				</div>
 
-				<form
-					method="GET"
-					action={profileBasePath}
-					onsubmit={handleJumpDateSubmit}
-					class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[var(--fs-surface-raised)] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
-				>
-					{#if data.period !== '7d' || page.url.searchParams.has('period')}
-						<input type="hidden" name="period" value={data.period} />
+				<div class="flex flex-wrap items-center gap-2.5">
+					{#if data.calendarMonths.length > 0}
+						<div
+							class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[var(--fs-surface-raised)] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
+						>
+							<label for="recent-jump-month" class="fs-meta shrink-0 text-[var(--fs-muted)]">
+								Jump to month
+							</label>
+							<select
+								id="recent-jump-month"
+								onchange={handleJumpMonthChange}
+								class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
+							>
+								<option value="">Select month…</option>
+								{#each data.calendarMonths as cm (`${cm.year}-${cm.month}`)}
+									<option value={`${cm.year}-${String(cm.month).padStart(2, '0')}`}>
+										{formatCalendarMonthLabel(cm)}
+									</option>
+								{/each}
+							</select>
+						</div>
 					{/if}
-					{#if data.filters.q}
-						<input type="hidden" name="q" value={data.filters.q} />
-					{/if}
-					{#if data.filters.fromParam}
-						<input type="hidden" name="from" value={data.filters.fromParam} />
-					{/if}
-					{#if data.filters.toParam}
-						<input type="hidden" name="to" value={data.filters.toParam} />
-					{/if}
-					<label for="recent-jump-date" class="fs-meta shrink-0 text-[var(--fs-muted)]">
-						Jump to date
-					</label>
-					<input
-						id="recent-jump-date"
-						name="jump_date"
-						type="date"
-						value={data.filters.jumpDate}
-						min={oldestDateStr}
-						max={todayDateStr}
-						class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
-					/>
-					<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
-				</form>
+
+					<form
+						method="GET"
+						action={profileBasePath}
+						onsubmit={handleJumpDateSubmit}
+						class="flex items-center gap-2 rounded-[0.625rem] border border-[var(--fs-control-border)] bg-[var(--fs-surface-raised)] px-3 py-1.5 transition-colors focus-within:border-[var(--fs-accent)]"
+					>
+						{#if data.period !== '7d' || page.url.searchParams.has('period')}
+							<input type="hidden" name="period" value={data.period} />
+						{/if}
+						{#if data.filters.q}
+							<input type="hidden" name="q" value={data.filters.q} />
+						{/if}
+						{#if data.filters.fromParam}
+							<input type="hidden" name="from" value={data.filters.fromParam} />
+						{/if}
+						{#if data.filters.toParam}
+							<input type="hidden" name="to" value={data.filters.toParam} />
+						{/if}
+						<label for="recent-jump-date" class="fs-meta shrink-0 text-[var(--fs-muted)]">
+							Jump to date
+						</label>
+						<input
+							id="recent-jump-date"
+							name="jump_date"
+							type="date"
+							value={data.filters.jumpDate}
+							min={oldestDateStr}
+							max={todayDateStr}
+							class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
+						/>
+						<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
+					</form>
+				</div>
 
 				<div class="flex items-center gap-2.5">
 					{#if data.stats.recentPagination.hasOlder && data.stats.recentPagination.olderCursor !== null}
@@ -1943,16 +2084,26 @@
 								sizeClass="h-11 w-11"
 							/>
 							<div class="min-w-0 flex-1">
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
 								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
 									<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
-									{item.trackName}
+									<a
+										href={trackHref(item.artistName, item.trackName)}
+										class="fs-link text-[var(--fs-ink)]"
+									>
+										{item.trackName}
+									</a>
 								</p>
 								<p class="fs-meta truncate text-[var(--fs-muted)]">
-									{item.artistName}
+									<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
 									{#if item.albumName}
-										<span> · {item.albumName}</span>
+										<span> · </span>
+										<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
+											{item.albumName}
+										</a>
 									{/if}
 								</p>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							</div>
 						</div>
 						<p class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">

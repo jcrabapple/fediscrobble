@@ -218,6 +218,17 @@ export const scrobbles = sqliteTable(
 		index('scrobbles_actor_vis_release_idx').on(table.actorId, table.visibility, table.releaseId),
 		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
 		index('scrobbles_vis_time_idx').on(table.visibility, table.listenedAt),
+		index('scrobbles_vis_artist_time_idx').on(
+			table.visibility,
+			table.normalizedArtistKey,
+			table.listenedAt
+		),
+		index('scrobbles_vis_track_time_idx').on(
+			table.visibility,
+			table.normalizedTrackKey,
+			table.listenedAt
+		),
+		index('scrobbles_vis_release_time_idx').on(table.visibility, table.releaseId, table.listenedAt),
 		index('scrobbles_release_idx').on(table.releaseId),
 		index('scrobbles_actor_rec_mbid_idx').on(table.actorId, table.recordingMbid),
 		uniqueIndex('scrobbles_ap_uri_idx').on(table.apActivityUri),
@@ -370,4 +381,32 @@ export const collageSnapshots = sqliteTable(
 			.$defaultFn(() => new Date())
 	},
 	(table) => [index('collage_snapshots_actor_created_idx').on(table.actorId, table.createdAt)]
+);
+
+export const entityMetadata = sqliteTable(
+	'entity_metadata',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		entityType: text('entity_type').notNull(), // 'artist' | 'album' | 'track'
+		normalizedKey: text('normalized_key').notNull(), // artistKey | artistKey::albumKey | artistKey::trackKey
+		displayName: text('display_name').notNull(),
+		secondaryName: text('secondary_name').notNull().default(''), // artistName for album/track
+		mbid: text('mbid'), // artist MBID, release-group MBID, or recording MBID
+		summary: text('summary'), // Plain text excerpt, <= 1200 chars, stripped HTML
+		summarySource: text('summary_source'), // 'wikipedia' | 'musicbrainz' | null
+		summaryUrl: text('summary_url'), // Canonical attribution link (https:// only)
+		imageUrl: text('image_url'), // Sanitized https:// image URL
+		externalUrlsJson: text('external_urls_json').notNull().default('{}'),
+		mbTagsJson: text('mb_tags_json').notNull().default('[]'), // JSON string[] of MB community tags
+		fetchedAt: integer('fetched_at', { mode: 'timestamp_ms' })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [
+		uniqueIndex('entity_metadata_type_key_idx').on(table.entityType, table.normalizedKey),
+		index('entity_metadata_mbid_idx').on(table.mbid)
+	]
 );

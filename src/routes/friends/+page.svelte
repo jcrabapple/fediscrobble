@@ -6,6 +6,13 @@
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
+	import {
+		albumHref,
+		artistHref,
+		formatUtcTimestamp,
+		listenPermalinkHref,
+		trackHref
+	} from '#lib/entity-urls';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import type { PageData } from './$types';
 
@@ -401,9 +408,22 @@
 									<span class="fs-eq-bar"></span>
 									<span class="fs-eq-bar"></span>
 								</span>
-								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">{item.trackName}</p>
+								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
+									<a
+										href={trackHref(item.artistName, item.trackName)}
+										class="fs-link text-[var(--fs-ink)]"
+									>
+										{item.trackName}
+									</a>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								</p>
 							</div>
-							<p class="fs-meta truncate text-[var(--fs-muted)]">{item.artistName}</p>
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<p class="fs-meta truncate text-[var(--fs-muted)]">
+								<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
+							</p>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							{#if localUser}
 								<a
 									href={resolve('/users/[identifier]', { identifier: localUser })}
@@ -499,15 +519,27 @@
 									sizeClass="h-11 w-11"
 								/>
 								<div class="min-w-0">
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
 									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-										{play.trackName}
+										<a
+											href={trackHref(play.artistName, play.trackName)}
+											class="fs-link text-[var(--fs-ink)]"
+										>
+											{play.trackName}
+										</a>
 									</p>
 									<p class="fs-meta truncate text-[var(--fs-muted)]">
-										{play.artistName}
+										<a href={artistHref(play.artistName)} class="fs-link-muted">
+											{play.artistName}
+										</a>
 										{#if play.albumName}
-											<span> · {play.albumName}</span>
+											<span> · </span>
+											<a href={albumHref(play.artistName, play.albumName)} class="fs-link-muted">
+												{play.albumName}
+											</a>
 										{/if}
 									</p>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 									<p class="fs-meta truncate">
 										{#if localUser}
 											<a
@@ -527,9 +559,24 @@
 									</p>
 								</div>
 							</div>
-							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
-								{formatTimeAgo(play.listenedAt)}
-							</span>
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={listenPermalinkHref({
+									id: play.id,
+									username: play.actorUsername ?? localUser,
+									actorHandle: play.actorHandle,
+									actorUri: play.actorUri,
+									isLocal: play.isLocal,
+									atprotoUri: play.atprotoUri
+								})}
+								title={formatUtcTimestamp(play.listenedAt)}
+								class="fs-meta fs-link-muted fs-tabular shrink-0"
+							>
+								<time datetime={formatUtcTimestamp(play.listenedAt)}>
+									{formatTimeAgo(play.listenedAt)}
+								</time>
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</li>
 					{/each}
 				</ul>

@@ -1,0 +1,258 @@
+import { error, fail, redirect } from '@sveltejs/kit';
+import { and, eq, sql } from 'drizzle-orm';
+import type { Actions, PageServerLoad } from './$types';
+import { db } from '#lib/server/db';
+import { localAccounts, scrobbles } from '#lib/server/db/schema';
+import { getSingleListenDetail } from '#lib/server/entities';
+import { getPublicOrigin } from '#lib/server/federation';
+import { deleteLbListen, recordLbFeedback } from '#lib/server/listenbrainz';
+import { updateScrobbleMetadata } from '#lib/server/scrobble';
+
+function formStr(formData: FormData, key: string): string {
+	const val = formData.get(key);
+	return typeof val === 'string' ? val.trim() : '';
+}
+
+async function resolveProfileOwner(identifier: string, locals: App.Locals) {
+	if (!locals.user) {
+		return {
+			ok: false as const,
+			status: 401 as const,
+			error: 'You must be signed in to manage your listening history.'
+		};
+	}
+
+	const lowerIdentifier = identifier.trim().toLowerCase();
+	const [row] = await db
+		.select({ actorId: localAccounts.actorId, username: localAccounts.username })
+		.from(localAccounts)
+		.where(sql`lower(${localAccounts.username}) = ${lowerIdentifier}`)
+		.limit(1);
+
+	if (!row) {
+		return { ok: false as const, status: 404 as const, error: 'Listener not found.' };
+	}
+
+	if (locals.user.actor.id !== row.actorId) {
+		return {
+			ok: false as const,
+			status: 403 as const,
+			error: 'You can only manage listens on your own profile.'
+		};
+	}
+
+	return { ok: true as const, actorId: row.actorId, username: row.username };
+}
+
+export async function _loadListenPermalinkPage(args: {
+	identifier: string;
+	id: string;
+	url: URL;
+	locals: App.Locals;
+}) {
+	const lowerIdentifier = args.identifier.trim().toLowerCase();
+	const [account] = await db
+		.select({
+			actorId: localAccounts.actorId,
+			username: localAccounts.username,
+			instanceDomain: localAccounts.instanceDomain
+		})
+		.from(localAccounts)
+		.where(sql`lower(${localAccounts.username}) = ${lowerIdentifier}`)
+		.limit(1);
+
+	if (!account) {
+		error(404, 'Listen not found');
+	}
+
+	const publicOrigin = getPublicOrigin(args.url.origin);
+	const listen = await getSingleListenDetail(args.id, {
+		viewerActorId: args.locals.user?.actor.id ?? null,
+		origin: publicOrigin,
+		expectedActorId: account.actorId
+	});
+
+	if (!listen) {
+		error(404, 'Listen not found');
+	}
+
+	const isOwner = args.locals.user?.actor.id === account.actorId;
+	return {
+		listen,
+		isOwner,
+		instanceDomain: isOwner ? account.instanceDomain : null,
+		publicOrigin
+	};
+}
+
+export async function _editListenAction(args: {
+	identifier: string;
+	id: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	const auth = await resolveProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'editScrobble' as const, error: auth.error });
+	}
+
+	const formData = await args.request.formData();
+	const trackName = formStr(formData, 'trackName');
+	const artistName = formStr(formData, 'artistName');
+	const albumName = formStr(formData, 'albumName');
+
+	const result = updateScrobbleMetadata(auth.actorId, args.id, {
+		trackName,
+		artistName,
+		albumName
+	});
+
+	if (result.status === 'invalid') {
+		return fail(400, { action: 'editScrobble' as const, error: result.error });
+	}
+	if (result.status === 'not_found') {
+		return fail(404, { action: 'editScrobble' as const, error: 'Listen not found.' });
+	}
+	if (result.status === 'forbidden') {
+		return fail(403, {
+			action: 'editScrobble' as const,
+			error: 'You can only edit your own listens.'
+		});
+	}
+
+	return {
+		action: 'editScrobble' as const,
+		ok: true as const,
+		scrobbleId: result.scrobble.id,
+		trackName: result.scrobble.trackName,
+		artistName: result.scrobble.artistName,
+		albumName: result.scrobble.albumName
+	};
+}
+
+export async function _deleteListenAction(args: {
+	identifier: string;
+	id: string;
+	locals: App.Locals;
+	useShortPrefix?: boolean;
+}) {
+	const auth = await resolveProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'deleteScrobble' as const, error: auth.error });
+	}
+
+	const [target] = await db
+		.select({ id: scrobbles.id, actorId: scrobbles.actorId })
+		.from(scrobbles)
+		.where(and(eq(scrobbles.id, args.id), eq(scrobbles.actorId, auth.actorId)))
+		.limit(1);
+
+	if (!target) {
+		const [anyRow] = await db
+			.select({ id: scrobbles.id })
+			.from(scrobbles)
+			.where(eq(scrobbles.id, args.id))
+			.limit(1);
+		if (anyRow) {
+			return fail(403, {
+				action: 'deleteScrobble' as const,
+				error: 'You can only delete your own listens.'
+			});
+		}
+		return fail(404, { action: 'deleteScrobble' as const, error: 'Listen not found.' });
+	}
+
+	await deleteLbListen({
+		actorId: auth.actorId,
+		recordingMsid: target.id
+	});
+
+	const prefix = args.useShortPrefix ? '/@' : '/users/';
+	redirect(303, `${prefix}${encodeURIComponent(auth.username)}`);
+}
+
+export async function _toggleListenLoveAction(args: {
+	identifier: string;
+	id: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	const auth = await resolveProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'toggleLove' as const, error: auth.error });
+	}
+
+	const formData = await args.request.formData();
+	const rawScore = formStr(formData, 'score');
+	if (rawScore !== '1' && rawScore !== '0') {
+		return fail(400, { action: 'toggleLove' as const, error: 'Invalid feedback request.' });
+	}
+
+	const [target] = await db
+		.select({
+			id: scrobbles.id,
+			actorId: scrobbles.actorId,
+			trackName: scrobbles.trackName,
+			artistName: scrobbles.artistName,
+			albumName: scrobbles.albumName,
+			durationMs: scrobbles.durationMs,
+			recordingMbid: scrobbles.recordingMbid
+		})
+		.from(scrobbles)
+		.where(eq(scrobbles.id, args.id))
+		.limit(1);
+
+	if (!target) {
+		return fail(404, { action: 'toggleLove' as const, error: 'Listen not found.' });
+	}
+	if (target.actorId !== auth.actorId) {
+		return fail(403, {
+			action: 'toggleLove' as const,
+			error: 'You can only love tracks on your own profile.'
+		});
+	}
+
+	const score: 0 | 1 = rawScore === '1' ? 1 : 0;
+	await recordLbFeedback({
+		actorId: auth.actorId,
+		recordingMbid: target.recordingMbid ?? null,
+		recordingMsid: target.id,
+		score,
+		trackMetadata: {
+			artist_name: target.artistName,
+			track_name: target.trackName,
+			release_name: target.albumName || null,
+			additional_info: {
+				duration_ms: target.durationMs ?? null
+			}
+		}
+	});
+
+	return {
+		action: 'toggleLove' as const,
+		ok: true as const,
+		loved: score === 1
+	};
+}
+
+export const load: PageServerLoad = ({ params, url, locals }) =>
+	_loadListenPermalinkPage({
+		identifier: params.identifier,
+		id: params.id,
+		url,
+		locals
+	});
+
+export const actions: Actions = {
+	editScrobble: ({ params, request, locals }) =>
+		_editListenAction({ identifier: params.identifier, id: params.id, request, locals }),
+	deleteScrobble: ({ params, url, locals }) =>
+		_deleteListenAction({
+			identifier: params.identifier,
+			id: params.id,
+			locals,
+			useShortPrefix: url.pathname.startsWith('/@')
+		}),
+	toggleLove: ({ params, request, locals }) =>
+		_toggleListenLoveAction({ identifier: params.identifier, id: params.id, request, locals })
+};

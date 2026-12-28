@@ -86,3 +86,19 @@ export function getStatsPeriodAltLabel(period: StatsPeriod): string {
 export function getStatsPeriodCaptionLabel(period: StatsPeriod): string {
 	return PERIOD_CAPTION_LABELS[period];
 }
+
+export type LeaderboardPeriod = 'today' | 'week' | 'month' | 'all_time';
+
+export const LEADERBOARD_PERIODS = [
+	{ value: 'today', label: 'Today' },
+	{ value: 'week', label: '7 days' },
+	{ value: 'month', label: '30 days' },
+	{ value: 'all_time', label: 'All time' }
+] as const;
+
+export function parseLeaderboardPeriod(raw: string | null | undefined): LeaderboardPeriod {
+	if (raw === 'today' || raw === 'week' || raw === 'month' || raw === 'all_time') {
+		return raw;
+	}
+	return 'week';
+}

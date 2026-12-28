@@ -2,15 +2,49 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts } from './db/schema';
 import { INSTANCE_ACTOR_IDENTIFIER, getPublicOrigin } from './federation';
+import { extractAuthToken, findAccountByScrobbleToken } from './scrobble';
 
 export const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type'
+	'Access-Control-Allow-Headers': 'Content-Type, Authorization'
 };
 
 export function corsPreflight(): Response {
 	return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
+export function buildPublicReadCacheHeaders(
+	isAuthenticated: boolean,
+	publicMaxAgeSec = 60
+): Record<string, string> {
+	if (isAuthenticated) {
+		return {
+			...CORS_HEADERS,
+			'Cache-Control': 'private, no-store',
+			Vary: 'Authorization, Cookie'
+		};
+	}
+	return {
+		...CORS_HEADERS,
+		'Cache-Control': `public, max-age=${publicMaxAgeSec}`
+	};
+}
+
+export async function resolveOptionalViewer(
+	request: Request,
+	url: URL,
+	locals?: App.Locals
+): Promise<{
+	actor: typeof actors.$inferSelect;
+	account: typeof localAccounts.$inferSelect;
+} | null> {
+	if (locals?.user) {
+		return locals.user;
+	}
+	const token = extractAuthToken(request, url);
+	if (!token) return null;
+	return findAccountByScrobbleToken(token);
 }
 
 export function resolvePublicProfileWebUrl(

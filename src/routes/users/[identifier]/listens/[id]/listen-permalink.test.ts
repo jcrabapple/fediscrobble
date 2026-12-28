@@ -1,0 +1,402 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { isActionFailure, isHttpError, isRedirect } from '@sveltejs/kit';
+import { eq } from 'drizzle-orm';
+import { db } from '#lib/server/db';
+import { actors, apFollows, localAccounts, scrobbles } from '#lib/server/db/schema';
+import { hashScrobbleToken } from '#lib/server/auth';
+import { federation } from '#lib/server/federation';
+import { recordScrobble } from '#lib/server/scrobble';
+import { guardedFedifyHandle, preFedifyHandle } from '../../../../../hooks.server';
+import {
+	GET as getListenApi,
+	OPTIONS as optionsListenApi
+} from '../../../../api/v1/listens/[id]/+server';
+import { _loadListenResolverPage } from '../../../../listen/[actor]/[rkey]/+page.server';
+import { _loadListenPermalinkPage, actions as usersListenActions } from './+page.server';
+import { actions as shortListenActions } from '../../../../@[identifier]/listens/[id]/+page.server';
+
+let ownerActorId: string;
+let followerActorId: string;
+let strangerActorId: string;
+let atprotoActorId: string;
+
+let ownerLocals: App.Locals;
+let followerLocals: App.Locals;
+let strangerLocals: App.Locals;
+const anonLocals = { user: null } as unknown as App.Locals;
+
+let publicScrobbleId: string;
+let unlistedScrobbleId: string;
+let followersScrobbleId: string;
+let deleteTargetId: string;
+let atprotoScrobbleId: string;
+
+const followerToken = 'tok_listen_follower_456';
+
+function makeFormRequest(fields: Record<string, string>, url: string) {
+	return new Request(url, {
+		method: 'POST',
+		headers: {
+			'content-type': 'application/x-www-form-urlencoded',
+			origin: 'https://fediscrobble.app'
+		},
+		body: new URLSearchParams(fields)
+	});
+}
+
+beforeAll(async () => {
+	const [owner] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.app/users/permowner',
+			handle: '@permowner@fediscrobble.app',
+			displayName: 'Permalink Owner',
+			isLocal: true
+		})
+		.returning();
+	ownerActorId = owner.id;
+	const [ownerAccount] = await db
+		.insert(localAccounts)
+		.values({
+			actorId: ownerActorId,
+			username: 'permowner',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@permowner',
+			accessToken: 'tok-perm-owner'
+		})
+		.returning();
+	ownerLocals = { user: { actor: owner, account: ownerAccount } };
+
+	const [follower] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.app/users/permfollower',
+			handle: '@permfollower@fediscrobble.app',
+			displayName: 'Permalink Follower',
+			isLocal: true
+		})
+		.returning();
+	followerActorId = follower.id;
+	const [followerAccount] = await db
+		.insert(localAccounts)
+		.values({
+			actorId: followerActorId,
+			username: 'permfollower',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@permfollower',
+			accessToken: 'tok-perm-follower',
+			scrobbleTokenHash: hashScrobbleToken(followerToken)
+		})
+		.returning();
+	followerLocals = { user: { actor: follower, account: followerAccount } };
+
+	await db.insert(apFollows).values({
+		followerActorId,
+		targetActorId: ownerActorId,
+		state: 'accepted'
+	});
+
+	const [stranger] = await db
+		.insert(actors)
+		.values({
+			uri: 'https://fediscrobble.app/users/permstranger',
+			handle: '@permstranger@fediscrobble.app',
+			displayName: 'Permalink Stranger',
+			isLocal: true
+		})
+		.returning();
+	strangerActorId = stranger.id;
+	const [strangerAccount] = await db
+		.insert(localAccounts)
+		.values({
+			actorId: strangerActorId,
+			username: 'permstranger',
+			instanceDomain: 'mastodon.social',
+			mastodonActorUri: 'https://mastodon.social/@permstranger',
+			accessToken: 'tok-perm-stranger'
+		})
+		.returning();
+	strangerLocals = { user: { actor: stranger, account: strangerAccount } };
+
+	const [atActor] = await db
+		.insert(actors)
+		.values({
+			uri: 'at://did:plc:permatproto123',
+			handle: '@sky.bsky.social@atproto',
+			displayName: 'Sky Listener',
+			isLocal: false
+		})
+		.returning();
+	atprotoActorId = atActor.id;
+
+	const pubRes = await recordScrobble(ownerActorId, {
+		artistName: 'Stereolab',
+		trackName: 'French Disko',
+		albumName: 'Switched On',
+		visibility: 'public',
+		listenedAt: new Date('2026-12-21T18:00:00Z'),
+		skipFederation: true,
+		skipStream: true
+	});
+	publicScrobbleId = pubRes.scrobbleId!;
+
+	const unlistRes = await recordScrobble(ownerActorId, {
+		artistName: 'Portishead',
+		trackName: 'Glory Box',
+		albumName: 'Dummy',
+		visibility: 'unlisted',
+		listenedAt: new Date('2026-12-21T18:10:00Z'),
+		skipFederation: true,
+		skipStream: true
+	});
+	unlistedScrobbleId = unlistRes.scrobbleId!;
+
+	const folRes = await recordScrobble(ownerActorId, {
+		artistName: 'Private Artist',
+		trackName: 'Followers Track',
+		albumName: 'Private LP',
+		visibility: 'followers',
+		listenedAt: new Date('2026-12-21T18:20:00Z'),
+		skipFederation: true,
+		skipStream: true
+	});
+	followersScrobbleId = folRes.scrobbleId!;
+
+	const delRes = await recordScrobble(ownerActorId, {
+		artistName: 'Delete Band',
+		trackName: 'Delete Track',
+		albumName: 'Delete LP',
+		visibility: 'public',
+		listenedAt: new Date('2026-12-21T18:30:00Z'),
+		skipFederation: true,
+		skipStream: true
+	});
+	deleteTargetId = delRes.scrobbleId!;
+
+	const atRes = await recordScrobble(atprotoActorId, {
+		artistName: 'Teal Artist',
+		trackName: 'Teal Song',
+		albumName: 'Teal Album',
+		visibility: 'unlisted',
+		source: 'atproto',
+		atprotoUri: 'at://did:plc:permatproto123/fm.teal.alpha.feed.play/rkeyalpha77',
+		listenedAt: new Date('2026-12-21T19:00:00Z'),
+		skipFederation: true,
+		skipStream: true
+	});
+	atprotoScrobbleId = atRes.scrobbleId!;
+});
+
+describe('Single-listen permalinks, visibility, ATProto resolver, and Fedify hooks', () => {
+	it('enforces identical 404 on missing and unauthorized followers-only listens across API and page loaders', async () => {
+		const preflight = await optionsListenApi({} as Parameters<typeof optionsListenApi>[0]);
+		expect(preflight.status).toBe(204);
+
+		// Public listen readable anonymously
+		const pubRes = await getListenApi({
+			params: { id: publicScrobbleId },
+			url: new URL(`https://fediscrobble.app/api/v1/listens/${publicScrobbleId}`),
+			request: new Request(`https://fediscrobble.app/api/v1/listens/${publicScrobbleId}`),
+			locals: anonLocals
+		} as Parameters<typeof getListenApi>[0]);
+		expect(pubRes.status).toBe(200);
+		expect(pubRes.headers.get('cache-control')).toBe('public, max-age=60');
+
+		// Unlisted listen readable via direct permalink
+		const unlistPage = await _loadListenPermalinkPage({
+			identifier: 'permowner',
+			id: unlistedScrobbleId,
+			url: new URL(`https://fediscrobble.app/users/permowner/listens/${unlistedScrobbleId}`),
+			locals: anonLocals
+		});
+		expect(unlistPage.listen.track).toBe('Glory Box');
+
+		// Followers-only listen returns 404 for anonymous and non-follower callers
+		const anonFolApi = await getListenApi({
+			params: { id: followersScrobbleId },
+			url: new URL(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`),
+			request: new Request(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`),
+			locals: anonLocals
+		} as Parameters<typeof getListenApi>[0]);
+		expect(anonFolApi.status).toBe(404);
+
+		const strangerFolApi = await getListenApi({
+			params: { id: followersScrobbleId },
+			url: new URL(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`),
+			request: new Request(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`),
+			locals: strangerLocals
+		} as Parameters<typeof getListenApi>[0]);
+		expect(strangerFolApi.status).toBe(404);
+
+		await expect(
+			_loadListenPermalinkPage({
+				identifier: 'permowner',
+				id: followersScrobbleId,
+				url: new URL(`https://fediscrobble.app/users/permowner/listens/${followersScrobbleId}`),
+				locals: strangerLocals
+			})
+		).rejects.toSatisfy((err: unknown) => isHttpError(err, 404));
+
+		// Accepted follower can read via session OR mobile Bearer token (with private, no-store cache header)
+		const followerTokenApi = await getListenApi({
+			params: { id: followersScrobbleId },
+			url: new URL(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`),
+			request: new Request(`https://fediscrobble.app/api/v1/listens/${followersScrobbleId}`, {
+				headers: { Authorization: `Bearer ${followerToken}` }
+			}),
+			locals: anonLocals
+		} as Parameters<typeof getListenApi>[0]);
+		expect(followerTokenApi.status).toBe(200);
+		expect(followerTokenApi.headers.get('cache-control')).toBe('private, no-store');
+
+		const followerPage = await _loadListenPermalinkPage({
+			identifier: 'permowner',
+			id: followersScrobbleId,
+			url: new URL(`https://fediscrobble.app/users/permowner/listens/${followersScrobbleId}`),
+			locals: followerLocals
+		});
+		expect(followerPage.listen.track).toBe('Followers Track');
+	});
+
+	it('resolves /listen/[actor]/[rkey] for local UUIDs (302) and ATProto DID+rkey (direct render)', async () => {
+		await expect(
+			_loadListenResolverPage({
+				actor: 'permowner',
+				rkey: publicScrobbleId,
+				url: new URL(`https://fediscrobble.app/listen/permowner/${publicScrobbleId}`),
+				locals: anonLocals
+			})
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				isRedirect(err) &&
+				err.status === 302 &&
+				err.location === `/users/permowner/listens/${publicScrobbleId}`
+		);
+
+		const atResult = await _loadListenResolverPage({
+			actor: 'did:plc:permatproto123',
+			rkey: 'rkeyalpha77',
+			url: new URL('https://fediscrobble.app/listen/did:plc:permatproto123/rkeyalpha77'),
+			locals: anonLocals
+		});
+		expect(atResult.listen.id).toBe(atprotoScrobbleId);
+		expect(atResult.listen.track).toBe('Teal Song');
+
+		// Private listen via /listen/[actor]/[rkey] must 404 without redirecting
+		await expect(
+			_loadListenResolverPage({
+				actor: 'permowner',
+				rkey: followersScrobbleId,
+				url: new URL(`https://fediscrobble.app/listen/permowner/${followersScrobbleId}`),
+				locals: strangerLocals
+			})
+		).rejects.toSatisfy((err: unknown) => isHttpError(err, 404));
+	});
+
+	it('handles owner edit, love, and delete actions on /users and /@ listen permalinks', async () => {
+		const unauthEdit = await usersListenActions.editScrobble({
+			params: { identifier: 'permowner', id: publicScrobbleId },
+			request: makeFormRequest(
+				{ trackName: 'Nope', artistName: 'Nope', albumName: '' },
+				`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`
+			),
+			locals: anonLocals
+		} as Parameters<typeof usersListenActions.editScrobble>[0]);
+		expect(isActionFailure(unauthEdit)).toBe(true);
+		if (isActionFailure(unauthEdit)) expect(unauthEdit.status).toBe(401);
+
+		const editOk = await shortListenActions.editScrobble({
+			params: { identifier: 'permowner', id: publicScrobbleId },
+			request: makeFormRequest(
+				{ trackName: 'French Disko (Edited)', artistName: 'Stereolab', albumName: 'Switched On' },
+				`https://fediscrobble.app/@permowner/listens/${publicScrobbleId}`
+			),
+			locals: ownerLocals
+		} as Parameters<typeof shortListenActions.editScrobble>[0]);
+		expect(isActionFailure(editOk)).toBe(false);
+		expect(editOk).toMatchObject({ ok: true, trackName: 'French Disko (Edited)' });
+
+		const loveOk = await usersListenActions.toggleLove({
+			params: { identifier: 'permowner', id: publicScrobbleId },
+			request: makeFormRequest(
+				{ score: '1' },
+				`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`
+			),
+			locals: ownerLocals
+		} as Parameters<typeof usersListenActions.toggleLove>[0]);
+		expect(isActionFailure(loveOk)).toBe(false);
+		expect(loveOk).toMatchObject({ ok: true, loved: true });
+
+		await expect(
+			shortListenActions.deleteScrobble({
+				params: { identifier: 'permowner', id: deleteTargetId },
+				locals: ownerLocals
+			} as Parameters<typeof shortListenActions.deleteScrobble>[0])
+		).rejects.toSatisfy(
+			(err: unknown) => isRedirect(err) && err.status === 303 && err.location === '/@permowner'
+		);
+
+		const [deleted] = await db.select().from(scrobbles).where(eq(scrobbles.id, deleteTargetId));
+		expect(deleted).toBeUndefined();
+	});
+
+	it('preserves Fedify ActivityPub Listen JSON-LD negotiation, redirects /@.../listens/..., and bypasses Fedify on POST', async () => {
+		const apRes = await federation.fetch(
+			new Request(`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(apRes.status).toBe(200);
+		const apJson = (await apRes.json()) as { type: string };
+		expect(apJson.type).toBe('Listen');
+
+		const privApRes = await federation.fetch(
+			new Request(`https://fediscrobble.app/users/permowner/listens/${followersScrobbleId}`, {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(privApRes.status).toBe(404);
+
+		// Hook: GET /@permowner/listens/<id> with Accept: application/activity+json -> 307 to /users/...
+		const shortApRes = await preFedifyHandle({
+			event: {
+				request: new Request(`https://fediscrobble.app/@permowner/listens/${publicScrobbleId}`, {
+					method: 'GET',
+					headers: { Accept: 'application/activity+json' }
+				}),
+				url: new URL(`https://fediscrobble.app/@permowner/listens/${publicScrobbleId}`),
+				locals: {} as App.Locals,
+				cookies: {} as never
+			} as unknown as Parameters<typeof preFedifyHandle>[0]['event'],
+			resolve: () => Promise.resolve(new Response('html', { status: 200 }))
+		});
+		expect(shortApRes.status).toBe(307);
+		expect(shortApRes.headers.get('location')).toContain(
+			`/users/permowner/listens/${publicScrobbleId}`
+		);
+
+		// Hook: POST /users/permowner/listens/<id> bypasses Fedify and reaches SvelteKit resolve()
+		let reachedResolve = false;
+		const postRes = await guardedFedifyHandle({
+			event: {
+				request: makeFormRequest(
+					{ score: '1' },
+					`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`
+				),
+				url: new URL(
+					`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}?/toggleLove`
+				),
+				locals: {} as App.Locals,
+				cookies: { get: () => undefined } as never
+			} as unknown as Parameters<typeof guardedFedifyHandle>[0]['event'],
+			resolve: () => {
+				reachedResolve = true;
+				return Promise.resolve(new Response('ok', { status: 200 }));
+			}
+		});
+		expect(reachedResolve).toBe(true);
+		expect(postRes.status).toBe(200);
+	});
+});

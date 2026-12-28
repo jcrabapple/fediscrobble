@@ -15,7 +15,7 @@ const TRAILING_RELEASE_TYPE_RE = /\s+(?:EP|Single)$/;
 const FEAT_BRACKET_RE = /\s*[([][^()[\]]*\b(?:feat\.?|ft\.?|featuring)\b[^()[\]]*[)\]]/gi;
 const FEAT_INLINE_RE = /\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i;
 
-const ARTWORK_USER_AGENT = 'FediScrobble/0.4.0 (https://fediscrobble.app)';
+export const ARTWORK_USER_AGENT = 'FediScrobble/0.4.0 (https://fediscrobble.app)';
 const ALLOWED_HTTPS_UPGRADE_HOST_RE =
 	/^http:\/\/(?:[\w-]+\.)?(?:coverartarchive\.org|archive\.org|dzcdn\.net|deezer\.com|mzstatic\.com)\//i;
 const DEEZER_PLACEHOLDER_COVER_RE = /\/images\/cover\/(?:\/|d41d8cd98f00b204e9800998ecf8427e\/)/i;
@@ -309,7 +309,7 @@ function escapeLucenePhrase(raw: string): string {
 	return raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim();
 }
 
-function waitMusicBrainzRateLimit(): Promise<void> {
+export function waitMusicBrainzRateLimit(): Promise<void> {
 	const next = rateLimitChain.then(async () => {
 		if (musicBrainzMinIntervalMs <= 0) {
 			lastMusicBrainzCall = Date.now();

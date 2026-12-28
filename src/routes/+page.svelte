@@ -9,6 +9,14 @@
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import { announcePolite } from '#lib/announcer.svelte';
+	import {
+		albumHref,
+		artistHref,
+		formatUtcTimestamp,
+		listenPermalinkHref,
+		trackHref
+	} from '#lib/entity-urls';
+	import { LEADERBOARD_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -68,6 +76,7 @@
 					actor: { handle: string; display_name: string; uri: string };
 				};
 				const isLocal = payload.actor.uri.startsWith(`${data.publicOrigin}/users/`);
+				const actorUsername = extractLocalUsername(payload.actor.uri, isLocal);
 				streamedPlays = [
 					{
 						id: payload.id,
@@ -76,11 +85,13 @@
 						albumName: payload.album || '',
 						coverUrl: payload.cover_url,
 						listenedAt: new Date(payload.listened_at),
+						atprotoUri: null,
 						actorHandle: payload.actor.handle,
 						actorDisplayName: payload.actor.display_name,
 						actorAvatarUrl: null,
 						actorUri: payload.actor.uri,
-						isLocal
+						isLocal,
+						actorUsername
 					},
 					...streamedPlays
 				].slice(0, 20);
@@ -207,6 +218,30 @@
 	let showSetupPanel = $derived(
 		Boolean(data.user && (!data.user.hasScrobbleToken || generatedToken))
 	);
+	let clubPeriodHeading = $derived.by(() => {
+		switch (data.period) {
+			case 'today':
+				return 'Today in the club';
+			case 'month':
+				return 'Past 30 days in the club';
+			case 'all_time':
+				return 'All time in the club';
+			default:
+				return 'This week in the club';
+		}
+	});
+	let emptyPeriodSuffix = $derived.by(() => {
+		switch (data.period) {
+			case 'today':
+				return 'today';
+			case 'month':
+				return 'in the past 30 days';
+			case 'all_time':
+				return 'yet';
+			default:
+				return 'this week';
+		}
+	});
 </script>
 
 <svelte:head>
@@ -538,7 +573,12 @@
 		<section class="min-w-0 lg:col-span-5">
 			<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 				<div>
-					<h2 class="fs-h2">Just played</h2>
+					<div class="flex flex-wrap items-baseline gap-3">
+						<h2 class="fs-h2">Just played</h2>
+						<a href={resolve('/listens')} class="fs-meta fs-link">
+							View all listens <span aria-hidden="true">→</span>
+						</a>
+					</div>
 					<p class="fs-meta text-[var(--fs-muted)]">
 						{#if livePaused}
 							Live stream paused
@@ -594,15 +634,27 @@
 									sizeClass="h-12 w-12"
 								/>
 								<div class="min-w-0">
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
 									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-										{play.trackName}
+										<a
+											href={trackHref(play.artistName, play.trackName)}
+											class="fs-link text-[var(--fs-ink)]"
+										>
+											{play.trackName}
+										</a>
 									</p>
 									<p class="fs-meta truncate text-[var(--fs-muted)]">
-										{play.artistName}
+										<a href={artistHref(play.artistName)} class="fs-link-muted">
+											{play.artistName}
+										</a>
 										{#if play.albumName}
-											<span> · {play.albumName}</span>
+											<span> · </span>
+											<a href={albumHref(play.artistName, play.albumName)} class="fs-link-muted">
+												{play.albumName}
+											</a>
 										{/if}
 									</p>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 									{#if localUser}
 										<a
 											href={resolve('/users/[identifier]', { identifier: localUser })}
@@ -617,20 +669,35 @@
 									{/if}
 								</div>
 							</div>
-							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
-								{formatTimeAgo(play.listenedAt)}
-							</span>
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								href={listenPermalinkHref({
+									id: play.id,
+									username: play.actorUsername ?? localUser,
+									actorHandle: play.actorHandle,
+									actorUri: play.actorUri,
+									isLocal: play.isLocal,
+									atprotoUri: play.atprotoUri
+								})}
+								title={formatUtcTimestamp(play.listenedAt)}
+								class="fs-meta fs-link-muted fs-tabular shrink-0"
+							>
+								<time datetime={formatUtcTimestamp(play.listenedAt)}>
+									{formatTimeAgo(play.listenedAt)}
+								</time>
+							</a>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</li>
 					{/each}
 				</ul>
 			{/if}
 		</section>
 
-		<!-- Right Column: Weekly Club Charts & Members -->
+		<!-- Right Column: Club Charts & Members -->
 		<section class="min-w-0 space-y-10 lg:col-span-7">
 			<div>
 				<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-					<h2 class="fs-h2">This week in the club</h2>
+					<h2 class="fs-h2">{clubPeriodHeading}</h2>
 					<p class="fs-meta fs-tabular text-[var(--fs-muted)]">
 						<span class="font-semibold text-[var(--fs-accent)]">
 							{data.discovery.weeklySummary.totalListens}
@@ -643,26 +710,52 @@
 					</p>
 				</div>
 
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<nav
+					aria-label="Club leaderboard period"
+					class="mb-5 flex flex-wrap items-center gap-1 border-b border-[var(--fs-line)]"
+				>
+					{#each LEADERBOARD_PERIODS as p (p.value)}
+						<a
+							href={p.value === 'week' ? resolve('/') : `/?period=${p.value}`}
+							aria-current={data.period === p.value ? 'page' : undefined}
+							class="fs-tab"
+						>
+							{p.label}
+						</a>
+					{/each}
+				</nav>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+
 				{#if data.discovery.topAlbums.length > 0}
 					<div class="mb-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3">
 						{#each data.discovery.topAlbums as album (album.releaseId)}
 							<div class="group flex min-w-0 flex-col">
-								<AlbumArt
-									src={album.coverUrl}
-									alt=""
-									seed={`${album.artistName}:${album.albumName}`}
-									sizeClass="aspect-square w-full"
-									roundedClass="rounded-xl"
-								/>
-								<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
-									{album.albumName}
-								</p>
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a
+									href={albumHref(album.artistName, album.albumName)}
+									class="flex min-w-0 flex-col"
+								>
+									<AlbumArt
+										src={album.coverUrl}
+										alt=""
+										seed={`${album.artistName}:${album.albumName}`}
+										sizeClass="aspect-square w-full"
+										roundedClass="rounded-xl"
+									/>
+									<span class="fs-body fs-link mt-2 truncate font-semibold text-[var(--fs-ink)]">
+										{album.albumName}
+									</span>
+								</a>
 								<div
 									class="fs-meta flex items-baseline justify-between gap-2 text-[var(--fs-muted)]"
 								>
-									<span class="truncate">{album.artistName}</span>
+									<a href={artistHref(album.artistName)} class="fs-link-muted truncate">
+										{album.artistName}
+									</a>
 									<span class="fs-tabular shrink-0">{album.playCount}</span>
 								</div>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							</div>
 						{/each}
 					</div>
@@ -698,7 +791,9 @@
 					>
 						<div class="p-4">
 							{#if data.discovery.topArtists.length === 0}
-								<p class="fs-body text-[var(--fs-muted)]">No artist plays recorded this week.</p>
+								<p class="fs-body text-[var(--fs-muted)]">
+									No artist plays recorded {emptyPeriodSuffix}.
+								</p>
 							{:else}
 								<ol class="divide-y divide-[var(--fs-line)]">
 									{#each data.discovery.topArtists as artist, idx (artist.artistName)}
@@ -708,10 +803,20 @@
 										)}
 										<li class="py-2.5 first:pt-0 last:pb-0">
 											<div class="fs-body flex items-center justify-between gap-3">
-												<span class="min-w-0 truncate font-medium text-[var(--fs-ink)]">
-													<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+												<span class="flex min-w-0 items-baseline font-medium text-[var(--fs-ink)]">
+													<span
+														class="fs-tabular mr-2.5 inline-block w-5 shrink-0 text-[var(--fs-muted)]"
+													>
 														{idx + 1}.
-													</span>{artist.artistName}
+													</span>
+													<!-- eslint-disable svelte/no-navigation-without-resolve -->
+													<a
+														href={artistHref(artist.artistName)}
+														class="fs-link truncate text-[var(--fs-ink)]"
+													>
+														{artist.artistName}
+													</a>
+													<!-- eslint-enable svelte/no-navigation-without-resolve -->
 												</span>
 												<span
 													class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]"
@@ -742,7 +847,9 @@
 					>
 						<div class="p-4">
 							{#if data.discovery.topTracks.length === 0}
-								<p class="fs-body text-[var(--fs-muted)]">No track plays recorded this week.</p>
+								<p class="fs-body text-[var(--fs-muted)]">
+									No track plays recorded {emptyPeriodSuffix}.
+								</p>
 							{:else}
 								<ol class="divide-y divide-[var(--fs-line)]">
 									{#each data.discovery.topTracks as track, idx (`${track.artistName}::${track.trackName}`)}
@@ -750,14 +857,28 @@
 										<li class="py-2.5 first:pt-0 last:pb-0">
 											<div class="flex items-baseline justify-between gap-3">
 												<div class="min-w-0">
-													<p class="fs-body truncate font-medium text-[var(--fs-ink)]">
-														<span class="fs-tabular mr-2.5 inline-block w-5 text-[var(--fs-muted)]">
+													<!-- eslint-disable svelte/no-navigation-without-resolve -->
+													<p
+														class="fs-body flex items-baseline truncate font-medium text-[var(--fs-ink)]"
+													>
+														<span
+															class="fs-tabular mr-2.5 inline-block w-5 shrink-0 text-[var(--fs-muted)]"
+														>
 															{idx + 1}.
-														</span>{track.trackName}
+														</span>
+														<a
+															href={trackHref(track.artistName, track.trackName)}
+															class="fs-link truncate text-[var(--fs-ink)]"
+														>
+															{track.trackName}
+														</a>
 													</p>
 													<p class="fs-meta ml-7 truncate text-[var(--fs-muted)]">
-														{track.artistName}
+														<a href={artistHref(track.artistName)} class="fs-link-muted">
+															{track.artistName}
+														</a>
 													</p>
+													<!-- eslint-enable svelte/no-navigation-without-resolve -->
 												</div>
 												<span
 													class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]"
@@ -788,7 +909,9 @@
 					>
 						<div class="p-4">
 							{#if data.discovery.topListeners.length === 0}
-								<p class="fs-body text-[var(--fs-muted)]">No active listeners this week.</p>
+								<p class="fs-body text-[var(--fs-muted)]">
+									No active listeners {emptyPeriodSuffix}.
+								</p>
 							{:else}
 								<ol class="divide-y divide-[var(--fs-line)]">
 									{#each data.discovery.topListeners as item, idx (item.actorId)}

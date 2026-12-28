@@ -3,12 +3,38 @@ import { db } from './db';
 import {
 	actors,
 	apFollows,
+	localAccounts,
 	nowPlaying,
 	relaySubscriptions,
 	releases,
 	scrobbles
 } from './db/schema';
 import { queueMissingArtworkLookups } from './metadata';
+
+import {
+	LEADERBOARD_PERIODS,
+	parseLeaderboardPeriod,
+	type LeaderboardPeriod
+} from '#lib/stats-period';
+
+export type { LeaderboardPeriod };
+export { LEADERBOARD_PERIODS, parseLeaderboardPeriod };
+
+export function getLeaderboardPeriodSince(
+	period: LeaderboardPeriod,
+	now: Date = new Date()
+): Date | null {
+	switch (period) {
+		case 'today':
+			return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+		case 'week':
+			return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+		case 'month':
+			return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+		case 'all_time':
+			return null;
+	}
+}
 
 export type ViewerFollowState = 'accepted' | 'pending' | null;
 
@@ -51,8 +77,10 @@ export async function isAcceptedFollower(
 	return status.state === 'accepted';
 }
 
-export async function getGlobalDiscovery() {
-	const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+export async function getGlobalDiscovery(rawPeriod: LeaderboardPeriod = 'week') {
+	const period = parseLeaderboardPeriod(rawPeriod);
+	const now = new Date();
+	const since = getLeaderboardPeriodSince(period, now);
 
 	const justPlayedRows = await db
 		.select({
@@ -61,16 +89,19 @@ export async function getGlobalDiscovery() {
 			artistName: scrobbles.artistName,
 			albumName: scrobbles.albumName,
 			listenedAt: scrobbles.listenedAt,
+			atprotoUri: scrobbles.atprotoUri,
 			actorHandle: actors.handle,
 			actorDisplayName: actors.displayName,
 			actorAvatarUrl: actors.avatarUrl,
 			actorUri: actors.uri,
 			isLocal: actors.isLocal,
+			actorUsername: localAccounts.username,
 			releaseId: scrobbles.releaseId,
 			coverUrl: releases.coverUrl
 		})
 		.from(scrobbles)
 		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+		.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
 		.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 		.where(eq(scrobbles.visibility, 'public'))
 		.orderBy(desc(scrobbles.listenedAt))
@@ -82,15 +113,19 @@ export async function getGlobalDiscovery() {
 		artistName: row.artistName,
 		albumName: row.albumName,
 		listenedAt: row.listenedAt,
+		atprotoUri: row.atprotoUri,
 		actorHandle: row.actorHandle,
 		actorDisplayName: row.actorDisplayName,
 		actorAvatarUrl: row.actorAvatarUrl,
 		actorUri: row.actorUri,
 		isLocal: row.isLocal,
+		actorUsername: row.actorUsername ?? null,
 		coverUrl: row.coverUrl
 	}));
 
-	const weeklyClause = and(eq(scrobbles.visibility, 'public'), gte(scrobbles.listenedAt, weekAgo));
+	const periodClause = since
+		? and(eq(scrobbles.visibility, 'public'), gte(scrobbles.listenedAt, since))
+		: eq(scrobbles.visibility, 'public');
 
 	const [summaryRow] = await db
 		.select({
@@ -98,12 +133,13 @@ export async function getGlobalDiscovery() {
 			totalListeners: sql<number>`count(distinct ${scrobbles.actorId})`
 		})
 		.from(scrobbles)
-		.where(weeklyClause);
+		.where(periodClause);
 
 	const topListeners = await db
 		.select({
 			actorId: actors.id,
 			handle: actors.handle,
+			username: localAccounts.username,
 			displayName: actors.displayName,
 			avatarUrl: actors.avatarUrl,
 			uri: actors.uri,
@@ -112,7 +148,8 @@ export async function getGlobalDiscovery() {
 		})
 		.from(scrobbles)
 		.innerJoin(actors, eq(scrobbles.actorId, actors.id))
-		.where(weeklyClause)
+		.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
+		.where(periodClause)
 		.groupBy(actors.id)
 		.orderBy(desc(sql`count(*)`))
 		.limit(10);
@@ -123,7 +160,7 @@ export async function getGlobalDiscovery() {
 			playCount: sql<number>`count(*)`.as('play_count')
 		})
 		.from(scrobbles)
-		.where(weeklyClause)
+		.where(periodClause)
 		.groupBy(scrobbles.artistName)
 		.orderBy(desc(sql`count(*)`))
 		.limit(10);
@@ -135,7 +172,7 @@ export async function getGlobalDiscovery() {
 			playCount: sql<number>`count(*)`.as('play_count')
 		})
 		.from(scrobbles)
-		.where(weeklyClause)
+		.where(periodClause)
 		.groupBy(scrobbles.normalizedTrackKey)
 		.orderBy(desc(sql`count(*)`))
 		.limit(10);
@@ -150,7 +187,7 @@ export async function getGlobalDiscovery() {
 		})
 		.from(scrobbles)
 		.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-		.where(and(weeklyClause, sql`trim(${releases.albumName}) != ''`))
+		.where(and(periodClause, sql`trim(${releases.albumName}) != ''`))
 		.groupBy(releases.id)
 		.orderBy(desc(sql`count(*)`))
 		.limit(6);
@@ -167,6 +204,7 @@ export async function getGlobalDiscovery() {
 	}
 
 	return {
+		period,
 		justPlayed,
 		weeklySummary: {
 			totalListens: Number(summaryRow?.totalListens ?? 0),
@@ -238,15 +276,18 @@ export async function getFriendsFeed(viewerActorId: string) {
 						albumName: scrobbles.albumName,
 						visibility: scrobbles.visibility,
 						listenedAt: scrobbles.listenedAt,
+						atprotoUri: scrobbles.atprotoUri,
 						actorHandle: actors.handle,
 						actorDisplayName: actors.displayName,
 						actorAvatarUrl: actors.avatarUrl,
 						actorUri: actors.uri,
+						actorUsername: localAccounts.username,
 						isLocal: actors.isLocal,
 						coverUrl: releases.coverUrl
 					})
 					.from(scrobbles)
 					.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+					.leftJoin(localAccounts, eq(actors.id, localAccounts.actorId))
 					.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 					.where(inArray(scrobbles.actorId, acceptedTargetIds))
 					.orderBy(desc(scrobbles.listenedAt))

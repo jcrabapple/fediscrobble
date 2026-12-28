@@ -1,6 +1,8 @@
 <script lang="ts">
+	import ActorAutocompleteInput from '#lib/components/ActorAutocompleteInput.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import { albumHref, artistHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -54,16 +56,14 @@
 				class="sm:col-span-4"
 			>
 				{#snippet children({ describedby, invalid })}
-					<input
+					<ActorAutocompleteInput
 						id="compare-a"
-						type="text"
 						name="a"
-						required
+						required={true}
 						value={data.handleA}
-						aria-describedby={describedby}
-						aria-invalid={invalid}
+						describedBy={describedby}
+						{invalid}
 						placeholder="e.g. jcrabapple"
-						class="fs-input w-full"
 					/>
 				{/snippet}
 			</FormField>
@@ -75,16 +75,14 @@
 				class="sm:col-span-4"
 			>
 				{#snippet children({ describedby, invalid })}
-					<input
+					<ActorAutocompleteInput
 						id="compare-b"
-						type="text"
 						name="b"
-						required
+						required={true}
 						value={data.handleB}
-						aria-describedby={describedby}
-						aria-invalid={invalid}
+						describedBy={describedby}
+						{invalid}
 						placeholder="e.g. @friend@music.site"
-						class="fs-input w-full"
 					/>
 				{/snippet}
 			</FormField>
@@ -179,9 +177,14 @@
 								{@const shareA = Math.round((artist.playsA / total) * 100)}
 								<li class="py-3 first:pt-0 last:pb-0">
 									<div class="flex items-baseline justify-between gap-3">
-										<span class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+										<!-- eslint-disable svelte/no-navigation-without-resolve -->
+										<a
+											href={artistHref(artist.artistName)}
+											class="fs-body fs-link truncate font-semibold text-[var(--fs-ink)]"
+										>
 											{artist.artistName}
-										</span>
+										</a>
+										<!-- eslint-enable svelte/no-navigation-without-resolve -->
 										<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
 											<span class="sr-only">
 												{data.comparison.actorA.displayName || data.comparison.actorA.handle}:
@@ -228,14 +231,24 @@
 											sizeClass="h-11 w-11"
 										/>
 										<div class="min-w-0">
+											<!-- eslint-disable svelte/no-navigation-without-resolve -->
 											<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-												{rec.artistName}
+												<a href={artistHref(rec.artistName)} class="fs-link text-[var(--fs-ink)]">
+													{rec.artistName}
+												</a>
 											</p>
 											{#if rec.sampleAlbum}
 												<p class="fs-meta truncate text-[var(--fs-muted)]">
-													Start with {rec.sampleAlbum}
+													Start with
+													<a
+														href={albumHref(rec.artistName, rec.sampleAlbum)}
+														class="fs-link-muted"
+													>
+														{rec.sampleAlbum}
+													</a>
 												</p>
 											{/if}
+											<!-- eslint-enable svelte/no-navigation-without-resolve -->
 										</div>
 									</div>
 									<span class="fs-meta fs-tabular shrink-0 font-semibold text-[var(--fs-accent)]">
@@ -255,17 +268,23 @@
 					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
 						{#each data.comparison.sharedAlbums as alb (`${alb.artistName}::${alb.albumName}`)}
 							<div class="flex flex-col">
-								<AlbumArt
-									src={alb.coverUrl}
-									alt=""
-									seed={`${alb.artistName}:${alb.albumName}`}
-									sizeClass="aspect-square w-full"
-									roundedClass="rounded-xl"
-								/>
-								<p class="fs-body mt-2 truncate font-semibold text-[var(--fs-ink)]">
-									{alb.albumName}
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a href={albumHref(alb.artistName, alb.albumName)} class="flex flex-col">
+									<AlbumArt
+										src={alb.coverUrl}
+										alt=""
+										seed={`${alb.artistName}:${alb.albumName}`}
+										sizeClass="aspect-square w-full"
+										roundedClass="rounded-xl"
+									/>
+									<span class="fs-body fs-link mt-2 truncate font-semibold text-[var(--fs-ink)]">
+										{alb.albumName}
+									</span>
+								</a>
+								<p class="fs-meta truncate text-[var(--fs-muted)]">
+									<a href={artistHref(alb.artistName)} class="fs-link-muted">{alb.artistName}</a>
 								</p>
-								<p class="fs-meta truncate text-[var(--fs-muted)]">{alb.artistName}</p>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 								<p class="fs-meta fs-tabular mt-0.5 text-[var(--fs-muted)]">
 									<span class="sr-only">
 										{data.comparison.actorA.displayName || data.comparison.actorA.handle}:

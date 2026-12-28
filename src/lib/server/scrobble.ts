@@ -1817,3 +1817,42 @@ export function backfillNormalizedArtistKeys(): number {
 
 	return updated;
 }
+
+export interface CalendarMonthEntry {
+	year: number;
+	month: number;
+	count: number;
+}
+
+export async function getActorCalendarMonths(
+	actorId: string,
+	includeFollowersOnly = false
+): Promise<CalendarMonthEntry[]> {
+	const allowedVisibilities: ScrobbleVisibility[] = includeFollowersOnly
+		? ['public', 'unlisted', 'followers']
+		: ['public', 'unlisted'];
+
+	const ymExpr = sql<string>`strftime('%Y-%m', ${scrobbles.listenedAt} / 1000, 'unixepoch')`;
+	const rows = await db
+		.select({
+			ym: ymExpr.as('ym'),
+			count: sql<number>`count(*)`.as('month_count')
+		})
+		.from(scrobbles)
+		.where(and(eq(scrobbles.actorId, actorId), inArray(scrobbles.visibility, allowedVisibilities)))
+		.groupBy(ymExpr)
+		.orderBy(desc(ymExpr));
+
+	const entries: CalendarMonthEntry[] = [];
+	for (const row of rows) {
+		if (!row.ym) continue;
+		const match = /^(\d{4})-(\d{2})$/.exec(row.ym);
+		if (!match) continue;
+		entries.push({
+			year: Number.parseInt(match[1], 10),
+			month: Number.parseInt(match[2], 10),
+			count: Number(row.count)
+		});
+	}
+	return entries;
+}

@@ -137,20 +137,32 @@ function safeDecode(raw: string): string {
 	}
 }
 
-const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
+export const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	const { pathname } = event.url;
 
-	// Redirect ActivityPub JSON-LD lookups on short /@username URLs to canonical /users/username
-	const shortMatch = pathname.match(/^\/@([^/?#]+)\/?$/);
-	if (shortMatch?.[1] && (event.request.method === 'GET' || event.request.method === 'HEAD')) {
+	// Redirect ActivityPub JSON-LD lookups on short /@username and /@username/listens/id URLs to canonical /users/...
+	if (event.request.method === 'GET' || event.request.method === 'HEAD') {
 		const accept = event.request.headers.get('accept') ?? '';
 		if (accept.includes('application/activity+json') || accept.includes('application/ld+json')) {
-			return new Response(null, {
-				status: 307,
-				headers: {
-					Location: `${getPublicOrigin(event.url.origin)}/users/${encodeURIComponent(safeDecode(shortMatch[1]))}`
-				}
-			});
+			const shortListenMatch = pathname.match(/^\/@([^/?#]+)\/listens\/([^/?#]+)\/?$/);
+			if (shortListenMatch?.[1] && shortListenMatch[2]) {
+				return new Response(null, {
+					status: 307,
+					headers: {
+						Location: `${getPublicOrigin(event.url.origin)}/users/${encodeURIComponent(safeDecode(shortListenMatch[1]))}/listens/${encodeURIComponent(safeDecode(shortListenMatch[2]))}`
+					}
+				});
+			}
+
+			const shortMatch = pathname.match(/^\/@([^/?#]+)\/?$/);
+			if (shortMatch?.[1]) {
+				return new Response(null, {
+					status: 307,
+					headers: {
+						Location: `${getPublicOrigin(event.url.origin)}/users/${encodeURIComponent(safeDecode(shortMatch[1]))}`
+					}
+				});
+			}
 		}
 	}
 
@@ -195,9 +207,13 @@ const sessionHandle: HookHandle = async ({ event, resolve }) => {
 
 const rawFedifyHandle = fedifyHook(federation);
 
-const guardedFedifyHandle: HookHandle = async ({ event, resolve }) => {
-	// ActivityPub actor endpoints at /users/[identifier] are read-only; POSTs here are SvelteKit form actions
-	if (event.request.method === 'POST' && /^\/users\/[^/]+\/?$/.test(event.url.pathname)) {
+export const guardedFedifyHandle: HookHandle = async ({ event, resolve }) => {
+	// ActivityPub actor & listen endpoints are read-only; POSTs here are SvelteKit form actions
+	if (
+		event.request.method === 'POST' &&
+		(/^\/users\/[^/]+\/?$/.test(event.url.pathname) ||
+			/^\/users\/[^/]+\/listens\/[^/]+\/?$/.test(event.url.pathname))
+	) {
 		return resolve(event);
 	}
 	return rawFedifyHandle({ event, resolve });

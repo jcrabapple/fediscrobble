@@ -17,6 +17,14 @@ export const GET: RequestHandler = ({ url }) => {
 			mobile_auth: `${origin}/auth/mobile`,
 			mobile_api: `${origin}/api/v1/mobile`,
 			stream: `${origin}/api/v1/stream/listens`,
+			listens: `${origin}/api/v1/listens`,
+			leaderboard: `${origin}/api/v1/leaderboard?period={today|week|month|all_time}`,
+			search: `${origin}/api/v1/search?q={query}&type={all|actors|artists|albums|tracks}`,
+			entities: {
+				artist: `${origin}/api/v1/entities/artist/{artist}`,
+				album: `${origin}/api/v1/entities/album/{artist}/{album}`,
+				track: `${origin}/api/v1/entities/track/{artist}/{track}`
+			},
 			taste_compare: `${origin}/api/v1/taste/compare?a={handleA}&b={handleB}`,
 			actors: {
 				now_playing: `${origin}/api/v1/actors/{handle}/now-playing`,

@@ -9,10 +9,11 @@ import {
 import { db } from '#lib/server/db';
 import { actors, localAccounts } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/federation';
-import { getGlobalDiscovery } from '#lib/server/social';
+import { getGlobalDiscovery, parseLeaderboardPeriod } from '#lib/server/social';
 
 export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 	const authError = consumeAuthErrorFlash(cookies);
+	const period = parseLeaderboardPeriod(url.searchParams.get('period'));
 	const [recentUsers, discovery, isAdmin] = await Promise.all([
 		db
 			.select({
@@ -25,7 +26,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 			.innerJoin(actors, eq(localAccounts.actorId, actors.id))
 			.orderBy(desc(localAccounts.createdAt))
 			.limit(12),
-		getGlobalDiscovery(),
+		getGlobalDiscovery(period),
 		locals.user
 			? isInstanceAdmin(
 					locals.user.actor.id,
@@ -52,6 +53,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 		publicOrigin: getPublicOrigin(url.origin),
 		recentUsers,
 		discovery,
+		period,
 		authError
 	};
 };

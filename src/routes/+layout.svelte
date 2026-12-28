@@ -1,16 +1,21 @@
 <script lang="ts">
 	import './layout.css';
+	import { tick } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import { announcer } from '#lib/announcer.svelte';
 	import MotionToggle from '#lib/components/MotionToggle.svelte';
+	import SearchTypeahead from '#lib/components/SearchTypeahead.svelte';
 	import { initMotionPreference } from '#lib/motion.svelte';
 	import { scrollFade } from '#lib/scroll-fade';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
 	let scrolled = $state(false);
+	let avatarMenuOpen = $state(false);
+	let avatarTriggerEl = $state<HTMLButtonElement | null>(null);
+	let avatarDisclosureEl = $state<HTMLDivElement | null>(null);
 
 	$effect(() => initMotionPreference());
 
@@ -28,12 +33,47 @@
 			lowerPathname === `${atPrefix}/likes`
 		);
 	});
+
+	$effect(() => {
+		void pathname;
+		avatarMenuOpen = false;
+	});
+
+	async function closeAvatarMenu(restoreFocus = false) {
+		avatarMenuOpen = false;
+		if (restoreFocus) {
+			await tick();
+			if (avatarTriggerEl?.isConnected) {
+				avatarTriggerEl.focus();
+			}
+		}
+	}
+
+	function handleWindowPointerDown(e: PointerEvent) {
+		if (
+			avatarMenuOpen &&
+			avatarDisclosureEl &&
+			e.target instanceof Node &&
+			!avatarDisclosureEl.contains(e.target)
+		) {
+			avatarMenuOpen = false;
+		}
+	}
+
+	function handleWindowKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && avatarMenuOpen) {
+			e.preventDefault();
+			void closeAvatarMenu(true);
+		}
+	}
 </script>
 
 <svelte:window
 	onscroll={() => {
 		scrolled = window.scrollY > 12;
 	}}
+	onpointerdown={handleWindowPointerDown}
+	onkeydown={handleWindowKeydown}
 />
 
 <svelte:head>
@@ -77,6 +117,13 @@
 				>
 					Club
 				</a>
+				<a
+					href={resolve('/listens')}
+					aria-current={pathname.startsWith('/listens') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Listens
+				</a>
 				{#if data.viewer}
 					<a
 						href={resolve('/friends')}
@@ -84,13 +131,6 @@
 						class="fs-nav-link shrink-0"
 					>
 						Listening room
-					</a>
-					<a
-						href={resolve('/settings')}
-						aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
-						class="fs-nav-link shrink-0"
-					>
-						Settings
 					</a>
 				{/if}
 				<a
@@ -100,42 +140,79 @@
 				>
 					Taste match
 				</a>
-				<a
-					href={resolve('/developers')}
-					aria-current={pathname.startsWith('/developers') ? 'page' : undefined}
-					class="fs-nav-link shrink-0"
-				>
-					Developers
-				</a>
 			</nav>
 
 			<div class="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+				<SearchTypeahead isSignedIn={Boolean(data.viewer)} />
 				<MotionToggle />
 				{#if data.viewer}
-					<a
-						href={resolve('/users/[identifier]', { identifier: data.viewer.username })}
-						aria-current={isViewerProfile ? 'page' : undefined}
-						class="flex items-center gap-2 rounded-full border px-2.5 py-1 transition-colors duration-150 {isViewerProfile
-							? 'border-[var(--fs-accent)] bg-[var(--fs-surface-raised)] text-[var(--fs-ink)]'
-							: 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[#5b7196]'}"
-					>
-						{#if data.viewer.avatarUrl}
-							<img src={data.viewer.avatarUrl} alt="" class="h-6 w-6 rounded-full object-cover" />
-						{:else}
-							<span
-								aria-hidden="true"
-								class="fs-meta inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 font-semibold text-[var(--fs-accent)]"
-							>
-								{data.viewer.username.slice(0, 1).toUpperCase()}
+					<div bind:this={avatarDisclosureEl} class="relative">
+						<button
+							bind:this={avatarTriggerEl}
+							type="button"
+							aria-expanded={avatarMenuOpen}
+							aria-controls="header-account-disclosure"
+							aria-label={`Account options for ${data.viewer.username}`}
+							onclick={() => {
+								avatarMenuOpen = !avatarMenuOpen;
+							}}
+							class="flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-2.5 py-1 transition-colors duration-150 {isViewerProfile ||
+							pathname.startsWith('/settings')
+								? 'border-[var(--fs-accent)] bg-[var(--fs-surface-raised)] text-[var(--fs-ink)]'
+								: 'border-[var(--fs-control-border)] bg-[var(--fs-surface)] text-[var(--fs-ink)] hover:border-[#5b7196]'}"
+						>
+							{#if data.viewer.avatarUrl}
+								<img src={data.viewer.avatarUrl} alt="" class="h-6 w-6 rounded-full object-cover" />
+							{:else}
+								<span
+									aria-hidden="true"
+									class="fs-meta inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--fs-accent)]/20 font-semibold text-[var(--fs-accent)]"
+								>
+									{data.viewer.username.slice(0, 1).toUpperCase()}
+								</span>
+							{/if}
+							<span class="fs-meta sr-only max-w-28 truncate font-medium sm:not-sr-only sm:inline">
+								{data.viewer.username}
 							</span>
+							<span aria-hidden="true" class="text-[10px] text-[var(--fs-muted)]">▾</span>
+						</button>
+
+						{#if avatarMenuOpen}
+							<div
+								id="header-account-disclosure"
+								class="fs-panel absolute right-0 z-50 mt-2 w-52 overflow-hidden bg-[var(--fs-surface)] p-1.5 shadow-2xl"
+							>
+								<a
+									href={resolve('/users/[identifier]', { identifier: data.viewer.username })}
+									aria-current={isViewerProfile ? 'page' : undefined}
+									onclick={() => void closeAvatarMenu(false)}
+									class="fs-meta flex min-h-10 items-center rounded-lg px-3 py-2 font-medium text-[var(--fs-ink)] hover:bg-[var(--fs-surface-raised)]"
+								>
+									Your profile
+								</a>
+								<a
+									href={resolve('/settings')}
+									aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
+									onclick={() => void closeAvatarMenu(false)}
+									class="fs-meta flex min-h-10 items-center rounded-lg px-3 py-2 font-medium text-[var(--fs-ink)] hover:bg-[var(--fs-surface-raised)]"
+								>
+									Settings
+								</a>
+								<form
+									method="POST"
+									action="/auth/logout"
+									class="mt-1 border-t border-[var(--fs-line)] pt-1"
+								>
+									<button
+										type="submit"
+										class="fs-meta flex min-h-10 w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left font-medium text-[var(--fs-muted)] hover:bg-[var(--fs-surface-raised)] hover:text-[var(--fs-danger)]"
+									>
+										Sign out
+									</button>
+								</form>
+							</div>
 						{/if}
-						<span class="fs-meta sr-only max-w-32 truncate font-medium sm:not-sr-only sm:inline">
-							{data.viewer.username}
-						</span>
-					</a>
-					<form method="POST" action="/auth/logout" class="hidden sm:block">
-						<button type="submit" class="fs-btn-ghost">Sign out</button>
-					</form>
+					</div>
 				{:else if pathname !== '/'}
 					<a href={resolve('/')} class="fs-btn-primary max-sm:px-3! max-sm:text-xs!">Sign in</a>
 				{/if}
@@ -155,6 +232,13 @@
 				>
 					Club
 				</a>
+				<a
+					href={resolve('/listens')}
+					aria-current={pathname.startsWith('/listens') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Listens
+				</a>
 				{#if data.viewer}
 					<a
 						href={resolve('/friends')}
@@ -162,13 +246,6 @@
 						class="fs-nav-link shrink-0"
 					>
 						Listening room
-					</a>
-					<a
-						href={resolve('/settings')}
-						aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
-						class="fs-nav-link shrink-0"
-					>
-						Settings
 					</a>
 				{/if}
 				<a
@@ -178,23 +255,6 @@
 				>
 					Taste match
 				</a>
-				<a
-					href={resolve('/developers')}
-					aria-current={pathname.startsWith('/developers') ? 'page' : undefined}
-					class="fs-nav-link shrink-0"
-				>
-					Developers
-				</a>
-				{#if data.viewer}
-					<form method="POST" action="/auth/logout" class="ml-auto shrink-0 sm:hidden">
-						<button
-							type="submit"
-							class="fs-meta min-h-8 px-2 py-1 font-medium text-[var(--fs-muted)] hover:text-[var(--fs-danger)]"
-						>
-							Sign out
-						</button>
-					</form>
-				{/if}
 			</nav>
 		</div>
 	</header>
@@ -209,8 +269,7 @@
 		>
 			<p>FediScrobble · Open music scrobbling across ActivityPub, ListenBrainz, and ATProto.</p>
 			<div class="flex flex-wrap items-center gap-5">
-				<a href={resolve('/developers')} class="hover:text-[var(--fs-ink)]">Client SDK</a>
-				<a href={resolve('/compare')} class="hover:text-[var(--fs-ink)]">Taste match</a>
+				<a href={resolve('/developers')} class="hover:text-[var(--fs-ink)]">Developers</a>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
 				<a
 					href="/.well-known/fediscrobble"

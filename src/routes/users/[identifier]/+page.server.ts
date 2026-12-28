@@ -7,6 +7,7 @@ import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
 import {
+	getActorCalendarMonths,
 	getProfileStats,
 	parseStatsPeriod,
 	recordScrobble,
@@ -284,7 +285,7 @@ export async function _loadProfilePageData(args: {
 		? ['public', 'unlisted', 'followers']
 		: ['public', 'unlisted'];
 
-	const [stats, milestones, rotation, recentLikes] = await Promise.all([
+	const [stats, milestones, rotation, recentLikes, calendarMonths] = await Promise.all([
 		getProfileStats(row.actorId, period, {
 			includeFollowersOnly: canViewFollowersOnly,
 			maxTs,
@@ -303,7 +304,8 @@ export async function _loadProfilePageData(args: {
 			limit: 5,
 			offset: 0,
 			includeFollowersOnly: canViewFollowersOnly
-		})
+		}),
+		getActorCalendarMonths(row.actorId, canViewFollowersOnly)
 	]);
 
 	let releaseLabel: string | null = null;
@@ -400,6 +402,7 @@ export async function _loadProfilePageData(args: {
 		milestones,
 		rotation,
 		recentLikes,
+		calendarMonths,
 		tasteWithViewer,
 		viewerUsername: locals.user?.account.username ?? null,
 		viewerFollow,
