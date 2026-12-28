@@ -841,11 +841,16 @@
 				{/if}
 
 				<div class="mt-6">
-					<h3 class="fs-meta font-semibold text-[var(--fs-muted)]">Recommended apps</h3>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<h3 class="fs-meta font-semibold text-[var(--fs-muted)]">Apps &amp; extensions</h3>
+						<a href={resolve('/apps')} class="fs-link fs-meta">
+							View all apps &amp; guides <span aria-hidden="true">→</span>
+						</a>
+					</div>
 					<ul class="mt-2.5 grid gap-3 sm:grid-cols-2">
 						<li>
 							<a
-								href="https://github.com/jcrabapple/fediscrobble-android"
+								href="https://github.com/jcrabapple/fediscrobble-android/releases"
 								target="_blank"
 								rel="noopener noreferrer"
 								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
@@ -868,9 +873,53 @@
 						</li>
 						<li>
 							<a
-								href="https://github.com/jcrabapple/fediscrobble#step-3-connect-the-music-apps-you-already-use"
+								href="https://github.com/jcrabapple/fediscrobble-extension/releases"
 								target="_blank"
 								rel="noopener noreferrer"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										Browser extension
+									</span>
+									<span class="fs-meta mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
+										Chrome, Brave, Edge &amp; Firefox (YouTube Music, Spotify, Bandcamp…)
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+						<li>
+							<a
+								href="https://github.com/jcrabapple/fediscrobble-desktop/releases"
+								target="_blank"
+								rel="noopener noreferrer"
+								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
+							>
+								<span class="min-w-0">
+									<span class="fs-body block font-semibold text-[var(--fs-ink)]">
+										Desktop tray app
+									</span>
+									<span class="fs-meta mt-0.5 block [text-wrap:pretty] text-[var(--fs-muted)]">
+										macOS, Linux &amp; Windows with 1-click browser sign-in
+									</span>
+								</span>
+								<span
+									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
+									aria-hidden="true"
+								>
+									↗
+								</span>
+							</a>
+						</li>
+						<li>
+							<a
+								href={resolve('/apps')}
 								class="group flex items-center justify-between gap-3 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/55 px-4 py-3 transition-colors hover:border-[var(--fs-accent)]/60 hover:bg-[var(--fs-surface-raised)]"
 							>
 								<span class="min-w-0">
@@ -885,7 +934,7 @@
 									class="fs-meta shrink-0 font-medium text-[var(--fs-accent)] transition-transform group-hover:translate-x-0.5"
 									aria-hidden="true"
 								>
-									↗
+									→
 								</span>
 							</a>
 						</li>

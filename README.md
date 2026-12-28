@@ -5,6 +5,7 @@
 FediScrobble is a lightweight, open-source, self-hostable music scrobbler built for the Fediverse (Mastodon, GoToSocial, Sharkey, Akkoma, Pleroma) and compatible with **ListenBrainz**, **Last.fm (Audioscrobbler 2.0)**, **Plex**, and **ATProto / teal.fm (`fm.teal.feed.play`)**. It runs as a single Node.js service backed by a single SQLite database — no Postgres, Redis, or Mastodon server modifications required.
 
 - **Live instance**: **[fediscrobble.app](https://fediscrobble.app)**
+- **Apps & extensions**: **[fediscrobble.app/apps](https://fediscrobble.app/apps)**
 - **Interactive developer playground**: **[fediscrobble.app/developers](https://fediscrobble.app/developers)**
 
 ---
@@ -117,6 +118,14 @@ A lightweight, FOSS Android scrobbler built specifically for FediScrobble — fe
 1. Install the latest signed APK from [github.com/jcrabapple/fediscrobble-android/releases](https://github.com/jcrabapple/fediscrobble-android/releases) (or track updates via [Obtainium](https://obtainium.imranr.dev/)).
 2. Open **FediScrobble**, enter `https://fediscrobble.app` _(or your self-hosted URL)_, and tap **Sign in with Fediverse** — Chrome Custom Tabs pairs your device automatically via PKCE.
 3. Grant **Notification Access** when prompted and choose which music players to scrobble under the **Players** tab.
+
+#### Web Browsers: **FediScrobble Browser Extension** _(Chrome, Brave, Edge, Firefox)_
+
+Manifest V3 extension built for FediScrobble ([github.com/jcrabapple/fediscrobble-extension](https://github.com/jcrabapple/fediscrobble-extension)) with automatic playback detection for YouTube Music, Spotify Web, Bandcamp, SoundCloud, Apple Music Web, Tidal, Deezer, Qobuz, YouTube (music-video filtering), and SomaFM — plus live Now Playing popup, Love/Skip, per-site toggles, and an offline queue.
+
+#### macOS, Linux & Windows: **FediScrobble Desktop** _(1-click browser sign-in)_
+
+Lightweight Rust + Tauri system-tray scrobbler ([github.com/jcrabapple/fediscrobble-desktop](https://github.com/jcrabapple/fediscrobble-desktop)) with 1-click Fediverse sign-in, per-player toggles, offline queue, and native OS media detection (D-Bus MPRIS2 on Linux, SMTC on Windows, and Apple Music / Spotify / Swinsian / VOX on macOS).
 
 #### Android / Linux / Windows: **Pano Scrobbler** _(Third-Party)_
 
