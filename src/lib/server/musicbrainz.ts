@@ -78,6 +78,27 @@ export interface MusicBrainzReleaseOption {
 	country: string | null;
 	track_count: number | null;
 	cover_url: string | null;
+	format?: string | null;
+}
+
+export interface MusicBrainzTrack {
+	position: number;
+	number: string;
+	title: string;
+	artist: string;
+	artists: MusicBrainzArtistCredit[];
+	duration_ms: number | null;
+	recording_mbid: string | null;
+	track_mbid: string | null;
+	isrc: string | null;
+}
+
+export interface MusicBrainzMedium {
+	position: number;
+	format: string | null;
+	title: string | null;
+	track_count: number;
+	tracks: MusicBrainzTrack[];
 }
 
 export interface MusicBrainzLookupResponse {
@@ -91,6 +112,7 @@ export interface MusicBrainzLookupResponse {
 	release_group_mbid: string | null;
 	cover_url: string | null;
 	releases?: MusicBrainzReleaseOption[];
+	media?: MusicBrainzMedium[];
 }
 
 export class MusicBrainzError extends Error {
@@ -182,7 +204,7 @@ function caaThumb(
 	return normalizeArtworkUrl(`https://coverartarchive.org/${kind}/${clean}/front-250`);
 }
 
-async function fetchMusicBrainzJson<T>(url: string): Promise<T> {
+async function fetchMusicBrainzJson<T>(url: string, maxBytes = 1_048_576): Promise<T> {
 	await waitMusicBrainzRateLimit();
 	let res: Response;
 	try {
@@ -214,7 +236,11 @@ async function fetchMusicBrainzJson<T>(url: string): Promise<T> {
 		throw new MusicBrainzError(`MusicBrainz returned HTTP ${res.status}.`, 502);
 	}
 
-	return readBoundedJson<T>(res, 1_048_576);
+	try {
+		return await readBoundedJson<T>(res, maxBytes);
+	} catch {
+		throw new MusicBrainzError('MusicBrainz response was invalid or too large', 502);
+	}
 }
 
 export async function searchMusicBrainz(params: {
@@ -583,7 +609,7 @@ export async function lookupMusicBrainz(params: {
 			releases: releasesList
 		};
 	} else if (targetType === 'release') {
-		const apiUrl = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(targetMbid!)}?inc=artists+release-groups&fmt=json`;
+		const apiUrl = `https://musicbrainz.org/ws/2/release/${encodeURIComponent(targetMbid!)}?inc=artists+release-groups+recordings+isrcs&fmt=json`;
 		const rel = await fetchMusicBrainzJson<{
 			id?: string;
 			title?: string;
@@ -591,19 +617,124 @@ export async function lookupMusicBrainz(params: {
 			country?: string;
 			'artist-credit'?: MbArtistCreditRaw[];
 			'release-group'?: { id?: string };
-		}>(apiUrl);
+			media?: Array<{
+				position?: number;
+				format?: string | null;
+				title?: string | null;
+				'track-count'?: number;
+				tracks?: Array<{
+					id?: string;
+					position?: number;
+					number?: string;
+					title?: string;
+					length?: number | null;
+					'artist-credit'?: MbArtistCreditRaw[];
+					recording?: {
+						id?: string;
+						title?: string;
+						length?: number | null;
+						isrcs?: string[];
+						'artist-credit'?: MbArtistCreditRaw[];
+					};
+				}>;
+			}>;
+		}>(apiUrl, 3_145_728);
 		const relMbid = normalizeMbid(rel.id) ?? targetMbid!;
 		if (!rel.title) {
 			throw new MusicBrainzError('Release not found.', 404);
 		}
 		const { joined, artists } = parseArtistCredits(rel['artist-credit']);
+		const releaseArtist = joined || artists[0]?.name || '';
 		const rgMbid = normalizeMbid(rel['release-group']?.id);
 		const coverUrl = caaThumb('release', relMbid) ?? caaThumb('release-group', rgMbid);
+
+		const media: MusicBrainzMedium[] = [];
+		const usedDiscPositions = new Set<number>();
+		const rawMedia = Array.isArray(rel.media) ? [...rel.media] : [];
+		rawMedia.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+		for (let mIdx = 0; mIdx < rawMedia.length; mIdx += 1) {
+			const m = rawMedia[mIdx];
+			let discPosition =
+				typeof m.position === 'number' && Number.isFinite(m.position) && m.position > 0
+					? Math.floor(m.position)
+					: mIdx + 1;
+			while (usedDiscPositions.has(discPosition)) {
+				discPosition += 1;
+			}
+			usedDiscPositions.add(discPosition);
+			const rawTracks = Array.isArray(m.tracks) ? [...m.tracks] : [];
+			rawTracks.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+			const tracks: MusicBrainzTrack[] = [];
+			for (let tIdx = 0; tIdx < rawTracks.length; tIdx += 1) {
+				const t = rawTracks[tIdx];
+				const trackTitle = (t.title ?? t.recording?.title ?? '').trim();
+				if (!trackTitle) continue;
+				const trackPosition =
+					typeof t.position === 'number' && Number.isFinite(t.position) && t.position > 0
+						? Math.floor(t.position)
+						: tIdx + 1;
+				const trackNumber = t.number?.trim() || String(trackPosition);
+
+				const trackCredit = parseArtistCredits(t['artist-credit']);
+				const recCredit =
+					trackCredit.artists.length > 0
+						? trackCredit
+						: parseArtistCredits(t.recording?.['artist-credit']);
+				const finalArtists = recCredit.artists.length > 0 ? recCredit.artists : artists;
+				const finalArtist = recCredit.joined || recCredit.artists[0]?.name || releaseArtist;
+
+				const rawLen =
+					typeof t.length === 'number' && Number.isFinite(t.length) && t.length > 0
+						? t.length
+						: typeof t.recording?.length === 'number' &&
+							  Number.isFinite(t.recording.length) &&
+							  t.recording.length > 0
+							? t.recording.length
+							: null;
+
+				tracks.push({
+					position: trackPosition,
+					number: trackNumber,
+					title: trackTitle,
+					artist: finalArtist,
+					artists: finalArtists,
+					duration_ms: rawLen !== null ? Math.round(rawLen) : null,
+					recording_mbid: normalizeMbid(t.recording?.id),
+					track_mbid: normalizeMbid(t.id),
+					isrc: normalizeIsrc(t.recording?.isrcs?.[0]) ?? null
+				});
+			}
+
+			const discTrackCount =
+				tracks.length > 0
+					? tracks.length
+					: typeof m['track-count'] === 'number' && Number.isFinite(m['track-count'])
+						? Math.max(0, Math.floor(m['track-count']))
+						: 0;
+
+			media.push({
+				position: discPosition,
+				format: m.format?.trim() || null,
+				title: m.title?.trim() || null,
+				track_count: discTrackCount,
+				tracks
+			});
+		}
+
+		const totalTrackCount = media.reduce((sum, m) => sum + m.track_count, 0);
+		const firstFormat = media.find((m) => m.format)?.format ?? null;
+		const releaseFormat =
+			media.length > 1 && firstFormat && media.every((m) => !m.format || m.format === firstFormat)
+				? `${media.length}x${firstFormat}`
+				: firstFormat;
+
 		result = {
 			type: 'release',
 			mbid: relMbid,
 			title: rel.title,
-			artist: joined || artists[0]?.name || '',
+			artist: releaseArtist,
 			artists,
 			duration_ms: null,
 			isrc: null,
@@ -615,10 +746,12 @@ export async function lookupMusicBrainz(params: {
 					title: rel.title,
 					date: rel.date ?? null,
 					country: rel.country ?? null,
-					track_count: null,
-					cover_url: coverUrl
+					track_count: totalTrackCount > 0 ? totalTrackCount : null,
+					cover_url: coverUrl,
+					format: releaseFormat
 				}
-			]
+			],
+			media
 		};
 	} else {
 		const apiUrl = `https://musicbrainz.org/ws/2/artist/${encodeURIComponent(targetMbid!)}?fmt=json`;

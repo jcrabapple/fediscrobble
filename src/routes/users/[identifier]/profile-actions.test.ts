@@ -1802,3 +1802,187 @@ describe('Inline activity chart, entity filters, and paginated chart drawers', (
 		expect(ownerCharts.items.some((i) => i.artistName === 'Secret Followers Artist')).toBe(true);
 	});
 });
+
+describe('addAlbumScrobbles batch manual album logging action', () => {
+	const REL_MBID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	const REC1_MBID = '11111111-2222-3333-4444-555555555551';
+	const REC2_MBID = '11111111-2222-3333-4444-555555555552';
+	const TRACK1_MBID = '22222222-2222-3333-4444-555555555551';
+	const ARTIST_MBID = '99999999-8888-7777-6666-555555555555';
+
+	it('rejects unauthenticated and non-owner submissions with 401 and 403', async () => {
+		const payload = JSON.stringify([
+			{
+				trackName: 'Wildlife Analysis',
+				artistName: 'Boards of Canada',
+				listenedAtMs: Date.now() - 120_000
+			}
+		]);
+
+		const unauth = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: payload }),
+			locals: anonLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(unauth)).toBe(true);
+		if (isActionFailure(unauth)) expect(unauth.status).toBe(401);
+
+		const nonOwner = await shortProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: payload }),
+			locals: otherLocals
+		} as Parameters<typeof shortProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(nonOwner)).toBe(true);
+		if (isActionFailure(nonOwner)) expect(nonOwner.status).toBe(403);
+	});
+
+	it('validates track count cap (100) and blocks timestamps > 5 minutes in the future', async () => {
+		const baseMs = Date.now() - 3_600_000;
+		const oversized = Array.from({ length: 101 }, (_, i) => ({
+			trackName: `Track ${i + 1}`,
+			artistName: 'Batch Artist',
+			listenedAtMs: baseMs + i * 10_000
+		}));
+		const tooMany = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: JSON.stringify(oversized) }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(tooMany)).toBe(true);
+		if (isActionFailure(tooMany)) {
+			expect(tooMany.status).toBe(400);
+			expect((tooMany.data as { error?: string } | undefined)?.error).toContain('100');
+		}
+
+		const futureTrack = JSON.stringify([
+			{
+				trackName: 'Future Track',
+				artistName: 'Batch Artist',
+				listenedAtMs: Date.now() + 10 * 60 * 1000
+			}
+		]);
+		const futureRes = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: futureTrack }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(futureRes)).toBe(true);
+		if (isActionFailure(futureRes)) {
+			expect(futureRes.status).toBe(400);
+			expect((futureRes.data as { error?: string } | undefined)?.error).toContain(
+				'5 minutes in the future'
+			);
+		}
+	});
+
+	it('records batch album tracks with MBIDs, manual source, staggered times, and skips duplicates on overlap', async () => {
+		const t1 = Date.now() - 900_000;
+		const t2 = t1 + 77_000;
+		const t3 = t2 + 383_000;
+
+		const firstBatch = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({
+				albumName: 'Music Has the Right to Children',
+				albumArtist: 'Boards of Canada',
+				releaseMbid: REL_MBID,
+				visibility: 'unlisted',
+				tracks: JSON.stringify([
+					{
+						trackName: 'Wildlife Analysis',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t1,
+						durationMs: 77_000,
+						recordingMbid: REC1_MBID,
+						trackMbId: TRACK1_MBID,
+						artistMbids: [{ name: 'Boards of Canada', mbid: ARTIST_MBID }],
+						isrc: 'GBBPW9800012'
+					},
+					{
+						trackName: 'An Eagle in Your Mind',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t2,
+						durationMs: 383_000,
+						recordingMbid: REC2_MBID,
+						artistMbids: [{ name: 'Boards of Canada', mbid: ARTIST_MBID }]
+					}
+				])
+			}),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+
+		expect(isActionFailure(firstBatch)).toBe(false);
+		expect(firstBatch).toMatchObject({
+			action: 'addAlbumScrobbles',
+			ok: true,
+			recorded: 2,
+			duplicates: 0,
+			albumName: 'Music Has the Right to Children'
+		});
+
+		const rows = await db.select().from(scrobbles).where(eq(scrobbles.recordingMbid, REC1_MBID));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({
+			actorId: ownerActorId,
+			trackName: 'Wildlife Analysis',
+			artistName: 'Boards of Canada',
+			albumName: 'Music Has the Right to Children',
+			source: 'manual',
+			visibility: 'unlisted',
+			durationMs: 77_000,
+			recordingMbid: REC1_MBID,
+			trackMbId: TRACK1_MBID,
+			isrc: 'GBBPW9800012'
+		});
+		expect(rows[0].listenedAt.getTime()).toBe(t1);
+
+		// Re-submitting with 1 overlapping track and 1 new track skips duplicate without failing batch
+		const overlapBatch = await shortProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({
+				albumName: 'Music Has the Right to Children',
+				albumArtist: 'Boards of Canada',
+				releaseMbid: REL_MBID,
+				visibility: 'unlisted',
+				tracks: JSON.stringify([
+					{
+						trackName: 'An Eagle in Your Mind',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t2 + 5_000,
+						durationMs: 383_000,
+						recordingMbid: REC2_MBID
+					},
+					{
+						trackName: 'The Color of the Fire',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t3,
+						durationMs: 105_000
+					}
+				])
+			}),
+			locals: ownerLocals
+		} as Parameters<typeof shortProfileActions.addAlbumScrobbles>[0]);
+
+		expect(isActionFailure(overlapBatch)).toBe(false);
+		expect(overlapBatch).toMatchObject({
+			action: 'addAlbumScrobbles',
+			ok: true,
+			recorded: 1,
+			duplicates: 1
+		});
+	});
+
+	it('rejects oversized album batch JSON payloads before parsing', async () => {
+		const oversizedJson = 'x'.repeat(260_000);
+		const res = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: oversizedJson }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(res)).toBe(true);
+		if (isActionFailure(res)) {
+			expect(res.status).toBe(400);
+			expect((res.data as { error?: string } | undefined)?.error).toContain('too large');
+		}
+	});
+});

@@ -1,19 +1,24 @@
 import { error, fail } from '@sveltejs/kit';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Actions, PageServerLoad } from './$types';
+import { MAX_ALBUM_BATCH_TRACKS } from '#lib/album-batch';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
 import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
+import { normalizeIsrc, normalizeMbid } from '#lib/server/musicbrainz';
 import {
 	bulkEditScrobbles,
 	getActorCalendarMonths,
 	getProfileStats,
 	parseStatsPeriod,
 	recordScrobble,
+	recordScrobblesBatch,
 	updateScrobbleMetadata,
+	type ArtistMbidCredit,
+	type ScrobbleInput,
 	type ScrobbleVisibility
 } from '#lib/server/scrobble';
 import { getViewerFollowStatus } from '#lib/server/social';
@@ -868,12 +873,240 @@ export async function _addScrobbleAction(args: {
 	};
 }
 
+const MAX_TRACK_DURATION_MS = 24 * 60 * 60 * 1000;
+
+function parseOptionalString(value: unknown): string {
+	return typeof value === 'string' ? value.trim() : '';
+}
+
+function parseOptionalDurationMs(value: unknown): number | undefined {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+	return Math.min(MAX_TRACK_DURATION_MS, Math.round(value));
+}
+
+function parseOptionalArtistMbids(
+	value: unknown,
+	fallbackArtistName: string
+): ArtistMbidCredit[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const out: ArtistMbidCredit[] = [];
+	const seen = new Set<string>();
+	for (const entry of value.slice(0, 20)) {
+		if (typeof entry === 'string') {
+			const clean = normalizeMbid(entry);
+			if (clean && !seen.has(clean)) {
+				seen.add(clean);
+				out.push({ name: fallbackArtistName, mbid: clean });
+			}
+			continue;
+		}
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		const rec = entry as Record<string, unknown>;
+		const name = parseOptionalString(rec.name).slice(0, MAX_SCROBBLE_FIELD_LEN);
+		if (!name) continue;
+		const cleanMbid = normalizeMbid(parseOptionalString(rec.mbid));
+		const dedupKey = `${name.toLowerCase()}::${cleanMbid ?? ''}`;
+		if (seen.has(dedupKey)) continue;
+		seen.add(dedupKey);
+		out.push({ name, mbid: cleanMbid });
+	}
+	return out.length > 0 ? out : undefined;
+}
+
+export async function _addAlbumScrobblesAction(args: {
+	identifier: string;
+	request: Request;
+	locals: App.Locals;
+}) {
+	const auth = await verifyProfileOwner(args.identifier, args.locals);
+	if (!auth.ok) {
+		return fail(auth.status, { action: 'addAlbumScrobbles' as const, error: auth.error });
+	}
+
+	const formData = await args.request.formData();
+	const rawTracks = formStr(formData, 'tracks');
+	const topAlbumName = formStr(formData, 'albumName');
+	const topAlbumArtist = formStr(formData, 'albumArtist');
+	const topReleaseMbid = normalizeMbid(formStr(formData, 'releaseMbid'));
+	const rawVisibility = formStr(formData, 'visibility');
+	const tzOffsetRaw = formStr(formData, 'tzOffsetMinutes');
+	const defaultVisibility: ScrobbleVisibility =
+		parseVisibility(args.locals.user?.account.defaultVisibility) ?? 'public';
+
+	if (topAlbumName.length > MAX_SCROBBLE_FIELD_LEN) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: `Album name must be ${MAX_SCROBBLE_FIELD_LEN} characters or fewer.`
+		});
+	}
+
+	if (topAlbumArtist.length > MAX_SCROBBLE_FIELD_LEN) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: `Album artist must be ${MAX_SCROBBLE_FIELD_LEN} characters or fewer.`
+		});
+	}
+
+	let visibility: ScrobbleVisibility = defaultVisibility;
+	if (rawVisibility) {
+		const parsedVis = parseVisibility(rawVisibility);
+		if (!parsedVis) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error: 'Invalid visibility option.'
+			});
+		}
+		visibility = parsedVis;
+	}
+
+	if (!rawTracks) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: 'Select at least one track to log.'
+		});
+	}
+
+	if (rawTracks.length > 256_000) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: 'Album batch payload is too large.'
+		});
+	}
+
+	let parsedJson: unknown;
+	try {
+		parsedJson = JSON.parse(rawTracks);
+	} catch {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: 'Invalid track payload.'
+		});
+	}
+
+	if (!Array.isArray(parsedJson) || parsedJson.length === 0) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: 'Select at least one track to log.'
+		});
+	}
+
+	const trackItems: unknown[] = parsedJson;
+
+	if (trackItems.length > MAX_ALBUM_BATCH_TRACKS) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: `You can log up to ${MAX_ALBUM_BATCH_TRACKS} tracks at a time.`
+		});
+	}
+
+	const nowMs = Date.now();
+	const maxAllowedMs = nowMs + MAX_FUTURE_SKEW_MS;
+	const scrobbleInputs: ScrobbleInput[] = [];
+
+	for (let i = 0; i < trackItems.length; i += 1) {
+		const item = trackItems[i];
+		if (!item || typeof item !== 'object' || Array.isArray(item)) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error: `Track #${i + 1} is invalid.`
+			});
+		}
+		const rec = item as Record<string, unknown>;
+		const trackName = parseOptionalString(rec.trackName);
+		const artistName = parseOptionalString(rec.artistName) || topAlbumArtist;
+		const albumName = parseOptionalString(rec.albumName) || topAlbumName;
+		const albumArtist = parseOptionalString(rec.albumArtist) || topAlbumArtist;
+
+		if (!trackName || !artistName) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error: `Track #${i + 1} is missing a track title or artist name.`
+			});
+		}
+
+		if (
+			trackName.length > MAX_SCROBBLE_FIELD_LEN ||
+			artistName.length > MAX_SCROBBLE_FIELD_LEN ||
+			albumName.length > MAX_SCROBBLE_FIELD_LEN ||
+			albumArtist.length > MAX_SCROBBLE_FIELD_LEN
+		) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error: `Track #${i + 1} exceeds the ${MAX_SCROBBLE_FIELD_LEN}-character field limit.`
+			});
+		}
+
+		let listenedAt: Date | null = null;
+		if (typeof rec.listenedAtMs === 'number' && Number.isFinite(rec.listenedAtMs)) {
+			if (rec.listenedAtMs >= 0) {
+				listenedAt = new Date(Math.round(rec.listenedAtMs));
+			}
+		} else if (typeof rec.listenedAt === 'string' && rec.listenedAt.trim()) {
+			listenedAt = parseManualListenedAt(rec.listenedAt, tzOffsetRaw);
+		}
+
+		if (!listenedAt || Number.isNaN(listenedAt.getTime()) || listenedAt.getTime() < 0) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error: `Track #${i + 1} has an invalid listen timestamp.`
+			});
+		}
+
+		if (listenedAt.getTime() > maxAllowedMs) {
+			return fail(400, {
+				action: 'addAlbumScrobbles' as const,
+				error:
+					'One or more track timestamps are more than 5 minutes in the future. Choose an earlier time or switch to "Finished now".'
+			});
+		}
+
+		const releaseMbid =
+			normalizeMbid(parseOptionalString(rec.releaseMbid)) ?? topReleaseMbid ?? undefined;
+		const recordingMbid = normalizeMbid(parseOptionalString(rec.recordingMbid)) ?? undefined;
+		const trackMbId = normalizeMbid(parseOptionalString(rec.trackMbId)) ?? undefined;
+		const artistMbids = parseOptionalArtistMbids(rec.artistMbids, artistName);
+		const isrc = normalizeIsrc(parseOptionalString(rec.isrc)) ?? undefined;
+		const durationMs = parseOptionalDurationMs(rec.durationMs);
+
+		const ageMs = nowMs - listenedAt.getTime();
+		scrobbleInputs.push({
+			artistName,
+			trackName,
+			albumName: albumName || undefined,
+			albumArtist: albumArtist || undefined,
+			listenedAt,
+			durationMs,
+			releaseMbid,
+			recordingMbid,
+			trackMbId,
+			artistMbids,
+			isrc,
+			source: 'manual',
+			visibility,
+			skipFederation: ageMs > 2 * 60 * 60 * 1000,
+			skipStream: ageMs > 15 * 60 * 1000
+		});
+	}
+
+	const batchResult = await recordScrobblesBatch(auth.actorId, scrobbleInputs);
+
+	return {
+		action: 'addAlbumScrobbles' as const,
+		ok: true as const,
+		recorded: batchResult.recorded,
+		duplicates: batchResult.duplicates,
+		albumName: topAlbumName
+	};
+}
+
 export const load: PageServerLoad = ({ params, url, locals }) =>
 	_loadProfilePageData({ identifier: params.identifier, url, locals });
 
 export const actions: Actions = {
 	addScrobble: ({ params, request, locals }) =>
 		_addScrobbleAction({ identifier: params.identifier, request, locals }),
+	addAlbumScrobbles: ({ params, request, locals }) =>
+		_addAlbumScrobblesAction({ identifier: params.identifier, request, locals }),
 	deleteScrobble: ({ params, request, locals }) =>
 		_deleteScrobbleAction({ identifier: params.identifier, request, locals }),
 	editScrobble: ({ params, request, locals }) =>
