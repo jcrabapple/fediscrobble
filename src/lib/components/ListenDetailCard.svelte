@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import ActionButton from '#lib/components/ActionButton.svelte';
@@ -8,10 +9,16 @@
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import ObsessionModal from '#lib/components/ObsessionModal.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import { albumHref, artistHref, formatRelativeTime, trackHref } from '#lib/entity-urls';
 	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import { formatScrobbleSource } from '#lib/format-source';
+	import {
+		isSameObsessionTrack,
+		type ObsessionView,
+		type ObsessionVisibility
+	} from '#lib/obsession';
 	import type { SingleListenDetailDto } from '#lib/server/entities';
 
 	interface Props {
@@ -20,6 +27,8 @@
 		backHref: string;
 		backLabel: string;
 		instanceDomain?: string | null;
+		viewerObsession?: ObsessionView | null;
+		defaultVisibility?: ObsessionVisibility;
 		form?: { action?: string; error?: string } | null;
 	}
 
@@ -29,6 +38,8 @@
 		backHref,
 		backLabel,
 		instanceDomain = null,
+		viewerObsession = null,
+		defaultVisibility = 'public',
 		form = null
 	}: Props = $props();
 
@@ -48,13 +59,21 @@
 	let editReleaseMbid = $state('');
 	let editIsrc = $state('');
 	let rememberRule = $state(false);
-	let obsessionBusy = $state(false);
-	let obsessionSaved = $state(false);
+	let obsessionModalOpen = $state(false);
+	let obsessionTriggerEl = $state<HTMLButtonElement | null>(null);
+	let viewerObsessionOverride = $state<ObsessionView | null | undefined>(undefined);
 	let applyToMatching = $state(false);
 	let editError = $state<string | null>(null);
 	let editTriggerEl = $state<HTMLButtonElement | null>(null);
 	let editTrackInputEl = $state<HTMLInputElement | null>(null);
 	let statusBanner = $state<{ text: string; isError: boolean } | null>(null);
+
+	let activeViewerObsession = $derived<ObsessionView | null>(
+		viewerObsessionOverride !== undefined ? viewerObsessionOverride : viewerObsession
+	);
+	let isCurrentObsession = $derived(
+		isSameObsessionTrack(activeViewerObsession, { artist: listen.artist, track: listen.track })
+	);
 
 	function visibilityLabel(vis: string): string {
 		if (vis === 'followers') return 'Followers only';
@@ -79,36 +98,16 @@
 		});
 	}
 
-	async function setAsObsession() {
-		if (obsessionBusy) return;
-		obsessionBusy = true;
-		statusBanner = null;
-		try {
-			const res = await fetch('/api/obsession', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					artist: listen.artist,
-					track: listen.track,
-					album: listen.album || undefined,
-					recording_mbid: listen.recording_mbid || undefined
-				})
-			});
-			if (!res.ok) {
-				const body = (await res.json().catch(() => ({}))) as { error?: string };
-				statusBanner = {
-					text: body.error ?? 'Could not set obsession.',
-					isError: true
-				};
-				return;
-			}
-			obsessionSaved = true;
-			statusBanner = { text: `Set ${listen.track} as your obsession.`, isError: false };
-		} catch {
-			statusBanner = { text: 'Network error while setting obsession.', isError: true };
-		} finally {
-			obsessionBusy = false;
-		}
+	async function handleObsessionSaved(saved: ObsessionView) {
+		viewerObsessionOverride = saved;
+		statusBanner = { text: `Set ${saved.track} as your obsession.`, isError: false };
+		await invalidateAll();
+	}
+
+	async function handleObsessionCleared() {
+		viewerObsessionOverride = null;
+		statusBanner = { text: 'Ended your current obsession.', isError: false };
+		await invalidateAll();
 	}
 
 	async function openEditor() {
@@ -377,12 +376,19 @@
 				</button>
 
 				<button
+					bind:this={obsessionTriggerEl}
 					type="button"
-					disabled={obsessionBusy || obsessionSaved}
-					onclick={() => void setAsObsession()}
+					aria-pressed={isCurrentObsession}
+					onclick={() => {
+						statusBanner = null;
+						obsessionModalOpen = true;
+					}}
 					class="fs-btn-ghost"
 				>
-					{obsessionSaved ? 'Obsession set' : 'Set as obsession'}
+					<span aria-hidden="true" class={isCurrentObsession ? 'text-[var(--fs-gold)]' : ''}>
+						{isCurrentObsession ? '★' : '☆'}
+					</span>
+					<span>{isCurrentObsession ? 'Current obsession' : 'Set as obsession'}</span>
 				</button>
 
 				<ActionButton
@@ -705,5 +711,24 @@
 			deleteConfirmOpen = false;
 			deleteFormEl?.requestSubmit();
 		}}
+	/>
+
+	<ObsessionModal
+		open={obsessionModalOpen}
+		track={{
+			artist: listen.artist,
+			track: listen.track,
+			album: listen.album,
+			recordingMbid: listen.recording_mbid,
+			coverUrl: listen.cover_url
+		}}
+		currentObsession={activeViewerObsession}
+		{defaultVisibility}
+		triggerEl={obsessionTriggerEl}
+		onclose={() => {
+			obsessionModalOpen = false;
+		}}
+		onsaved={handleObsessionSaved}
+		oncleared={handleObsessionCleared}
 	/>
 {/if}

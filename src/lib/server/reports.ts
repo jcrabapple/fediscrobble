@@ -9,7 +9,7 @@ import {
 	trackFeedback,
 	userTags
 } from './db/schema';
-import { normalizeTrackKey } from './metadata';
+import { normalizeAlbumKey, normalizeTrackKey } from './metadata';
 import { parseAccountPrefs } from './scheduler';
 import {
 	getActorCalendarMonths,
@@ -1379,6 +1379,83 @@ export function getActiveObsessionForViewer(
 	if (!row) return null;
 	if (!includeFollowersOnly && row.visibility === 'followers') return null;
 	return obsessionRowToDto(row, now);
+}
+
+export interface ObsessionWithCoverDto extends ObsessionDto {
+	cover_url: string | null;
+}
+
+export async function attachObsessionCovers(
+	actorId: string,
+	items: ObsessionDto[]
+): Promise<ObsessionWithCoverDto[]> {
+	if (items.length === 0) return [];
+
+	const albumKeys = [
+		...new Set(
+			items
+				.filter((item) => item.album.trim().length > 0)
+				.map((item) => normalizeAlbumKey(item.artist, item.album))
+		)
+	];
+	const coverByAlbumKey = new Map<string, string>();
+	if (albumKeys.length > 0) {
+		const matchedReleases = await db
+			.select({ normalizedKey: releases.normalizedKey, coverUrl: releases.coverUrl })
+			.from(releases)
+			.where(and(inArray(releases.normalizedKey, albumKeys), isNotNull(releases.coverUrl)));
+		for (const rel of matchedReleases) {
+			if (rel.coverUrl) {
+				coverByAlbumKey.set(rel.normalizedKey, rel.coverUrl);
+			}
+		}
+	}
+
+	const missingTrackKeys = [
+		...new Set(
+			items
+				.filter((item) => {
+					const albumKey = item.album.trim() ? normalizeAlbumKey(item.artist, item.album) : null;
+					return !albumKey || !coverByAlbumKey.has(albumKey);
+				})
+				.map((item) => item.normalized_track_key)
+		)
+	];
+	const coverByTrackKey = new Map<string, string>();
+	if (missingTrackKeys.length > 0) {
+		const scrobbleCovers = await db
+			.select({
+				normalizedTrackKey: scrobbles.normalizedTrackKey,
+				coverUrl: releases.coverUrl
+			})
+			.from(scrobbles)
+			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(
+				and(
+					eq(scrobbles.actorId, actorId),
+					inArray(scrobbles.normalizedTrackKey, missingTrackKeys),
+					isNotNull(releases.coverUrl)
+				)
+			)
+			.orderBy(desc(scrobbles.listenedAt));
+		for (const row of scrobbleCovers) {
+			if (row.coverUrl && !coverByTrackKey.has(row.normalizedTrackKey)) {
+				coverByTrackKey.set(row.normalizedTrackKey, row.coverUrl);
+			}
+		}
+	}
+
+	return items.map((item) => {
+		const albumKey = item.album.trim() ? normalizeAlbumKey(item.artist, item.album) : null;
+		const coverUrl =
+			(albumKey ? coverByAlbumKey.get(albumKey) : undefined) ??
+			coverByTrackKey.get(item.normalized_track_key) ??
+			null;
+		return {
+			...item,
+			cover_url: coverUrl
+		};
+	});
 }
 
 /* -------------------------------------------------------------------------- */

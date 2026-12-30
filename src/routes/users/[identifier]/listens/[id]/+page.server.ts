@@ -7,7 +7,14 @@ import { getSingleListenDetail } from '#lib/server/entities';
 import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, recordLbFeedback } from '#lib/server/listenbrainz';
+import { getActiveObsessionForViewer } from '#lib/server/reports';
 import { bulkEditScrobbles, updateScrobbleMetadata } from '#lib/server/scrobble';
+import type { ObsessionVisibility } from '#lib/obsession';
+
+function parseVisibility(raw: string | null | undefined): ObsessionVisibility {
+	if (raw === 'unlisted' || raw === 'followers') return raw;
+	return 'public';
+}
 
 function formStr(formData: FormData, key: string): string {
 	const val = formData.get(key);
@@ -78,10 +85,15 @@ export async function _loadListenPermalinkPage(args: {
 	}
 
 	const isOwner = args.locals.user?.actor.id === account.actorId;
+	const viewerObsession = args.locals.user
+		? getActiveObsessionForViewer(args.locals.user.actor.id, true)
+		: null;
 	return {
 		listen,
 		isOwner,
 		instanceDomain: isOwner ? account.instanceDomain : null,
+		viewerObsession,
+		defaultVisibility: parseVisibility(args.locals.user?.account.defaultVisibility),
 		publicOrigin
 	};
 }

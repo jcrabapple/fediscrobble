@@ -3,6 +3,13 @@ import type { Actions, PageServerLoad } from './$types';
 import { getTrackEntityInfo, parseEntityPeriod, safeDecodeParam } from '#lib/server/entities';
 import { getPublicOrigin } from '#lib/server/federation';
 import { recordLbFeedback } from '#lib/server/listenbrainz';
+import { getActiveObsessionForViewer } from '#lib/server/reports';
+import type { ObsessionVisibility } from '#lib/obsession';
+
+function parseVisibility(raw: string | null | undefined): ObsessionVisibility {
+	if (raw === 'unlisted' || raw === 'followers') return raw;
+	return 'public';
+}
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const period = parseEntityPeriod(url.searchParams.get('period'));
@@ -18,11 +25,17 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		error(404, 'Track not found');
 	}
 
+	const viewerObsession = locals.user
+		? getActiveObsessionForViewer(locals.user.actor.id, true)
+		: null;
+
 	return {
 		entity,
 		period,
 		publicOrigin,
-		isSignedIn: Boolean(locals.user)
+		isSignedIn: Boolean(locals.user),
+		viewerObsession,
+		defaultVisibility: parseVisibility(locals.user?.account.defaultVisibility)
 	};
 };
 
