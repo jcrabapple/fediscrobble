@@ -85,9 +85,10 @@ export async function _loadListenPermalinkPage(args: {
 	}
 
 	const isOwner = args.locals.user?.actor.id === account.actorId;
-	const viewerObsession = args.locals.user
-		? getActiveObsessionForViewer(args.locals.user.actor.id, true)
-		: null;
+	const viewerObsession =
+		isOwner && args.locals.user
+			? getActiveObsessionForViewer(args.locals.user.actor.id, true)
+			: null;
 	return {
 		listen,
 		isOwner,

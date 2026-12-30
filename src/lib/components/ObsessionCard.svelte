@@ -27,6 +27,10 @@
 
 	let ending = $state(false);
 	let endError = $state<string | null>(null);
+	$effect(() => {
+		void obsession.id;
+		endError = null;
+	});
 
 	let remainingText = $derived(formatObsessionRemaining(obsession.expires_at));
 	let visibilityText = $derived(formatObsessionVisibility(obsession.visibility));
@@ -45,7 +49,11 @@
 				return;
 			}
 			announcePolite(`Ended obsession for ${obsession.track} by ${obsession.artist}.`);
-			await onended?.(obsession);
+			try {
+				await onended?.(obsession);
+			} catch {
+				// Mutation succeeded; ignore refresh callback errors
+			}
 		} catch {
 			const msg = 'Network error while ending obsession.';
 			endError = msg;

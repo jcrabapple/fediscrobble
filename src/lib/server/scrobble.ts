@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	isNull,
+	lte,
+	notInArray,
+	or,
+	sql
+} from 'drizzle-orm';
 import { db } from './db';
 import {
 	actors,
@@ -1403,9 +1416,11 @@ export function updateScrobbleMetadata(
 export interface BulkEditScrobblesInput {
 	match: {
 		scrobbleIds?: string[];
+		excludeScrobbleIds?: string[];
 		artist?: string;
 		track?: string;
 		album?: string;
+		matchEmptyAlbum?: boolean;
 	};
 	update: {
 		artist?: string;
@@ -1431,6 +1446,9 @@ export function bulkEditScrobbles(
 ): BulkEditScrobblesResult {
 	const rawIds = Array.isArray(input.match.scrobbleIds)
 		? [...new Set(input.match.scrobbleIds.map((id) => id.trim()).filter(Boolean))]
+		: [];
+	const excludeIds = Array.isArray(input.match.excludeScrobbleIds)
+		? [...new Set(input.match.excludeScrobbleIds.map((id) => id.trim()).filter(Boolean))]
 		: [];
 	const matchArtist = (input.match.artist ?? '').trim();
 	const matchTrack = (input.match.track ?? '').trim();
@@ -1500,6 +1518,9 @@ export function bulkEditScrobbles(
 	if (rawIds.length > 0) {
 		conditions.push(inArray(scrobbles.id, rawIds));
 	}
+	if (excludeIds.length > 0) {
+		conditions.push(notInArray(scrobbles.id, excludeIds));
+	}
 	if (matchArtist) {
 		const normA = normalizeKeyPart(matchArtist);
 		if (normA) conditions.push(eq(scrobbles.normalizedArtistKey, normA));
@@ -1514,6 +1535,8 @@ export function bulkEditScrobbles(
 	}
 	if (matchAlbum) {
 		conditions.push(sql`lower(${scrobbles.albumName}) = ${matchAlbum.toLowerCase()}`);
+	} else if (input.match.matchEmptyAlbum) {
+		conditions.push(eq(scrobbles.albumName, ''));
 	}
 
 	const syncPayloads: FederatedScrobblePayload[] = [];

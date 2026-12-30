@@ -67,6 +67,15 @@
 	let editTriggerEl = $state<HTMLButtonElement | null>(null);
 	let editTrackInputEl = $state<HTMLInputElement | null>(null);
 	let statusBanner = $state<{ text: string; isError: boolean } | null>(null);
+	let lastListenId: string | null = null;
+	$effect(() => {
+		if (lastListenId !== listen.id) {
+			lastListenId = listen.id;
+			viewerObsessionOverride = undefined;
+			obsessionModalOpen = false;
+			statusBanner = null;
+		}
+	});
 
 	let activeViewerObsession = $derived<ObsessionView | null>(
 		viewerObsessionOverride !== undefined ? viewerObsessionOverride : viewerObsession
@@ -101,13 +110,23 @@
 	async function handleObsessionSaved(saved: ObsessionView) {
 		viewerObsessionOverride = saved;
 		statusBanner = { text: `Set ${saved.track} as your obsession.`, isError: false };
-		await invalidateAll();
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
 	}
 
 	async function handleObsessionCleared() {
 		viewerObsessionOverride = null;
 		statusBanner = { text: 'Ended your current obsession.', isError: false };
-		await invalidateAll();
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
 	}
 
 	async function openEditor() {

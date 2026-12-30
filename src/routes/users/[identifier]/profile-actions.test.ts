@@ -5,6 +5,7 @@ import { db } from '#lib/server/db';
 import {
 	actors,
 	apFollows,
+	editRules,
 	localAccounts,
 	releases,
 	scrobbles,
@@ -961,6 +962,173 @@ describe('Inline single-scrobble editScrobble form action', () => {
 		});
 		expect(profileAfterClear.stats.topAlbums).toHaveLength(0);
 	});
+
+	it('updates MBID/ISRC/albumArtist fields, applies edits to matching listens, remembers exact rules, and rejects invalid IDs', async () => {
+		const ts1 = new Date('2026-04-05T10:00:00.000Z');
+		const ts2 = new Date('2026-04-05T11:00:00.000Z');
+		const rec1 = await recordScrobble(editActorId, {
+			trackName: 'Paranoid Androd',
+			artistName: 'Radiohed',
+			albumName: 'OK Compter',
+			listenedAt: ts1,
+			source: 'navidrome',
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		const rec2 = await recordScrobble(editActorId, {
+			trackName: 'Paranoid Androd',
+			artistName: 'Radiohed',
+			albumName: 'OK Compter',
+			listenedAt: ts2,
+			source: 'navidrome',
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(rec1.scrobbleId).toBeTruthy();
+		expect(rec2.scrobbleId).toBeTruthy();
+
+		// Invalid Recording MBID returns 400 and preserves original row
+		const badMbid = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec1.scrobbleId!,
+				trackName: 'Paranoid Android',
+				artistName: 'Radiohead',
+				albumName: 'OK Computer',
+				recordingMbid: 'not-a-uuid'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(badMbid)).toBe(true);
+		if (isActionFailure(badMbid)) {
+			expect(badMbid.status).toBe(400);
+		}
+
+		const recordingMbid = '9f9b3a12-4c8d-4e2a-9b1c-7d6e5f4a3b2c';
+		const releaseMbid = 'b1d2c3e4-5f6a-7b8c-9d0e-1f2a3b4c5d6e';
+		const isrc = 'GBAYE9701164';
+
+		const res = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec1.scrobbleId!,
+				trackName: 'Paranoid Android',
+				artistName: 'Radiohead',
+				albumName: 'OK Computer',
+				albumArtist: 'Radiohead',
+				recordingMbid,
+				releaseMbid,
+				isrc,
+				applyToMatching: 'on',
+				rememberRule: 'on'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+
+		expect(isActionFailure(res)).toBe(false);
+		expect(res).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: rec1.scrobbleId!,
+			trackName: 'Paranoid Android',
+			artistName: 'Radiohead',
+			albumName: 'OK Computer',
+			bulkUpdated: 1
+		});
+		expect((res as { ruleId?: string | null }).ruleId).toBeTruthy();
+
+		// Both matching scrobbles should now have updated metadata, MBIDs, ISRC, and preserved timestamps
+		const [row1] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec1.scrobbleId!));
+		const [row2] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec2.scrobbleId!));
+		for (const [row, expectedTs] of [
+			[row1, ts1],
+			[row2, ts2]
+		] as const) {
+			expect(row.trackName).toBe('Paranoid Android');
+			expect(row.artistName).toBe('Radiohead');
+			expect(row.albumName).toBe('OK Computer');
+			expect(row.albumArtist).toBe('Radiohead');
+			expect(row.recordingMbid).toBe(recordingMbid);
+			expect(row.isrc).toBe(isrc);
+			expect(row.listenedAt.getTime()).toBe(expectedTs.getTime());
+			expect(row.releaseId).toBeTruthy();
+		}
+
+		// Verify release MBID was stored on the release row
+		const [relRow] = await db.select().from(releases).where(eq(releases.id, row1.releaseId!));
+		expect(relRow?.mbid).toBe(releaseMbid);
+
+		// Verify remembered exact edit rule was saved
+		const rules = await db.select().from(editRules).where(eq(editRules.actorId, editActorId));
+		expect(
+			rules.some(
+				(r) =>
+					r.kind === 'exact' &&
+					r.matchArtist === 'radiohed' &&
+					r.matchTrack === 'paranoid androd' &&
+					r.replaceArtist === 'Radiohead' &&
+					r.replaceTrack === 'Paranoid Android' &&
+					r.replaceAlbum === 'OK Computer' &&
+					r.replaceAlbumArtist === 'Radiohead'
+			)
+		).toBe(true);
+	});
+
+	it('clears per-scrobble optional fields when submitted empty and excludes self from applyToMatching', async () => {
+		const recordingMbid = '7a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d';
+		const releaseMbid = '12345678-1234-4234-8234-1234567890ab';
+		const isrc = 'USRC17607839';
+
+		const rec = await recordScrobble(editActorId, {
+			artistName: 'ClearTest Artist',
+			trackName: 'ClearTest Track',
+			albumName: 'ClearTest Album',
+			albumArtist: 'ClearTest Album Artist',
+			recordingMbid,
+			releaseMbid,
+			isrc,
+			listenedAt: new Date(Date.now() - 48 * 3600_000),
+			visibility: 'public',
+			source: 'manual'
+		});
+		expect(rec.status).toBe('recorded');
+
+		// Editing only ISRC with applyToMatching=on must not double-count the edited row itself
+		const sameMetaRes = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec.scrobbleId!,
+				trackName: 'ClearTest Track',
+				artistName: 'ClearTest Artist',
+				albumName: 'ClearTest Album',
+				albumArtist: '',
+				recordingMbid: '',
+				releaseMbid: '',
+				isrc: '',
+				applyToMatching: 'on'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+
+		expect(isActionFailure(sameMetaRes)).toBe(false);
+		expect(sameMetaRes).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: rec.scrobbleId!,
+			bulkUpdated: 0
+		});
+
+		const [updated] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec.scrobbleId!));
+		expect(updated.albumArtist).toBeNull();
+		expect(updated.recordingMbid).toBeNull();
+		expect(updated.isrc).toBeNull();
+
+		// Shared release MBID must remain untouched when releaseMbid input is blank
+		const [relRow] = await db.select().from(releases).where(eq(releases.id, updated.releaseId!));
+		expect(relRow?.mbid).toBe(releaseMbid);
+	});
 });
 
 describe('Manual scrobble form action (_addScrobbleAction / addScrobble)', () => {
@@ -1632,5 +1800,189 @@ describe('Inline activity chart, entity filters, and paginated chart drawers', (
 		};
 		expect(ownerCharts.totalCount).toBe(31);
 		expect(ownerCharts.items.some((i) => i.artistName === 'Secret Followers Artist')).toBe(true);
+	});
+});
+
+describe('addAlbumScrobbles batch manual album logging action', () => {
+	const REL_MBID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	const REC1_MBID = '11111111-2222-3333-4444-555555555551';
+	const REC2_MBID = '11111111-2222-3333-4444-555555555552';
+	const TRACK1_MBID = '22222222-2222-3333-4444-555555555551';
+	const ARTIST_MBID = '99999999-8888-7777-6666-555555555555';
+
+	it('rejects unauthenticated and non-owner submissions with 401 and 403', async () => {
+		const payload = JSON.stringify([
+			{
+				trackName: 'Wildlife Analysis',
+				artistName: 'Boards of Canada',
+				listenedAtMs: Date.now() - 120_000
+			}
+		]);
+
+		const unauth = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: payload }),
+			locals: anonLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(unauth)).toBe(true);
+		if (isActionFailure(unauth)) expect(unauth.status).toBe(401);
+
+		const nonOwner = await shortProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: payload }),
+			locals: otherLocals
+		} as Parameters<typeof shortProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(nonOwner)).toBe(true);
+		if (isActionFailure(nonOwner)) expect(nonOwner.status).toBe(403);
+	});
+
+	it('validates track count cap (100) and blocks timestamps > 5 minutes in the future', async () => {
+		const baseMs = Date.now() - 3_600_000;
+		const oversized = Array.from({ length: 101 }, (_, i) => ({
+			trackName: `Track ${i + 1}`,
+			artistName: 'Batch Artist',
+			listenedAtMs: baseMs + i * 10_000
+		}));
+		const tooMany = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: JSON.stringify(oversized) }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(tooMany)).toBe(true);
+		if (isActionFailure(tooMany)) {
+			expect(tooMany.status).toBe(400);
+			expect((tooMany.data as { error?: string } | undefined)?.error).toContain('100');
+		}
+
+		const futureTrack = JSON.stringify([
+			{
+				trackName: 'Future Track',
+				artistName: 'Batch Artist',
+				listenedAtMs: Date.now() + 10 * 60 * 1000
+			}
+		]);
+		const futureRes = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: futureTrack }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(futureRes)).toBe(true);
+		if (isActionFailure(futureRes)) {
+			expect(futureRes.status).toBe(400);
+			expect((futureRes.data as { error?: string } | undefined)?.error).toContain(
+				'5 minutes in the future'
+			);
+		}
+	});
+
+	it('records batch album tracks with MBIDs, manual source, staggered times, and skips duplicates on overlap', async () => {
+		const t1 = Date.now() - 900_000;
+		const t2 = t1 + 77_000;
+		const t3 = t2 + 383_000;
+
+		const firstBatch = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({
+				albumName: 'Music Has the Right to Children',
+				albumArtist: 'Boards of Canada',
+				releaseMbid: REL_MBID,
+				visibility: 'unlisted',
+				tracks: JSON.stringify([
+					{
+						trackName: 'Wildlife Analysis',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t1,
+						durationMs: 77_000,
+						recordingMbid: REC1_MBID,
+						trackMbId: TRACK1_MBID,
+						artistMbids: [{ name: 'Boards of Canada', mbid: ARTIST_MBID }],
+						isrc: 'GBBPW9800012'
+					},
+					{
+						trackName: 'An Eagle in Your Mind',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t2,
+						durationMs: 383_000,
+						recordingMbid: REC2_MBID,
+						artistMbids: [{ name: 'Boards of Canada', mbid: ARTIST_MBID }]
+					}
+				])
+			}),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+
+		expect(isActionFailure(firstBatch)).toBe(false);
+		expect(firstBatch).toMatchObject({
+			action: 'addAlbumScrobbles',
+			ok: true,
+			recorded: 2,
+			duplicates: 0,
+			albumName: 'Music Has the Right to Children'
+		});
+
+		const rows = await db.select().from(scrobbles).where(eq(scrobbles.recordingMbid, REC1_MBID));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({
+			actorId: ownerActorId,
+			trackName: 'Wildlife Analysis',
+			artistName: 'Boards of Canada',
+			albumName: 'Music Has the Right to Children',
+			source: 'manual',
+			visibility: 'unlisted',
+			durationMs: 77_000,
+			recordingMbid: REC1_MBID,
+			trackMbId: TRACK1_MBID,
+			isrc: 'GBBPW9800012'
+		});
+		expect(rows[0].listenedAt.getTime()).toBe(t1);
+
+		// Re-submitting with 1 overlapping track and 1 new track skips duplicate without failing batch
+		const overlapBatch = await shortProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({
+				albumName: 'Music Has the Right to Children',
+				albumArtist: 'Boards of Canada',
+				releaseMbid: REL_MBID,
+				visibility: 'unlisted',
+				tracks: JSON.stringify([
+					{
+						trackName: 'An Eagle in Your Mind',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t2 + 5_000,
+						durationMs: 383_000,
+						recordingMbid: REC2_MBID
+					},
+					{
+						trackName: 'The Color of the Fire',
+						artistName: 'Boards of Canada',
+						listenedAtMs: t3,
+						durationMs: 105_000
+					}
+				])
+			}),
+			locals: ownerLocals
+		} as Parameters<typeof shortProfileActions.addAlbumScrobbles>[0]);
+
+		expect(isActionFailure(overlapBatch)).toBe(false);
+		expect(overlapBatch).toMatchObject({
+			action: 'addAlbumScrobbles',
+			ok: true,
+			recorded: 1,
+			duplicates: 1
+		});
+	});
+
+	it('rejects oversized album batch JSON payloads before parsing', async () => {
+		const oversizedJson = 'x'.repeat(260_000);
+		const res = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: oversizedJson }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(res)).toBe(true);
+		if (isActionFailure(res)) {
+			expect(res.status).toBe(400);
+			expect((res.data as { error?: string } | undefined)?.error).toContain('too large');
+		}
 	});
 });

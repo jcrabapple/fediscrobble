@@ -10,7 +10,8 @@ import {
 	resolveAtProtoIdentity,
 	verifyAtProtoCredentials
 } from '#lib/server/atproto';
-import { assertPublicHttpUrl } from '#lib/server/url';
+import { revokeAtProtoOAuthToken } from '#lib/server/atproto-oauth';
+import { assertPublicHttpUrl, getPublicOrigin } from '#lib/server/url';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	if (!locals.user) {
@@ -27,6 +28,10 @@ export const GET: RequestHandler = async ({ locals }) => {
 		return json({ mirror: null });
 	}
 
+	const hasOAuthSession = Boolean(
+		mirror.authMode === 'oauth' && mirror.oauthAccessTokenEnc && mirror.oauthDpopKeyEnc
+	);
+
 	return json(
 		{
 			mirror: {
@@ -34,6 +39,8 @@ export const GET: RequestHandler = async ({ locals }) => {
 				handle: mirror.handle,
 				did: mirror.did,
 				pdsUrl: mirror.pdsUrl,
+				authMode: hasOAuthSession ? 'oauth' : 'app_password',
+				hasOAuthSession,
 				hasAppPassword: Boolean(mirror.credentialsEnc),
 				syncOutbound: mirror.syncOutbound,
 				syncInbound: mirror.syncInbound,
@@ -61,17 +68,28 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		enabled?: boolean;
 	} | null;
 
-	if (!body?.handle?.trim() && !body?.did?.trim()) {
+	const [existing] = await db
+		.select()
+		.from(mirrors)
+		.where(and(eq(mirrors.actorId, locals.user.actor.id), eq(mirrors.provider, 'atproto')))
+		.limit(1);
+
+	if (!body?.handle?.trim() && !body?.did?.trim() && !existing?.handle && !existing?.did) {
 		error(400, 'ATProto handle (e.g. alice.bsky.social) or DID is required');
 	}
 
 	try {
-		let handle = (body.handle || '').trim().replace(/^@/, '').toLowerCase();
-		let did = (body.did || '').trim();
-		let pdsUrl = (body.pdsUrl || '').trim();
+		let handle = (body?.handle || existing?.handle || '').trim().replace(/^@/, '').toLowerCase();
+		let did = (body?.did || existing?.did || '').trim();
+		let pdsUrl = (body?.pdsUrl || existing?.pdsUrl || '').trim();
 
-		if (!did || !pdsUrl) {
-			const resolved = await resolveAtProtoIdentity(did || handle, pdsUrl || undefined);
+		const handleChanged = Boolean(body?.handle?.trim()) && handle !== (existing?.handle ?? '');
+
+		if (!did || !pdsUrl || handleChanged) {
+			const resolved = await resolveAtProtoIdentity(
+				handleChanged ? handle : did || handle,
+				body?.pdsUrl?.trim() || undefined
+			);
 			handle = resolved.handle;
 			did = resolved.did;
 			pdsUrl = resolved.pdsUrl;
@@ -82,23 +100,32 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			pdsUrl = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
 		}
 
-		const [existing] = await db
-			.select()
-			.from(mirrors)
-			.where(and(eq(mirrors.actorId, locals.user.actor.id), eq(mirrors.provider, 'atproto')))
-			.limit(1);
+		const incomingAppPassword = body?.appPassword?.trim() || '';
+		const existingHasOAuth = Boolean(
+			existing &&
+			existing.authMode === 'oauth' &&
+			existing.oauthAccessTokenEnc &&
+			existing.oauthDpopKeyEnc &&
+			!handleChanged
+		);
 
-		const credentialsEnc = body.appPassword?.trim()
-			? encryptMirrorSecret(body.appPassword.trim())
-			: (existing?.credentialsEnc ?? '');
+		const useOAuth = existingHasOAuth && !incomingAppPassword;
+		const credentialsEnc = useOAuth
+			? ''
+			: incomingAppPassword
+				? encryptMirrorSecret(incomingAppPassword)
+				: (existing?.credentialsEnc ?? '');
 
-		const syncOutbound = Boolean(body.syncOutbound);
-		if (syncOutbound && !credentialsEnc) {
-			error(400, 'An ATProto App Password is required to enable outbound mirroring');
+		const syncOutbound = Boolean(body?.syncOutbound);
+		if (syncOutbound && !useOAuth && !credentialsEnc) {
+			error(
+				400,
+				'Connect with Bluesky OAuth or provide an App Password to enable outbound mirroring'
+			);
 		}
 
-		if (syncOutbound && credentialsEnc) {
-			const plainPassword = body.appPassword?.trim() || decryptMirrorSecret(credentialsEnc);
+		if (syncOutbound && !useOAuth && credentialsEnc) {
+			const plainPassword = incomingAppPassword || decryptMirrorSecret(credentialsEnc);
 			const verified = await verifyAtProtoCredentials(pdsUrl, handle || did, plainPassword);
 			if (did && verified.did !== did) {
 				error(400, 'ATProto App Password does not match the specified DID');
@@ -108,8 +135,22 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
 		invalidateAtProtoSessionCache(locals.user.actor.id);
 
-		const syncInbound = body.syncInbound ?? true;
-		const enabled = body.enabled ?? true;
+		const syncInbound = body?.syncInbound ?? existing?.syncInbound ?? true;
+		const enabled = body?.enabled ?? true;
+		const authMode = useOAuth ? 'oauth' : 'app_password';
+
+		const oauthFields = useOAuth
+			? {}
+			: {
+					oauthAccessTokenEnc: null,
+					oauthRefreshTokenEnc: null,
+					oauthDpopKeyEnc: null,
+					oauthIssuer: null,
+					oauthTokenEndpoint: null,
+					oauthRevocationEndpoint: null,
+					oauthTokenExpiresAt: null,
+					oauthDpopNonce: null
+				};
 
 		await db
 			.insert(mirrors)
@@ -120,6 +161,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 				did,
 				pdsUrl,
 				credentialsEnc,
+				authMode,
+				...oauthFields,
 				syncOutbound,
 				syncInbound,
 				enabled,
@@ -132,6 +175,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 					did,
 					pdsUrl,
 					credentialsEnc,
+					authMode,
+					...oauthFields,
 					syncOutbound,
 					syncInbound,
 					enabled,
@@ -145,6 +190,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 				handle,
 				did,
 				pdsUrl,
+				authMode,
+				hasOAuthSession: useOAuth,
 				hasAppPassword: Boolean(credentialsEnc),
 				syncOutbound,
 				syncInbound,
@@ -157,9 +204,36 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 	}
 };
 
-export const DELETE: RequestHandler = async ({ locals }) => {
+export const DELETE: RequestHandler = async ({ locals, url }) => {
 	if (!locals.user) {
 		error(401, 'Authentication required');
+	}
+
+	const [existing] = await db
+		.select()
+		.from(mirrors)
+		.where(and(eq(mirrors.actorId, locals.user.actor.id), eq(mirrors.provider, 'atproto')))
+		.limit(1);
+
+	if (existing && existing.authMode === 'oauth' && existing.oauthDpopKeyEnc) {
+		const revocationEndpoint = existing.oauthRevocationEndpoint;
+		const tokenToRevoke = existing.oauthRefreshTokenEnc || existing.oauthAccessTokenEnc;
+		if (revocationEndpoint && tokenToRevoke) {
+			try {
+				const plainToken = decryptMirrorSecret(tokenToRevoke);
+				const dpopKeyJwk = decryptMirrorSecret(existing.oauthDpopKeyEnc);
+				const clientId = `${getPublicOrigin(url.origin)}/oauth-client-metadata.json`;
+				await revokeAtProtoOAuthToken({
+					token: plainToken,
+					dpopKeyJwk,
+					revocationEndpoint,
+					clientId,
+					dpopNonce: existing.oauthDpopNonce ?? undefined
+				});
+			} catch {
+				// Best-effort revocation; proceed with deleting local credentials
+			}
+		}
 	}
 
 	await db

@@ -15,6 +15,14 @@
 
 	let endedActive = $state<ObsessionView | null>(null);
 	let statusMessage = $state<string | null>(null);
+	let lastProfileId: string | null = null;
+	$effect(() => {
+		if (lastProfileId !== data.profile.actorId) {
+			lastProfileId = data.profile.actorId;
+			endedActive = null;
+			statusMessage = null;
+		}
+	});
 
 	let profileBasePath = $derived(
 		page.url.pathname.startsWith('/@')
@@ -45,7 +53,12 @@
 	async function handleObsessionEnded(ended: ObsessionView) {
 		endedActive = ended;
 		statusMessage = `Ended obsession for ${ended.track} by ${ended.artist}.`;
-		await invalidateAll();
+		try {
+			await invalidateAll();
+			endedActive = null;
+		} catch {
+			// Keep optimistic ended state until the next reload
+		}
 	}
 </script>
 

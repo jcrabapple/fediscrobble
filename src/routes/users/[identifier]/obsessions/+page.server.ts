@@ -43,7 +43,9 @@ export async function _loadObsessionsPageData({
 	});
 
 	const combined = raw.active ? [raw.active, ...raw.history] : raw.history;
-	const enriched = await attachObsessionCovers(row.actorId, combined);
+	const enriched = await attachObsessionCovers(row.actorId, combined, {
+		includeFollowersOnly: canViewFollowersOnly
+	});
 
 	return {
 		profile: row,

@@ -216,7 +216,11 @@
 				cover_url: body.active.cover_url ?? track.coverUrl ?? null
 			};
 			announcePolite(`Set ${track.track} by ${track.artist} as your obsession.`);
-			await onsaved?.(saved);
+			try {
+				await onsaved?.(saved);
+			} catch {
+				// Mutation succeeded; ignore refresh callback errors
+			}
 			onclose();
 		} catch {
 			const msg = 'Network error while saving obsession.';
@@ -242,7 +246,11 @@
 			}
 
 			announcePolite('Ended your current obsession.');
-			await oncleared?.();
+			try {
+				await oncleared?.();
+			} catch {
+				// Mutation succeeded; ignore refresh callback errors
+			}
 			onclose();
 		} catch {
 			const msg = 'Network error while ending obsession.';
@@ -256,8 +264,8 @@
 
 <dialog
 	bind:this={dialogEl}
-	aria-labelledby="obsession-modal-title"
-	aria-describedby="obsession-modal-desc"
+	aria-labelledby={open ? 'obsession-modal-title' : undefined}
+	aria-describedby={open ? 'obsession-modal-desc' : undefined}
 	oncancel={handleDialogCancel}
 	onclose={handleDialogClose}
 	onkeydown={handleKeydown}

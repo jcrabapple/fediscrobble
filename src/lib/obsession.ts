@@ -54,7 +54,12 @@ export function formatObsessionDateRange(
 	const start = new Date(startedAt);
 	const expires = new Date(expiresAt);
 	const ended = endedAt ? new Date(endedAt) : null;
-	const effectiveEnd = ended && !Number.isNaN(ended.getTime()) ? ended : expires;
+	const effectiveEnd =
+		ended &&
+		!Number.isNaN(ended.getTime()) &&
+		(Number.isNaN(expires.getTime()) || ended.getTime() < expires.getTime())
+			? ended
+			: expires;
 
 	const currentYear = new Date(nowMs).getUTCFullYear();
 	const includeYear =
@@ -73,7 +78,8 @@ export function formatObsessionDateRange(
 		? (endedAt ?? expiresAt)
 		: effectiveEnd.toLocaleDateString('en-US', fmtOptions);
 
-	const elapsedMs = Math.max(0, effectiveEnd.getTime() - start.getTime());
+	const rawElapsedMs = effectiveEnd.getTime() - start.getTime();
+	const elapsedMs = Number.isFinite(rawElapsedMs) ? Math.max(0, rawElapsedMs) : 0;
 	const days = Math.max(1, Math.round(elapsedMs / DAY_MS));
 	const durationLabel = `${days} ${days === 1 ? 'day' : 'days'}`;
 

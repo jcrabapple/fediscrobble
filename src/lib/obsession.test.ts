@@ -52,6 +52,17 @@ describe('obsession helpers', () => {
 		expect(endedEarly.dateRange).toBe('Nov 14 – Nov 18');
 		expect(endedEarly.durationLabel).toBe('4 days');
 		expect(endedEarly.endedEarly).toBe(true);
+
+		// When a naturally expired obsession is stamped endedAt later during replacement, clamp to expiresAt
+		const expiredThenReplaced = formatObsessionDateRange(
+			'2026-12-01T00:00:00.000Z',
+			'2026-12-08T00:00:00.000Z',
+			'2026-12-28T00:00:00.000Z',
+			now
+		);
+		expect(expiredThenReplaced.dateRange).toBe('Dec 1 – Dec 8');
+		expect(expiredThenReplaced.durationLabel).toBe('7 days');
+		expect(expiredThenReplaced.endedEarly).toBe(false);
 	});
 
 	it('matches same obsession tracks case-insensitively and whitespace-insensitively', () => {

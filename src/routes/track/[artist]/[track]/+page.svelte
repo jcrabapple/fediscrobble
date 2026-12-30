@@ -30,6 +30,15 @@
 	let viewerObsessionOverride = $state<ObsessionView | null | undefined>(undefined);
 	let obsessionBanner = $state<string | null>(null);
 	let canonicalPath = $derived(trackHref(entity.artist, trackTitle));
+	let lastCanonicalPath: string | null = null;
+	$effect(() => {
+		if (lastCanonicalPath !== canonicalPath) {
+			lastCanonicalPath = canonicalPath;
+			viewerObsessionOverride = undefined;
+			obsessionModalOpen = false;
+			obsessionBanner = null;
+		}
+	});
 
 	let activeViewerObsession = $derived<ObsessionView | null>(
 		viewerObsessionOverride !== undefined ? viewerObsessionOverride : data.viewerObsession
@@ -41,13 +50,23 @@
 	async function handleObsessionSaved(saved: ObsessionView) {
 		viewerObsessionOverride = saved;
 		obsessionBanner = `Set ${saved.track} as your current obsession for 7 days.`;
-		await invalidateAll();
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
 	}
 
 	async function handleObsessionCleared() {
 		viewerObsessionOverride = null;
 		obsessionBanner = 'Ended your current obsession.';
-		await invalidateAll();
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
 	}
 
 	function formatDuration(ms: number | null): string | null {

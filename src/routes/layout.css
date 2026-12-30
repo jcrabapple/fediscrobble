@@ -239,6 +239,43 @@ select.fs-input {
 	cursor: not-allowed;
 }
 
+.fs-btn-secondary {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.45rem;
+	border-radius: 0.625rem;
+	border: 1px solid var(--fs-control-border);
+	background-color: var(--fs-surface-raised);
+	color: var(--fs-ink);
+	padding: 0.5rem 0.95rem;
+	font-size: 0.875rem;
+	line-height: 1.4;
+	font-weight: 500;
+	text-decoration: none;
+	cursor: pointer;
+	transition:
+		background-color 160ms var(--fs-ease),
+		border-color 160ms var(--fs-ease),
+		color 160ms var(--fs-ease),
+		transform 150ms var(--fs-ease);
+}
+
+.fs-btn-secondary:hover:not(:disabled):not([aria-disabled='true']) {
+	background-color: #212a3b;
+	border-color: color-mix(in oklab, var(--fs-accent) 65%, var(--fs-control-border));
+}
+
+.fs-btn-secondary:active:not(:disabled):not([aria-disabled='true']) {
+	transform: scale(0.98);
+}
+
+.fs-btn-secondary:disabled,
+.fs-btn-secondary[aria-disabled='true'] {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
 .fs-btn-ghost {
 	display: inline-flex;
 	align-items: center;
@@ -314,6 +351,56 @@ select.fs-input {
 }
 
 .fs-btn-danger-ghost:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.fs-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	border-radius: 9999px;
+	border: 1px solid var(--fs-control-border);
+	background-color: var(--fs-surface-raised);
+	color: var(--fs-ink);
+	padding: 0.3rem 0.75rem;
+	font-size: 0.8125rem;
+	line-height: 1.35;
+	font-weight: 500;
+	text-decoration: none;
+	transition:
+		background-color 160ms var(--fs-ease),
+		border-color 160ms var(--fs-ease),
+		color 160ms var(--fs-ease);
+}
+
+a.fs-pill:hover,
+li.fs-pill:hover {
+	background-color: #212a3b;
+	border-color: color-mix(in oklab, var(--fs-accent) 65%, var(--fs-control-border));
+}
+
+a.fs-pill:hover {
+	color: var(--fs-accent);
+}
+
+li.fs-pill a {
+	color: inherit;
+	text-decoration: none;
+	transition: color 150ms var(--fs-ease);
+}
+
+li.fs-pill a:hover {
+	color: var(--fs-accent);
+}
+
+li.fs-pill button {
+	cursor: pointer;
+	line-height: 1;
+	transition: color 150ms var(--fs-ease);
+}
+
+li.fs-pill button:disabled {
 	opacity: 0.55;
 	cursor: not-allowed;
 }
@@ -586,8 +673,10 @@ select.fs-input {
 	.fs-panel-warm,
 	.fs-input,
 	.fs-btn-primary,
+	.fs-btn-secondary,
 	.fs-btn-ghost,
 	.fs-btn-danger-ghost,
+	.fs-pill,
 	.fs-drawer {
 		border: 1px solid ButtonText;
 	}
