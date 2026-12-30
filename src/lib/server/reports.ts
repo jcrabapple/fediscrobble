@@ -1455,12 +1455,19 @@ export interface NeighborEntry {
 	shared_artists: string[];
 }
 
+export interface NeighborRef {
+	handle: string;
+	username: string | null;
+	display_name: string;
+}
+
 export interface NeighborRecommendation {
 	artist: string;
 	sample_album: string | null;
 	cover_url: string | null;
 	neighbor_count: number;
 	neighbor_handles: string[];
+	neighbor_refs: NeighborRef[];
 }
 
 export interface NeighborsResponse {
@@ -1656,7 +1663,7 @@ export async function getActorNeighbors(
 	// Recommendations: artists these neighbors love that the target actor has not scrobbled
 	const recCounts = new Map<
 		string,
-		{ artist: string; count: number; handles: Set<string>; weight: number }
+		{ artist: string; count: number; refs: Map<string, NeighborRef>; weight: number }
 	>();
 	for (const neighbor of topNeighbors) {
 		const artistMap = byActor.get(neighbor.actorId);
@@ -1666,11 +1673,17 @@ export async function getActorNeighbors(
 			const entry = recCounts.get(key) ?? {
 				artist: val.name,
 				count: 0,
-				handles: new Set<string>(),
+				refs: new Map<string, NeighborRef>(),
 				weight: 0
 			};
 			entry.count += 1;
-			entry.handles.add(neighbor.handle);
+			if (!entry.refs.has(neighbor.handle)) {
+				entry.refs.set(neighbor.handle, {
+					handle: neighbor.handle,
+					username: neighbor.username,
+					display_name: neighbor.display_name
+				});
+			}
 			entry.weight += val.plays;
 			recCounts.set(key, entry);
 		}
@@ -1700,12 +1713,14 @@ export async function getActorNeighbors(
 			.orderBy(desc(sql`count(*)`))
 			.limit(1)
 			.then((r) => r[0] ?? null);
+		const neighborRefs = [...rec.refs.values()].slice(0, 5);
 		recommendations.push({
 			artist: rec.artist,
 			sample_album: sample?.albumName ?? null,
 			cover_url: sample?.coverUrl ?? null,
 			neighbor_count: rec.count,
-			neighbor_handles: [...rec.handles].slice(0, 5)
+			neighbor_handles: neighborRefs.map((ref) => ref.handle),
+			neighbor_refs: neighborRefs
 		});
 	}
 

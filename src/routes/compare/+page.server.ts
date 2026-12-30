@@ -40,6 +40,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		? {
 				actorId: locals.user.actor.id,
 				username: locals.user.account.username,
+				handle: locals.user.actor.handle,
 				displayName: locals.user.actor.displayName || locals.user.account.username
 			}
 		: null;
