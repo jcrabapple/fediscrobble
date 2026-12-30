@@ -1075,6 +1075,60 @@ describe('Inline single-scrobble editScrobble form action', () => {
 			)
 		).toBe(true);
 	});
+
+	it('clears per-scrobble optional fields when submitted empty and excludes self from applyToMatching', async () => {
+		const recordingMbid = '7a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d';
+		const releaseMbid = '12345678-1234-4234-8234-1234567890ab';
+		const isrc = 'USRC17607839';
+
+		const rec = await recordScrobble(editActorId, {
+			artistName: 'ClearTest Artist',
+			trackName: 'ClearTest Track',
+			albumName: 'ClearTest Album',
+			albumArtist: 'ClearTest Album Artist',
+			recordingMbid,
+			releaseMbid,
+			isrc,
+			listenedAt: new Date(Date.now() - 48 * 3600_000),
+			visibility: 'public',
+			source: 'manual'
+		});
+		expect(rec.status).toBe('recorded');
+
+		// Editing only ISRC with applyToMatching=on must not double-count the edited row itself
+		const sameMetaRes = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec.scrobbleId!,
+				trackName: 'ClearTest Track',
+				artistName: 'ClearTest Artist',
+				albumName: 'ClearTest Album',
+				albumArtist: '',
+				recordingMbid: '',
+				releaseMbid: '',
+				isrc: '',
+				applyToMatching: 'on'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+
+		expect(isActionFailure(sameMetaRes)).toBe(false);
+		expect(sameMetaRes).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: rec.scrobbleId!,
+			bulkUpdated: 0
+		});
+
+		const [updated] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec.scrobbleId!));
+		expect(updated.albumArtist).toBeNull();
+		expect(updated.recordingMbid).toBeNull();
+		expect(updated.isrc).toBeNull();
+
+		// Shared release MBID must remain untouched when releaseMbid input is blank
+		const [relRow] = await db.select().from(releases).where(eq(releases.id, updated.releaseId!));
+		expect(relRow?.mbid).toBe(releaseMbid);
+	});
 });
 
 describe('Manual scrobble form action (_addScrobbleAction / addScrobble)', () => {

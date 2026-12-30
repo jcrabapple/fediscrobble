@@ -81,6 +81,14 @@
 		pageScrobbleIds.length > 0 && selectedCount === pageScrobbleIds.length
 	);
 	let someOnPageSelected = $derived(selectedCount > 0);
+	let bulkEditHasTextField = $derived(
+		Boolean(
+			bulkEditTrack.trim() ||
+			bulkEditArtist.trim() ||
+			bulkEditAlbum.trim() ||
+			bulkEditAlbumArtist.trim()
+		)
+	);
 	let selectedShareMatchingTrack = $derived.by(() => {
 		if (visibleSelectedIds.length === 0) return false;
 		const selectedRows = data.stats.recentScrobbles.filter((item) => selectedSet.has(item.id));
@@ -151,6 +159,7 @@
 	let editTrackInputEl = $state<HTMLInputElement | null>(null);
 	let editArtistInputEl = $state<HTMLInputElement | null>(null);
 	let recentSpinsHeadingEl = $state<HTMLHeadingElement | null>(null);
+	let selectAllCheckboxEl = $state<HTMLInputElement | null>(null);
 	let bulkEditTriggerEl = $state<HTMLButtonElement | null>(null);
 	let bulkDeleteTriggerEl = $state<HTMLButtonElement | null>(null);
 	let bulkCancelDeleteBtnEl = $state<HTMLButtonElement | null>(null);
@@ -173,9 +182,14 @@
 		bulkError = null;
 	}
 
-	function clearSelection() {
+	function clearSelection(options?: { restoreFocus?: boolean }) {
 		selectedIds = [];
 		resetBulkForms();
+		if (options?.restoreFocus) {
+			void tick().then(() => {
+				selectAllCheckboxEl?.focus();
+			});
+		}
 	}
 
 	function toggleSelectRow(id: string) {
@@ -349,7 +363,7 @@
 				body: JSON.stringify({
 					match: { scrobble_ids: ids },
 					update: updatePayload,
-					remember_rule: selectedShareMatchingTrack && bulkRememberRule
+					remember_rule: selectedShareMatchingTrack && bulkEditHasTextField && bulkRememberRule
 				})
 			});
 			const body = (await res.json().catch(() => ({}))) as {
@@ -361,6 +375,9 @@
 				const msg = body.error ?? `Could not update selected spins (${res.status}).`;
 				bulkError = msg;
 				announceAssertive(msg);
+				if (res.status === 422) {
+					await invalidateAll();
+				}
 				return;
 			}
 			updatedCount = typeof body.updated === 'number' ? body.updated : ids.length;
@@ -499,7 +516,7 @@
 	});
 
 	let selectionScopeKey = $derived(
-		[
+		JSON.stringify([
 			data.profile.actorId,
 			data.period,
 			data.filters.q,
@@ -512,14 +529,19 @@
 			page.url.searchParams.get('min_ts') ?? '',
 			page.url.searchParams.get('jump') ?? '',
 			page.url.searchParams.get('jump_date') ?? ''
-		].join('|')
+		])
 	);
-	let lastSelectionScopeKey = $state<string | null>(null);
+	let lastSelectionScopeKey: string | null = null;
 	$effect(() => {
 		if (lastSelectionScopeKey !== null && lastSelectionScopeKey !== selectionScopeKey) {
 			clearSelection();
 		}
 		lastSelectionScopeKey = selectionScopeKey;
+	});
+	$effect(() => {
+		if (selectedIds.length > 0 && visibleSelectedIds.length === 0) {
+			clearSelection();
+		}
 	});
 
 	let useShortPrefix = $derived(page.url.pathname.startsWith('/@'));
@@ -1880,57 +1902,72 @@
 			</div>
 		{:else}
 			{#if data.isOwner}
-				{#if selectedCount > 0}
-					<div
-						role="region"
-						aria-label="Bulk selection actions"
-						class="sticky top-[var(--fs-header-offset)] z-20 mb-3 rounded-xl border border-[var(--fs-accent)]/45 bg-[var(--fs-surface-raised)]/95 px-4 py-2.5 shadow-lg backdrop-blur-sm"
-					>
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<div class="flex items-center gap-4">
-								<label
-									class="fs-meta inline-flex cursor-pointer items-center gap-2.5 font-medium text-[var(--fs-ink)] select-none"
-								>
-									<input
-										type="checkbox"
-										checked={allOnPageSelected}
-										indeterminate={someOnPageSelected && !allOnPageSelected}
-										onchange={toggleSelectAllOnPage}
-										disabled={bulkDeleting || bulkEditing}
-										class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-									/>
-									<span>Select all on page</span>
-								</label>
+				<div
+					role={selectedCount > 0 ? 'region' : undefined}
+					aria-label={selectedCount > 0 ? 'Bulk selection actions' : undefined}
+					class={selectedCount > 0
+						? 'sticky top-[var(--fs-header-offset)] z-20 mb-3 rounded-xl border border-[var(--fs-accent)]/45 bg-[var(--fs-surface-raised)]/95 px-4 py-2.5 shadow-lg backdrop-blur-sm'
+						: 'mb-3 px-1'}
+				>
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<div class="flex items-center gap-4">
+							<label
+								class="fs-meta inline-flex cursor-pointer items-center gap-2.5 select-none {selectedCount >
+								0
+									? 'font-medium text-[var(--fs-ink)]'
+									: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+							>
+								<input
+									bind:this={selectAllCheckboxEl}
+									type="checkbox"
+									checked={allOnPageSelected}
+									indeterminate={someOnPageSelected && !allOnPageSelected}
+									onchange={toggleSelectAllOnPage}
+									disabled={bulkDeleting || bulkEditing}
+									class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+								/>
+								<span>Select all on page</span>
+							</label>
+							{#if selectedCount > 0}
 								<span class="fs-meta fs-tabular font-semibold text-[var(--fs-accent)]">
 									{selectedCount} selected
 								</span>
-							</div>
+							{/if}
+						</div>
 
+						{#if selectedCount > 0}
 							<div class="flex flex-wrap items-center gap-2">
 								{#if bulkConfirmDelete}
-									<span class="fs-meta text-[var(--fs-muted)]">
-										Delete {selectedCount}
-										{selectedCount === 1 ? 'spin' : 'spins'}?
-									</span>
-									<ActionButton
-										type="button"
-										pending={bulkDeleting}
-										pendingLabel="Deleting…"
-										onclick={() => void submitBulkDelete()}
-										class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-3 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+									<div
+										role="group"
+										aria-label="Confirm bulk delete"
+										class="flex flex-wrap items-center gap-2"
 									>
-										Confirm delete
-									</ActionButton>
-									<button
-										bind:this={bulkCancelDeleteBtnEl}
-										type="button"
-										disabled={bulkDeleting}
-										onclick={() => void cancelBulkDeleteConfirm()}
-										onkeydown={handleBulkDeleteConfirmKeydown}
-										class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
-									>
-										Cancel
-									</button>
+										<span class="fs-meta text-[var(--fs-muted)]">
+											Delete {selectedCount}
+											{selectedCount === 1 ? 'spin' : 'spins'}?
+										</span>
+										<ActionButton
+											type="button"
+											pending={bulkDeleting}
+											pendingLabel="Deleting…"
+											onclick={() => void submitBulkDelete()}
+											onkeydown={handleBulkDeleteConfirmKeydown}
+											class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-3 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+										>
+											Confirm delete
+										</ActionButton>
+										<button
+											bind:this={bulkCancelDeleteBtnEl}
+											type="button"
+											disabled={bulkDeleting}
+											onclick={() => void cancelBulkDeleteConfirm()}
+											onkeydown={handleBulkDeleteConfirmKeydown}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
+										>
+											Cancel
+										</button>
+									</div>
 								{:else}
 									<button
 										bind:this={bulkEditTriggerEl}
@@ -1957,175 +1994,160 @@
 									<button
 										type="button"
 										disabled={bulkDeleting || bulkEditing}
-										onclick={clearSelection}
+										onclick={() => clearSelection({ restoreFocus: true })}
 										class="fs-meta shrink-0 rounded-lg px-2.5 py-1 text-[var(--fs-muted)] transition-colors hover:bg-[var(--fs-surface)] hover:text-[var(--fs-ink)]"
 									>
 										Clear selection
 									</button>
 								{/if}
 							</div>
-						</div>
-						{#if bulkError && !bulkEditOpen}
-							<p role="alert" class="fs-meta mt-2 text-[var(--fs-danger)]">{bulkError}</p>
 						{/if}
 					</div>
-
-					{#if bulkEditOpen}
-						<div
-							id="bulk-edit-scrobbles-panel"
-							class="fs-panel mb-3 bg-[var(--fs-surface-raised)] p-4"
-						>
-							<form onsubmit={(e) => void submitBulkEdit(e)} novalidate>
-								<div class="mb-3">
-									<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
-										Edit {selectedCount} selected {selectedCount === 1 ? 'spin' : 'spins'}
-									</h3>
-									<p class="fs-meta text-[var(--fs-muted)]">
-										Leave a field blank to keep each spin’s existing value.
-									</p>
-								</div>
-								<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-									<FormField id="bulk-edit-track" label="Track">
-										<input
-											bind:this={bulkEditTrackInputEl}
-											id="bulk-edit-track"
-											type="text"
-											maxlength="300"
-											placeholder="Keep existing"
-											bind:value={bulkEditTrack}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-artist" label="Artist">
-										<input
-											id="bulk-edit-artist"
-											type="text"
-											maxlength="300"
-											placeholder="Keep existing"
-											bind:value={bulkEditArtist}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-album" label="Album">
-										<input
-											id="bulk-edit-album"
-											type="text"
-											maxlength="300"
-											placeholder="Keep existing"
-											bind:value={bulkEditAlbum}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-album-artist" label="Album artist">
-										<input
-											id="bulk-edit-album-artist"
-											type="text"
-											maxlength="300"
-											placeholder="Keep existing"
-											bind:value={bulkEditAlbumArtist}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-recording-mbid" label="Recording MBID">
-										<input
-											id="bulk-edit-recording-mbid"
-											type="text"
-											maxlength="36"
-											placeholder="Keep existing"
-											bind:value={bulkEditRecordingMbid}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full font-mono text-sm"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-release-mbid" label="Release MBID">
-										<input
-											id="bulk-edit-release-mbid"
-											type="text"
-											maxlength="36"
-											placeholder="Keep existing"
-											bind:value={bulkEditReleaseMbid}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full font-mono text-sm"
-										/>
-									</FormField>
-									<FormField id="bulk-edit-isrc" label="ISRC">
-										<input
-											id="bulk-edit-isrc"
-											type="text"
-											maxlength="12"
-											placeholder="Keep existing"
-											bind:value={bulkEditIsrc}
-											disabled={bulkEditing}
-											onkeydown={handleBulkEditKeydown}
-											class="fs-input w-full font-mono text-sm"
-										/>
-									</FormField>
-								</div>
-								{#if selectedShareMatchingTrack}
-									<div class="mt-3 flex flex-wrap items-center gap-6">
-										<label
-											class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
-										>
-											<input
-												type="checkbox"
-												bind:checked={bulkRememberRule}
-												disabled={bulkEditing}
-												class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-											/>
-											<span>Remember edit rule</span>
-										</label>
-									</div>
-								{/if}
-								{#if bulkError}
-									<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{bulkError}</p>
-								{/if}
-								<div
-									class="mt-4 flex flex-col gap-3 border-t border-[var(--fs-line)] pt-3 sm:flex-row sm:items-center sm:justify-between"
-								>
-									<p class="fs-meta text-[var(--fs-muted)]">
-										Original listen timestamps are preserved
-									</p>
-									<div class="flex items-center justify-end gap-2.5">
-										<button
-											type="button"
-											disabled={bulkEditing}
-											onclick={() => void cancelBulkEdit()}
-											class="fs-btn-ghost"
-										>
-											Cancel
-										</button>
-										<button type="submit" disabled={bulkEditing} class="fs-btn-primary">
-											{bulkEditing ? 'Saving…' : 'Apply bulk edit'}
-										</button>
-									</div>
-								</div>
-							</form>
-						</div>
+					{#if selectedCount > 0 && bulkError && !bulkEditOpen}
+						<p role="alert" class="fs-meta mt-2 text-[var(--fs-danger)]">{bulkError}</p>
 					{/if}
-				{:else}
-					<div class="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
-						<label
-							class="fs-meta inline-flex cursor-pointer items-center gap-2.5 text-[var(--fs-muted)] select-none hover:text-[var(--fs-ink)]"
-						>
-							<input
-								type="checkbox"
-								checked={allOnPageSelected}
-								indeterminate={someOnPageSelected && !allOnPageSelected}
-								onchange={toggleSelectAllOnPage}
-								class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-							/>
-							<span>Select all on page</span>
-						</label>
+				</div>
+
+				{#if selectedCount > 0 && bulkEditOpen}
+					<div
+						id="bulk-edit-scrobbles-panel"
+						class="fs-panel mb-3 bg-[var(--fs-surface-raised)] p-4"
+					>
+						<form onsubmit={(e) => void submitBulkEdit(e)} novalidate>
+							<div class="mb-3">
+								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+									Edit {selectedCount} selected {selectedCount === 1 ? 'spin' : 'spins'}
+								</h3>
+								<p class="fs-meta text-[var(--fs-muted)]">
+									Leave a field blank to keep each spin’s existing value.
+								</p>
+							</div>
+							<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+								<FormField id="bulk-edit-track" label="Track">
+									<input
+										bind:this={bulkEditTrackInputEl}
+										id="bulk-edit-track"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditTrack}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-artist" label="Artist">
+									<input
+										id="bulk-edit-artist"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditArtist}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-album" label="Album">
+									<input
+										id="bulk-edit-album"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditAlbum}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-album-artist" label="Album artist">
+									<input
+										id="bulk-edit-album-artist"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditAlbumArtist}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-recording-mbid" label="Recording MBID">
+									<input
+										id="bulk-edit-recording-mbid"
+										type="text"
+										maxlength="36"
+										placeholder="Keep existing"
+										bind:value={bulkEditRecordingMbid}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-release-mbid" label="Release MBID">
+									<input
+										id="bulk-edit-release-mbid"
+										type="text"
+										maxlength="36"
+										placeholder="Keep existing"
+										bind:value={bulkEditReleaseMbid}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-isrc" label="ISRC">
+									<input
+										id="bulk-edit-isrc"
+										type="text"
+										maxlength="15"
+										placeholder="Keep existing"
+										bind:value={bulkEditIsrc}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+							</div>
+							{#if selectedShareMatchingTrack}
+								<div class="mt-3 flex flex-wrap items-center gap-6">
+									<label
+										class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
+									>
+										<input
+											type="checkbox"
+											bind:checked={bulkRememberRule}
+											disabled={bulkEditing || !bulkEditHasTextField}
+											class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+										/>
+										<span>Remember edit rule</span>
+									</label>
+								</div>
+							{/if}
+							{#if bulkError}
+								<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{bulkError}</p>
+							{/if}
+							<div
+								class="mt-4 flex flex-col gap-3 border-t border-[var(--fs-line)] pt-3 sm:flex-row sm:items-center sm:justify-between"
+							>
+								<p class="fs-meta text-[var(--fs-muted)]">
+									Original listen timestamps are preserved
+								</p>
+								<div class="flex items-center justify-end gap-2.5">
+									<button
+										type="button"
+										disabled={bulkEditing}
+										onclick={() => void cancelBulkEdit()}
+										class="fs-btn-ghost"
+									>
+										Cancel
+									</button>
+									<button type="submit" disabled={bulkEditing} class="fs-btn-primary">
+										{bulkEditing ? 'Saving…' : 'Apply bulk edit'}
+									</button>
+								</div>
+							</div>
+						</form>
 					</div>
 				{/if}
 			{/if}
@@ -2242,7 +2264,10 @@
 												type="submit"
 												pending={lovingKey === item.id}
 												pendingLabel="Saving…"
-												disabled={deletingKey === item.id || savingEditId === item.id}
+												disabled={deletingKey === item.id ||
+													savingEditId === item.id ||
+													bulkDeleting ||
+													bulkEditing}
 												aria-pressed={item.isLoved}
 												aria-label={`Love ${item.trackName} by ${item.artistName}`}
 												class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
@@ -2257,7 +2282,10 @@
 										<button
 											use:registerEditButton={item.id}
 											type="button"
-											disabled={deletingKey === item.id || savingEditId === item.id}
+											disabled={deletingKey === item.id ||
+												savingEditId === item.id ||
+												bulkDeleting ||
+												bulkEditing}
 											aria-expanded={editingId === item.id}
 											aria-controls={editingId === item.id
 												? `edit-scrobble-panel-${item.id}`
@@ -2277,7 +2305,10 @@
 											type="button"
 											pending={sharingKey === item.id}
 											pendingLabel="Sharing…"
-											disabled={deletingKey === item.id || savingEditId === item.id}
+											disabled={deletingKey === item.id ||
+												savingEditId === item.id ||
+												bulkDeleting ||
+												bulkEditing}
 											onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
 											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 										>
@@ -2357,7 +2388,10 @@
 											<button
 												use:registerDeleteButton={item.id}
 												type="button"
-												disabled={deletingKey === item.id || savingEditId === item.id}
+												disabled={deletingKey === item.id ||
+													savingEditId === item.id ||
+													bulkDeleting ||
+													bulkEditing}
 												onclick={() => {
 													void openDeleteConfirm(item.id);
 												}}
@@ -2377,6 +2411,26 @@
 								id={`edit-scrobble-panel-${item.id}`}
 								class="mt-3.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-4"
 							>
+								<div class="mb-4">
+									<MusicBrainzLinker
+										initialQuery={`${editArtist} ${editTrack}`.trim()}
+										onapply={(meta: {
+											track?: string;
+											artist?: string;
+											album?: string;
+											recordingMbid?: string;
+											releaseMbid?: string;
+											isrc?: string;
+										}) => {
+											if (meta.track) editTrack = meta.track;
+											if (meta.artist) editArtist = meta.artist;
+											if (meta.album) editAlbum = meta.album;
+											if (meta.recordingMbid) editRecordingMbid = meta.recordingMbid;
+											if (meta.releaseMbid) editReleaseMbid = meta.releaseMbid;
+											if (meta.isrc) editIsrc = meta.isrc;
+										}}
+									/>
+								</div>
 								<form
 									method="POST"
 									action={buildActionHref('editScrobble')}
@@ -2423,6 +2477,9 @@
 														'Could not save scrobble changes.';
 													editError = msg;
 													announceAssertive(msg);
+													if (result.status === 422) {
+														await invalidateAll();
+													}
 													focusTarget = !editTrack.trim()
 														? 'track'
 														: !editArtist.trim()
@@ -2461,26 +2518,6 @@
 									}}
 								>
 									<input type="hidden" name="scrobbleId" value={item.id} />
-									<div class="mb-4">
-										<MusicBrainzLinker
-											initialQuery={`${editArtist} ${editTrack}`.trim()}
-											onapply={(meta: {
-												track?: string;
-												artist?: string;
-												album?: string;
-												recordingMbid?: string;
-												releaseMbid?: string;
-												isrc?: string;
-											}) => {
-												if (meta.track) editTrack = meta.track;
-												if (meta.artist) editArtist = meta.artist;
-												if (meta.album) editAlbum = meta.album;
-												if (meta.recordingMbid) editRecordingMbid = meta.recordingMbid;
-												if (meta.releaseMbid) editReleaseMbid = meta.releaseMbid;
-												if (meta.isrc) editIsrc = meta.isrc;
-											}}
-										/>
-									</div>
 									<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
 										<FormField id={`edit-track-${item.id}`} label="Track">
 											<input
@@ -2571,7 +2608,7 @@
 												id={`edit-isrc-${item.id}`}
 												name="isrc"
 												type="text"
-												maxlength="12"
+												maxlength="15"
 												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
 												bind:value={editIsrc}
 												disabled={savingEditId === item.id}

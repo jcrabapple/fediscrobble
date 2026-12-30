@@ -609,14 +609,18 @@ export async function _editScrobbleAction(args: {
 		.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, auth.actorId)))
 		.limit(1);
 
+	const metadataPatch = {
+		...(formData.has('albumArtist') ? { albumArtist: albumArtist || null } : {}),
+		...(formData.has('recordingMbid') ? { recordingMbid: recordingMbid || null } : {}),
+		...(releaseMbid ? { releaseMbid } : {}),
+		...(formData.has('isrc') ? { isrc: isrc || null } : {})
+	};
+
 	const result = updateScrobbleMetadata(auth.actorId, scrobbleId, {
 		trackName,
 		artistName,
 		albumName,
-		...(albumArtist ? { albumArtist } : {}),
-		...(recordingMbid ? { recordingMbid } : {}),
-		...(releaseMbid ? { releaseMbid } : {}),
-		...(isrc ? { isrc } : {})
+		...metadataPatch
 	});
 
 	if (result.status === 'invalid') {
@@ -652,18 +656,17 @@ export async function _editScrobbleAction(args: {
 		if (applyToMatching && original) {
 			const bulk = bulkEditScrobbles(auth.actorId, {
 				match: {
+					excludeScrobbleIds: [scrobbleId],
 					artist: original.artistName,
 					track: original.trackName,
-					album: original.albumName || undefined
+					album: original.albumName || undefined,
+					matchEmptyAlbum: original.albumName === ''
 				},
 				update: {
 					artist: artistName,
 					track: trackName,
 					album: albumName,
-					...(albumArtist ? { albumArtist } : {}),
-					...(recordingMbid ? { recordingMbid } : {}),
-					...(releaseMbid ? { releaseMbid } : {}),
-					...(isrc ? { isrc } : {})
+					...metadataPatch
 				},
 				rememberRule
 			});
