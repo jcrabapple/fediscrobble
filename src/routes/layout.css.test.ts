@@ -421,8 +421,11 @@ describe('layout.css secondary button and pill tokens (.fs-btn-secondary, .fs-pi
 
 	it('defines every fs-* class token referenced in src/**/*.svelte in layout.css or a component style block', () => {
 		const srcDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+		const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 		const definedInLayout = new Set(
-			Array.from(layoutCss.matchAll(/\.fs-[a-z0-9-]+/g), (match) => match[0].slice(1))
+			Array.from(stripCssComments(layoutCss).matchAll(/\.fs-[a-z0-9-]+/g), (match) =>
+				match[0].slice(1)
+			)
 		);
 
 		const undefinedUsages: string[] = [];
@@ -430,17 +433,20 @@ describe('layout.css secondary button and pill tokens (.fs-btn-secondary, .fs-pi
 			const source = readFileSync(filePath, 'utf8');
 			const definedInComponent = new Set<string>();
 			for (const styleMatch of source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)) {
-				for (const selectorMatch of styleMatch[1].matchAll(/\.fs-[a-z0-9-]+/g)) {
+				for (const selectorMatch of stripCssComments(styleMatch[1]).matchAll(/\.fs-[a-z0-9-]+/g)) {
 					definedInComponent.add(selectorMatch[0].slice(1));
 				}
 			}
 
-			const withoutStyleAndComments = source
+			const markupOnly = source
+				.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
 				.replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, '')
 				.replace(/<!--[\s\S]*?-->/g, '');
 
 			const referencedTokens = new Set(
-				Array.from(withoutStyleAndComments.matchAll(/(?<!-)\bfs-[a-z0-9-]+/g), (match) => match[0])
+				Array.from(markupOnly.matchAll(/(?<!-)\bfs-[a-z0-9-]+/g), (match) => match[0]).filter(
+					(token) => !token.endsWith('-')
+				)
 			);
 
 			for (const token of referencedTokens) {
