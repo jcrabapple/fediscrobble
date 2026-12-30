@@ -1256,7 +1256,7 @@
 							<span>Spinning right now</span>
 						</div>
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
-						<p class="fs-body mt-0.5 truncate font-semibold text-[var(--fs-ink)]">
+						<p class="fs-body mt-0.5 font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 							<a
 								href={trackHref(data.stats.nowPlaying.artistName, data.stats.nowPlaying.trackName)}
 								class="fs-link text-[var(--fs-ink)]"
@@ -1264,12 +1264,12 @@
 								{data.stats.nowPlaying.trackName}
 							</a>
 						</p>
-						<p class="fs-meta truncate text-[var(--fs-muted)]">
+						<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
 							<a href={artistHref(data.stats.nowPlaying.artistName)} class="fs-link-muted">
 								{data.stats.nowPlaying.artistName}
 							</a>
 							{#if data.stats.nowPlaying.albumName}
-								<span> · </span>
+								<span aria-hidden="true"> · </span>
 								<a
 									href={albumHref(
 										data.stats.nowPlaying.artistName,
@@ -2224,9 +2224,9 @@
 								: ''}"
 					>
 						<div
-							class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+							class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
 						>
-							<div class="flex min-w-0 items-center gap-3.5">
+							<div class="flex min-w-0 items-start gap-3.5">
 								{#if data.isOwner}
 									<input
 										type="checkbox"
@@ -2234,7 +2234,7 @@
 										onchange={() => toggleSelectRow(item.id)}
 										disabled={bulkDeleting || bulkEditing}
 										aria-label={`Select ${item.trackName} by ${item.artistName}`}
-										class="h-4 w-4 shrink-0 rounded accent-[var(--fs-accent)]"
+										class="mt-1.5 h-4 w-4 shrink-0 rounded accent-[var(--fs-accent)]"
 									/>
 								{/if}
 								<AlbumArt
@@ -2245,7 +2245,7 @@
 								/>
 								<div class="min-w-0 flex-1">
 									<!-- eslint-disable svelte/no-navigation-without-resolve -->
-									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+									<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 										<a
 											href={trackHref(item.artistName, item.trackName)}
 											class="fs-link text-[var(--fs-ink)]"
@@ -2253,12 +2253,12 @@
 											{item.trackName}
 										</a>
 									</p>
-									<p class="fs-meta truncate text-[var(--fs-muted)]">
+									<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
 										<a href={artistHref(item.artistName)} class="fs-link-muted">
 											{item.artistName}
 										</a>
 										{#if item.albumName}
-											<span> · </span>
+											<span aria-hidden="true"> · </span>
 											<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
 												{item.albumName}
 											</a>
@@ -2877,8 +2877,10 @@
 
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.recentLikes.items as item (item.normalizedTrackKey)}
-					<li class="flex items-center justify-between gap-4 px-4 py-3.5">
-						<div class="flex min-w-0 items-center gap-3.5">
+					<li
+						class="flex flex-col gap-1.5 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+					>
+						<div class="flex min-w-0 items-start gap-3.5">
 							<AlbumArt
 								src={item.coverUrl}
 								alt=""
@@ -2887,7 +2889,7 @@
 							/>
 							<div class="min-w-0 flex-1">
 								<!-- eslint-disable svelte/no-navigation-without-resolve -->
-								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+								<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 									<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
 									<a
 										href={trackHref(item.artistName, item.trackName)}
@@ -2896,10 +2898,10 @@
 										{item.trackName}
 									</a>
 								</p>
-								<p class="fs-meta truncate text-[var(--fs-muted)]">
+								<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
 									<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
 									{#if item.albumName}
-										<span> · </span>
+										<span aria-hidden="true"> · </span>
 										<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
 											{item.albumName}
 										</a>
@@ -2908,7 +2910,7 @@
 								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							</div>
 						</div>
-						<p class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+						<p class="fs-meta fs-tabular shrink-0 pl-[3.625rem] text-[var(--fs-muted)] sm:pl-0">
 							{formatTimeAgo(item.createdAt)}
 						</p>
 					</li>

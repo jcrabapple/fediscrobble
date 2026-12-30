@@ -357,36 +357,34 @@
 		{:else}
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each feedItems as item (item.id)}
-					<li
-						class="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-					>
-						<div class="flex min-w-0 items-center gap-3.5">
-							<AlbumArt
-								src={item.cover_url}
-								alt=""
-								seed={`${item.artist}:${item.album || item.track}`}
-								sizeClass="h-12 w-12"
-							/>
-							<div class="min-w-0 flex-1">
-								<!-- eslint-disable svelte/no-navigation-without-resolve -->
-								<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-									<a href={trackHref(item.artist, item.track)} class="fs-link text-[var(--fs-ink)]">
-										{item.track}
+					<li class="flex items-start gap-3.5 px-4 py-3.5">
+						<AlbumArt
+							src={item.cover_url}
+							alt=""
+							seed={`${item.artist}:${item.album || item.track}`}
+							sizeClass="h-12 w-12"
+						/>
+						<div class="min-w-0 flex-1">
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
+								<a href={trackHref(item.artist, item.track)} class="fs-link text-[var(--fs-ink)]">
+									{item.track}
+								</a>
+							</p>
+							<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
+								<a href={artistHref(item.artist)} class="fs-link-muted">
+									{item.artist}
+								</a>
+								{#if item.album}
+									<span aria-hidden="true"> · </span>
+									<a href={albumHref(item.artist, item.album)} class="fs-link-muted">
+										{item.album}
 									</a>
-								</p>
-								<p class="fs-meta truncate text-[var(--fs-muted)]">
-									<a href={artistHref(item.artist)} class="fs-link-muted">
-										{item.artist}
-									</a>
-									{#if item.album}
-										<span> · </span>
-										<a href={albumHref(item.artist, item.album)} class="fs-link-muted">
-											{item.album}
-										</a>
-									{/if}
-								</p>
-								<!-- eslint-enable svelte/no-navigation-without-resolve -->
-								<p class="fs-meta truncate text-[var(--fs-muted)]">
+								{/if}
+							</p>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							<div class="mt-0.5 flex items-baseline justify-between gap-x-3">
+								<p class="fs-meta min-w-0 truncate text-[var(--fs-muted)]">
 									{#if item.actor.username}
 										<a
 											href={resolve('/users/[identifier]', { identifier: item.actor.username })}
@@ -399,27 +397,24 @@
 									{/if}
 									<span class="ml-1.5">· {formatScrobbleSource(item.source)}</span>
 								</p>
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a
+									href={listenPermalinkHref({
+										id: item.id,
+										username: item.actor.username,
+										actorHandle: item.actor.handle,
+										actorUri: item.actor.uri,
+										isLocal: item.actor.is_local
+									})}
+									title={formatUtcTimestamp(item.listened_at)}
+									class="fs-meta fs-link-muted fs-tabular shrink-0"
+								>
+									<time datetime={item.listened_at}>
+										{formatRelativeTime(item.listened_at)}
+									</time>
+								</a>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
 							</div>
-						</div>
-
-						<div class="pl-[3.875rem] sm:shrink-0 sm:pl-0 sm:text-right">
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a
-								href={listenPermalinkHref({
-									id: item.id,
-									username: item.actor.username,
-									actorHandle: item.actor.handle,
-									actorUri: item.actor.uri,
-									isLocal: item.actor.is_local
-								})}
-								title={formatUtcTimestamp(item.listened_at)}
-								class="fs-meta fs-link-muted fs-tabular"
-							>
-								<time datetime={item.listened_at}>
-									{formatRelativeTime(item.listened_at)}
-								</time>
-							</a>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</div>
 					</li>
 				{/each}

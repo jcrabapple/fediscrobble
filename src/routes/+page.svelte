@@ -625,68 +625,68 @@
 				<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 					{#each liveFeed as play (play.id)}
 						{@const localUser = extractLocalUsername(play.actorUri, play.isLocal)}
-						<li class="flex items-center justify-between gap-3.5 px-4 py-3.5">
-							<div class="flex min-w-0 items-center gap-3.5">
-								<AlbumArt
-									src={play.coverUrl}
-									alt=""
-									seed={`${play.artistName}:${play.albumName || play.trackName}`}
-									sizeClass="h-12 w-12"
-								/>
-								<div class="min-w-0">
-									<!-- eslint-disable svelte/no-navigation-without-resolve -->
-									<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
-										<a
-											href={trackHref(play.artistName, play.trackName)}
-											class="fs-link text-[var(--fs-ink)]"
-										>
-											{play.trackName}
+						<li class="flex items-start gap-3.5 px-4 py-3.5">
+							<AlbumArt
+								src={play.coverUrl}
+								alt=""
+								seed={`${play.artistName}:${play.albumName || play.trackName}`}
+								sizeClass="h-12 w-12"
+							/>
+							<div class="min-w-0 flex-1">
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
+									<a
+										href={trackHref(play.artistName, play.trackName)}
+										class="fs-link text-[var(--fs-ink)]"
+									>
+										{play.trackName}
+									</a>
+								</p>
+								<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
+									<a href={artistHref(play.artistName)} class="fs-link-muted">
+										{play.artistName}
+									</a>
+									{#if play.albumName}
+										<span aria-hidden="true"> · </span>
+										<a href={albumHref(play.artistName, play.albumName)} class="fs-link-muted">
+											{play.albumName}
 										</a>
-									</p>
-									<p class="fs-meta truncate text-[var(--fs-muted)]">
-										<a href={artistHref(play.artistName)} class="fs-link-muted">
-											{play.artistName}
-										</a>
-										{#if play.albumName}
-											<span> · </span>
-											<a href={albumHref(play.artistName, play.albumName)} class="fs-link-muted">
-												{play.albumName}
-											</a>
-										{/if}
-									</p>
-									<!-- eslint-enable svelte/no-navigation-without-resolve -->
+									{/if}
+								</p>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								<div class="mt-0.5 flex items-baseline justify-between gap-x-3">
 									{#if localUser}
 										<a
 											href={resolve('/users/[identifier]', { identifier: localUser })}
-											class="fs-meta fs-link inline-block max-w-full truncate"
+											class="fs-meta fs-link min-w-0 truncate"
 										>
 											{play.actorDisplayName || play.actorHandle}
 										</a>
 									{:else}
-										<p class="fs-meta truncate text-[var(--fs-accent)]">
+										<p class="fs-meta min-w-0 truncate text-[var(--fs-accent)]">
 											{play.actorDisplayName || play.actorHandle}
 										</p>
 									{/if}
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
+									<a
+										href={listenPermalinkHref({
+											id: play.id,
+											username: play.actorUsername ?? localUser,
+											actorHandle: play.actorHandle,
+											actorUri: play.actorUri,
+											isLocal: play.isLocal,
+											atprotoUri: play.atprotoUri
+										})}
+										title={formatUtcTimestamp(play.listenedAt)}
+										class="fs-meta fs-link-muted fs-tabular shrink-0"
+									>
+										<time datetime={formatUtcTimestamp(play.listenedAt)}>
+											{formatTimeAgo(play.listenedAt)}
+										</time>
+									</a>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 								</div>
 							</div>
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a
-								href={listenPermalinkHref({
-									id: play.id,
-									username: play.actorUsername ?? localUser,
-									actorHandle: play.actorHandle,
-									actorUri: play.actorUri,
-									isLocal: play.isLocal,
-									atprotoUri: play.atprotoUri
-								})}
-								title={formatUtcTimestamp(play.listenedAt)}
-								class="fs-meta fs-link-muted fs-tabular shrink-0"
-							>
-								<time datetime={formatUtcTimestamp(play.listenedAt)}>
-									{formatTimeAgo(play.listenedAt)}
-								</time>
-							</a>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</li>
 					{/each}
 				</ul>

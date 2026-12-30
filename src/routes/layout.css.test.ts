@@ -458,4 +458,35 @@ describe('layout.css secondary button and pill tokens (.fs-btn-secondary, .fs-pi
 
 		expect(undefinedUsages).toEqual([]);
 	});
+
+	it('wraps artist and album metadata cleanly on spin rows without truncating album names', () => {
+		const routesDir = dirname(fileURLToPath(import.meta.url));
+		const fullWidthFeedFiles = ['+page.svelte', 'friends/+page.svelte', 'listens/+page.svelte'];
+		const allSpinFiles = [
+			...fullWidthFeedFiles,
+			'users/[identifier]/+page.svelte',
+			'users/[identifier]/likes/+page.svelte'
+		];
+
+		for (const relPath of fullWidthFeedFiles) {
+			const source = readFileSync(resolve(routesDir, relPath), 'utf8');
+			expect(source, `${relPath} should use top-aligned full-width flex rows`).toContain(
+				'<li class="flex items-start gap-3.5 px-4 py-3.5">'
+			);
+			expect(source, `${relPath} should let text column flex to fill remaining width`).toContain(
+				'<div class="min-w-0 flex-1">'
+			);
+		}
+
+		for (const relPath of allSpinFiles) {
+			const source = readFileSync(resolve(routesDir, relPath), 'utf8');
+			expect(source, `${relPath} should not truncate artist/album metadata paragraphs`).not.toMatch(
+				/<p\s+class="fs-meta\s+truncate\s+text-\[var\(--fs-muted\)\]">[\s\S]{0,220}albumName|<p\s+class="fs-meta\s+truncate\s+text-\[var\(--fs-muted\)\]">[\s\S]{0,220}\.album\b/
+			);
+			expect(
+				source,
+				`${relPath} should wrap artist/album metadata with anywhere overflow-wrap`
+			).toContain('<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">');
+		}
+	});
 });

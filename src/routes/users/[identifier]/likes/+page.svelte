@@ -82,9 +82,9 @@
 		<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 			{#each data.items as item (item.normalizedTrackKey)}
 				<li
-					class="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+					class="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
 				>
-					<div class="flex min-w-0 items-center gap-3.5">
+					<div class="flex min-w-0 items-start gap-3.5">
 						<AlbumArt
 							src={item.coverUrl}
 							alt=""
@@ -92,14 +92,14 @@
 							sizeClass="h-11 w-11"
 						/>
 						<div class="min-w-0 flex-1">
-							<p class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+							<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 								<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
 								{item.trackName}
 							</p>
-							<p class="fs-meta truncate text-[var(--fs-muted)]">
+							<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
 								{item.artistName}
 								{#if item.albumName}
-									<span> · {item.albumName}</span>
+									<span aria-hidden="true"> · </span><span>{item.albumName}</span>
 								{/if}
 							</p>
 						</div>
