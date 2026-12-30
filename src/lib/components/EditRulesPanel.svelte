@@ -60,6 +60,8 @@
 	let previewingApply = $state(false);
 	let applyingRules = $state(false);
 	let applyPreview = $state<DryRunPreviewResult | null>(null);
+	let previewEpoch = 0;
+	let loadSeq = 0;
 
 	let confirmAction = $state<{
 		title: string;
@@ -110,19 +112,24 @@
 	}
 
 	async function loadRules() {
+		const seq = ++loadSeq;
 		loading = true;
 		try {
 			const res = await fetch('/api/edit-rules');
 			const body = await parseJsonSafe<{ rules?: EditRuleItem[] }>(res);
+			if (seq !== loadSeq) return;
 			if (!res.ok) {
 				setBanner(body.error ?? 'Could not load edit rules.', 'error');
 			} else {
 				rules = body.rules ?? [];
 			}
 		} catch {
+			if (seq !== loadSeq) return;
 			setBanner('Network error while loading edit rules.', 'error');
 		} finally {
-			loading = false;
+			if (seq === loadSeq) {
+				loading = false;
+			}
 		}
 	}
 
@@ -167,7 +174,7 @@
 	}
 
 	async function createRule() {
-		if (creatingRule) return;
+		if (creatingRule || applyingRules) return;
 		creatingRule = true;
 		const payload = buildCreateRulePayload({
 			kind,
@@ -194,6 +201,7 @@
 				setBanner(body.error ?? 'Could not save edit rule.', 'error');
 				return;
 			}
+			previewEpoch += 1;
 			applyPreview = null;
 			regexPattern = '';
 			name = '';
@@ -214,7 +222,7 @@
 	}
 
 	async function toggleRule(rule: EditRuleItem) {
-		if (pendingRuleActions[rule.id]) return;
+		if (pendingRuleActions[rule.id] || applyingRules) return;
 		setRulePending(rule.id, 'toggle');
 		const nextEnabled = !rule.enabled;
 		try {
@@ -228,6 +236,7 @@
 				setBanner(body.error ?? 'Could not update edit rule.', 'error');
 				return;
 			}
+			previewEpoch += 1;
 			applyPreview = null;
 			setBanner(nextEnabled ? `Enabled "${rule.name}".` : `Disabled "${rule.name}".`, 'success');
 			await loadRules();
@@ -239,7 +248,7 @@
 	}
 
 	function requestDeleteRule(rule: EditRuleItem) {
-		if (pendingRuleActions[rule.id]) return;
+		if (pendingRuleActions[rule.id] || applyingRules) return;
 		confirmAction = {
 			title: 'Delete edit rule?',
 			body: `Remove "${rule.name}" from your saved rules? Existing scrobbles will not be reverted.`,
@@ -249,7 +258,7 @@
 	}
 
 	async function deleteRule(rule: EditRuleItem) {
-		if (pendingRuleActions[rule.id]) return;
+		if (pendingRuleActions[rule.id] || applyingRules) return;
 		setRulePending(rule.id, 'delete');
 		try {
 			const res = await fetch(`/api/edit-rules/${encodeURIComponent(rule.id)}`, {
@@ -260,6 +269,7 @@
 				setBanner(body.error ?? 'Could not delete edit rule.', 'error');
 				return;
 			}
+			previewEpoch += 1;
 			applyPreview = null;
 			setBanner(`Deleted "${rule.name}".`, 'success');
 			await loadRules();
@@ -302,6 +312,7 @@
 
 	async function previewApplyRules() {
 		if (previewingApply || applyingRules) return;
+		const epoch = previewEpoch;
 		previewingApply = true;
 		try {
 			const res = await fetch('/api/edit-rules/apply', {
@@ -314,6 +325,7 @@
 				matched?: number;
 				samples?: RetroactiveApplySample[];
 			}>(res);
+			if (epoch !== previewEpoch) return;
 			if (!res.ok) {
 				setBanner(body.error ?? 'Could not preview rule matches.', 'error');
 				return;
@@ -324,6 +336,7 @@
 			applyPreview = { scanned, matched, samples };
 			setBanner(formatDryRunPreviewBanner(scanned, matched), matched > 0 ? 'success' : 'warning');
 		} catch {
+			if (epoch !== previewEpoch) return;
 			setBanner('Network error while previewing rule matches.', 'error');
 		} finally {
 			previewingApply = false;
@@ -344,8 +357,9 @@
 	}
 
 	async function applyRules() {
-		if (applyingRules) return;
+		if (applyingRules || !applyPreview || applyPreview.matched === 0) return;
 		applyingRules = true;
+		previewEpoch += 1;
 		try {
 			const res = await fetch('/api/edit-rules/apply', {
 				method: 'POST',
@@ -411,12 +425,12 @@
 			aria-describedby="apply-edit-rules-on-import-desc"
 			disabled={savingImportPref}
 			onclick={() => void toggleApplyOnImport()}
-			class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)] disabled:opacity-55 {applyOnImport
-				? 'bg-[var(--fs-accent)]'
-				: 'bg-[var(--fs-line)]'}"
+			class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)] disabled:opacity-55 forced-colors:border forced-colors:border-[ButtonText] {applyOnImport
+				? 'border-[var(--fs-accent)] bg-[var(--fs-accent)]'
+				: 'border-[var(--fs-control-border)] bg-[var(--fs-line)]'}"
 		>
 			<span
-				class="inline-block h-4 w-4 rounded-full transition-transform duration-150 {applyOnImport
+				class="inline-block h-4 w-4 rounded-full transition-transform duration-150 forced-colors:border forced-colors:border-[ButtonText] forced-colors:bg-[ButtonText] {applyOnImport
 					? 'translate-x-6 bg-[var(--fs-accent-ink)]'
 					: 'translate-x-1 bg-[var(--fs-muted)]'}"
 			></span>
@@ -502,7 +516,7 @@
 								type="button"
 								pending={ruleAction === 'toggle'}
 								pendingLabel="Saving…"
-								disabled={ruleAction !== null}
+								disabled={ruleAction !== null || applyingRules}
 								onclick={() => void toggleRule(rule)}
 								class="fs-btn-ghost min-h-9 text-sm"
 							>
@@ -512,7 +526,7 @@
 								type="button"
 								pending={ruleAction === 'delete'}
 								pendingLabel="Deleting…"
-								disabled={ruleAction !== null}
+								disabled={ruleAction !== null || applyingRules}
 								onclick={() => requestDeleteRule(rule)}
 								class="fs-btn-danger-ghost min-h-9 px-3 text-sm"
 							>
@@ -704,6 +718,7 @@
 					type="submit"
 					pending={creatingRule}
 					pendingLabel="Saving…"
+					disabled={applyingRules}
 					class="fs-btn-primary min-h-10"
 				>
 					Save rule
@@ -762,7 +777,8 @@
 					{formatSampleLine(testResult.before)}
 				</p>
 				<p class="fs-meta mt-1 font-mono text-[var(--fs-accent)]">
-					→ {formatSampleLine(testResult.after)}
+					<span aria-hidden="true">→</span>
+					{formatSampleLine(testResult.after)}
 				</p>
 			</div>
 		{/if}

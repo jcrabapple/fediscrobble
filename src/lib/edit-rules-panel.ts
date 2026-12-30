@@ -66,8 +66,8 @@ export function buildCreateRulePayload(form: CreateRuleFormState): Record<string
 			match_album: form.matchAlbum || undefined,
 			replace_artist: form.replaceArtist || undefined,
 			replace_track: form.replaceTrack || undefined,
-			replace_album: form.replaceAlbum || undefined,
-			replace_album_artist: form.replaceAlbumArtist || undefined
+			replace_album: form.replaceAlbum.trim() || undefined,
+			replace_album_artist: form.replaceAlbumArtist.trim() || undefined
 		};
 	}
 
