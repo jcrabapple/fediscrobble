@@ -326,7 +326,15 @@
 			{:else}
 				<ul class="mt-4 divide-y divide-[var(--fs-line)]">
 					{#each data.neighbors.neighbors as neighbor (neighbor.handle)}
-						{@const active = isActiveNeighbor(data.handleB, neighbor)}
+						{@const viewerRef = {
+							username: data.viewer.username,
+							handle: data.viewer.handle
+						}}
+						{@const viewerIsA = isActiveNeighbor(data.handleA, viewerRef)}
+						{@const viewerIsB = isActiveNeighbor(data.handleB, viewerRef)}
+						{@const active =
+							(viewerIsA && isActiveNeighbor(data.handleB, neighbor)) ||
+							(viewerIsB && isActiveNeighbor(data.handleA, neighbor))}
 						{@const compareQuery = buildCompareQuery({
 							a: data.viewer.username,
 							b: neighbor.username || neighbor.handle,
@@ -417,7 +425,9 @@
 									{rec.neighbor_count === 1 ? 'neighbor' : 'neighbors'} listen
 								</p>
 							</div>
-							<span class="fs-meta shrink-0 text-[var(--fs-muted)]">
+							<span
+								class="fs-meta max-w-full min-w-0 [overflow-wrap:anywhere] text-[var(--fs-muted)]"
+							>
 								{#each rec.neighbor_refs as ref, index (ref.handle)}{#if ref.username}<a
 											href={resolve('/users/[identifier]', { identifier: ref.username })}
 											class="fs-link-muted"

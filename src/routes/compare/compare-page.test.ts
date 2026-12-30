@@ -23,6 +23,7 @@ function makePageData(overrides: Partial<PageData> = {}): PageData {
 		viewer: {
 			actorId: 'actor-jamie',
 			username: 'jamie',
+			handle: '@jamie@fediscrobble.app',
 			displayName: 'Jamie'
 		},
 		neighbors: {
@@ -137,5 +138,26 @@ describe('/compare taste neighbors panel', () => {
 		expect(html).toContain('href="/compare?a=jamie&amp;b=maya&amp;period=all"');
 		expect(html).toContain('aria-label="Compare taste with Maya Chen"');
 		expect(html).not.toContain('data-active="true"');
+	});
+
+	it('does not highlight a neighbor as Comparing when neither side is the viewer', () => {
+		const html = render(ComparePage, {
+			props: { data: makePageData({ handleA: 'bob', handleB: 'maya' }) }
+		}).body;
+
+		expect(html).not.toContain('data-active="true"');
+		expect(html).not.toContain('aria-current="true"');
+		expect(html).toContain('aria-label="Compare taste with Maya Chen"');
+		expect(html).toContain('href="/compare?a=jamie&amp;b=maya&amp;period=30d"');
+	});
+
+	it('highlights a neighbor when viewer is handleB and neighbor is handleA', () => {
+		const html = render(ComparePage, {
+			props: { data: makePageData({ handleA: 'maya', handleB: '@jamie@fediscrobble.app' }) }
+		}).body;
+
+		expect(html).toContain('data-active="true"');
+		expect(html).toContain('aria-current="true"');
+		expect(html).not.toContain('aria-label="Compare taste with Maya Chen"');
 	});
 });
