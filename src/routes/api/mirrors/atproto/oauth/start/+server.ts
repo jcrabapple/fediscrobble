@@ -11,13 +11,6 @@ import { db } from '#lib/server/db';
 import { mirrors } from '#lib/server/db/schema';
 import { getPublicOrigin } from '#lib/server/url';
 
-function parseOptionalBoolParam(raw: string | null): boolean | undefined {
-	if (raw === null) return undefined;
-	if (raw === '1' || raw === 'true') return true;
-	if (raw === '0' || raw === 'false') return false;
-	return undefined;
-}
-
 async function initiateOAuth(params: {
 	actorId: string;
 	publicOrigin: string;
@@ -59,41 +52,6 @@ async function initiateOAuth(params: {
 		error(400, err instanceof Error ? err.message : 'Could not start Bluesky OAuth');
 	}
 }
-
-export const GET: RequestHandler = async ({ locals, url, cookies }) => {
-	if (!locals.user) {
-		error(401, 'Authentication required');
-	}
-
-	const publicOrigin = getPublicOrigin(url.origin);
-	const handleInput = url.searchParams.get('handle') ?? '';
-	const syncInbound = parseOptionalBoolParam(url.searchParams.get('syncInbound'));
-	const syncOutbound = parseOptionalBoolParam(url.searchParams.get('syncOutbound'));
-
-	const flow = await initiateOAuth({
-		actorId: locals.user.actor.id,
-		publicOrigin,
-		handleInput,
-		syncInbound,
-		syncOutbound
-	});
-
-	cookies.set(ATPROTO_OAUTH_COOKIE_NAME, flow.encryptedCookie, {
-		path: '/api/mirrors/atproto/oauth/callback',
-		httpOnly: true,
-		sameSite: 'lax',
-		secure: true,
-		maxAge: 600
-	});
-
-	return new Response(null, {
-		status: 302,
-		headers: {
-			Location: flow.authorizeUrl,
-			'Cache-Control': 'private, no-store'
-		}
-	});
-};
 
 export const POST: RequestHandler = async ({ locals, url, request, cookies }) => {
 	if (!locals.user) {

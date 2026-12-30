@@ -597,4 +597,177 @@ describe('ATProto OAuth 2.1 (PKCE + PAR + ES256 DPoP)', () => {
 			} as unknown as Parameters<typeof oauthStartPost>[0])
 		).rejects.toMatchObject({ status: 503 });
 	});
+
+	it('coalesces concurrent OAuth token refreshes into a single refresh request', async () => {
+		process.env.PUBLIC_ORIGIN = 'https://fediscrobble.app';
+		const dpopKey = generateDpopPrivateJwk();
+
+		await db
+			.insert(mirrors)
+			.values({
+				actorId: oauthActorId,
+				provider: 'atproto',
+				handle: 'alice.bsky.social',
+				did: 'did:plc:alice1234',
+				pdsUrl: 'https://pds.example.com',
+				credentialsEnc: '',
+				authMode: 'oauth',
+				oauthAccessTokenEnc: encryptMirrorSecret('expired-access'),
+				oauthRefreshTokenEnc: encryptMirrorSecret('single-use-refresh-1'),
+				oauthDpopKeyEnc: encryptMirrorSecret(dpopKey),
+				oauthIssuer: 'https://bsky.social',
+				oauthTokenEndpoint: 'https://bsky.social/oauth/token',
+				oauthTokenExpiresAt: new Date(Date.now() - 60_000),
+				syncOutbound: true,
+				syncInbound: false,
+				enabled: true
+			})
+			.onConflictDoUpdate({
+				target: [mirrors.actorId, mirrors.provider],
+				set: {
+					authMode: 'oauth',
+					credentialsEnc: '',
+					oauthAccessTokenEnc: encryptMirrorSecret('expired-access'),
+					oauthRefreshTokenEnc: encryptMirrorSecret('single-use-refresh-1'),
+					oauthDpopKeyEnc: encryptMirrorSecret(dpopKey),
+					oauthIssuer: 'https://bsky.social',
+					oauthTokenEndpoint: 'https://bsky.social/oauth/token',
+					oauthTokenExpiresAt: new Date(Date.now() - 60_000),
+					syncOutbound: true,
+					syncInbound: false,
+					enabled: true
+				}
+			});
+
+		const [scrobbleA, scrobbleB] = await db
+			.insert(scrobbles)
+			.values([
+				{
+					actorId: oauthActorId,
+					trackName: 'Track One',
+					artistName: 'Artist One',
+					albumName: 'Album One',
+					normalizedTrackKey: 'artist one::track one',
+					visibility: 'public',
+					source: 'listenbrainz',
+					listenedAt: new Date('2026-12-10T12:00:00Z')
+				},
+				{
+					actorId: oauthActorId,
+					trackName: 'Track Two',
+					artistName: 'Artist One',
+					albumName: 'Album One',
+					normalizedTrackKey: 'artist one::track two',
+					visibility: 'public',
+					source: 'listenbrainz',
+					listenedAt: new Date('2026-12-10T12:05:00Z')
+				}
+			])
+			.returning({ id: scrobbles.id });
+
+		let refreshCalls = 0;
+		const seenAuthHeaders: string[] = [];
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			const headers = new Headers(init?.headers);
+
+			if (url === 'https://bsky.social/oauth/token') {
+				refreshCalls += 1;
+				return new Promise((resolve) => {
+					setTimeout(() => {
+						resolve(
+							new Response(
+								JSON.stringify({
+									access_token: 'rotated-access-2',
+									refresh_token: 'single-use-refresh-2',
+									expires_in: 3600
+								}),
+								{ status: 200, headers: { 'Content-Type': 'application/json' } }
+							)
+						);
+					}, 20);
+				});
+			}
+
+			if (url.endsWith('/xrpc/com.atproto.repo.createRecord')) {
+				seenAuthHeaders.push(headers.get('authorization') ?? '');
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							uri: `at://did:plc:alice1234/fm.teal.feed.play/r${seenAuthHeaders.length}`
+						}),
+						{
+							status: 200,
+							headers: { 'Content-Type': 'application/json' }
+						}
+					)
+				);
+			}
+
+			return Promise.resolve(new Response('Not found', { status: 404 }));
+		});
+
+		await Promise.all([
+			mirrorScrobbleToAtProto({
+				scrobbleId: scrobbleA.id,
+				actorId: oauthActorId,
+				trackName: 'Track One',
+				artistName: 'Artist One',
+				albumName: 'Album One',
+				durationMs: 180_000,
+				releaseMbid: null,
+				recordingMbid: null,
+				visibility: 'public',
+				listenedAt: new Date('2026-12-10T12:00:00Z'),
+				source: 'listenbrainz'
+			}),
+			mirrorScrobbleToAtProto({
+				scrobbleId: scrobbleB.id,
+				actorId: oauthActorId,
+				trackName: 'Track Two',
+				artistName: 'Artist One',
+				albumName: 'Album One',
+				durationMs: 180_000,
+				releaseMbid: null,
+				recordingMbid: null,
+				visibility: 'public',
+				listenedAt: new Date('2026-12-10T12:05:00Z'),
+				source: 'listenbrainz'
+			})
+		]);
+
+		expect(refreshCalls).toBe(1);
+		expect(seenAuthHeaders).toEqual(['DPoP rotated-access-2', 'DPoP rotated-access-2']);
+
+		await db.delete(mirrors).where(eq(mirrors.actorId, oauthActorId));
+	});
+
+	it('ignores forged error params on callback when OAuth state cookie is missing or mismatched', async () => {
+		await expect(
+			oauthCallbackGet({
+				locals: makeLocals(oauthActorId),
+				url: new URL(
+					'https://fediscrobble.app/api/mirrors/atproto/oauth/callback?error=server_error&error_description=phish&state=bad'
+				),
+				cookies: makeCookieJar()
+			} as unknown as Parameters<typeof oauthCallbackGet>[0])
+		).rejects.toMatchObject({
+			status: 302,
+			location: expect.not.stringContaining('phish') as string
+		});
+
+		await expect(
+			oauthCallbackGet({
+				locals: makeLocals(oauthActorId),
+				url: new URL(
+					'https://fediscrobble.app/api/mirrors/atproto/oauth/callback?error=access_denied&state=missing-cookie'
+				),
+				cookies: makeCookieJar()
+			} as unknown as Parameters<typeof oauthCallbackGet>[0])
+		).rejects.toMatchObject({
+			status: 302,
+			location: expect.stringContaining('session+expired') as string
+		});
+	});
 });

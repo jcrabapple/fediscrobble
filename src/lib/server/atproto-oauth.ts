@@ -204,7 +204,7 @@ export async function dpopFetch(
 		signal?: AbortSignal;
 	}
 ): Promise<{ response: Response; dpopNonce: string }> {
-	assertPublicHttpUrl(url, 'ATProto endpoint');
+	assertPublicHttpsUrl(url, 'ATProto endpoint');
 	let nonce = options.dpopNonce || '';
 
 	for (let attempt = 0; attempt < 2; attempt++) {
@@ -262,7 +262,18 @@ export async function discoverAtProtoOAuthServer(
 		throw new Error(`Could not discover PDS OAuth resource metadata (HTTP ${prRes.status})`);
 	}
 
-	const prData = await readBoundedJson<{ authorization_servers?: unknown }>(prRes);
+	const prData = await readBoundedJson<{ resource?: unknown; authorization_servers?: unknown }>(
+		prRes
+	);
+	if (typeof prData?.resource === 'string' && prData.resource.trim()) {
+		const resourceOrigin = assertPublicHttpsUrl(
+			prData.resource.trim(),
+			'OAuth protected resource'
+		).origin;
+		if (resourceOrigin !== pdsOrigin) {
+			throw new Error('OAuth protected resource metadata origin mismatch');
+		}
+	}
 	const servers = Array.isArray(prData?.authorization_servers)
 		? prData.authorization_servers.filter((s): s is string => typeof s === 'string' && Boolean(s))
 		: [];

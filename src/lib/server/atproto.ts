@@ -456,6 +456,8 @@ function canAuthenticateOutbound(mirror: AtProtoMirrorRow): boolean {
 	return hasOAuthOutboundCredentials(mirror) || Boolean(mirror.credentialsEnc);
 }
 
+const inFlightOAuthRefreshes = new Map<string, Promise<boolean>>();
+
 async function createOutboundAtProtoClient(
 	actorId: string,
 	mirror: AtProtoMirrorRow
@@ -468,7 +470,8 @@ async function createOutboundAtProtoClient(
 	const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
 
 	if (hasOAuthOutboundCredentials(mirror)) {
-		let accessToken = decryptMirrorSecret(mirror.oauthAccessTokenEnc!);
+		let currentAccessTokenEnc = mirror.oauthAccessTokenEnc!;
+		let accessToken = decryptMirrorSecret(currentAccessTokenEnc);
 		const dpopKeyJwk = decryptMirrorSecret(mirror.oauthDpopKeyEnc!);
 		let refreshToken = mirror.oauthRefreshTokenEnc
 			? decryptMirrorSecret(mirror.oauthRefreshTokenEnc)
@@ -480,32 +483,87 @@ async function createOutboundAtProtoClient(
 		if (!accessToken || !dpopKeyJwk) {
 			if (!mirror.credentialsEnc) return null;
 		} else {
-			const refreshOAuthSession = async (): Promise<boolean> => {
-				if (!refreshToken) return false;
-				if (!tokenEndpoint) {
-					const server = await discoverAtProtoOAuthServer(mirror.pdsUrl);
-					tokenEndpoint = server.tokenEndpoint;
+			const adoptLatestTokensFromDb = async (): Promise<boolean> => {
+				const [latest] = await db.select().from(mirrors).where(eq(mirrors.id, mirror.id)).limit(1);
+				if (!latest || latest.authMode !== 'oauth' || !latest.oauthAccessTokenEnc) {
+					return false;
 				}
-				const clientId = `${getPublicOrigin()}/oauth-client-metadata.json`;
-				const refreshed = await refreshAtProtoOAuthToken({
-					refreshToken,
-					dpopKeyJwk,
-					tokenEndpoint,
-					clientId
-				});
-				accessToken = refreshed.accessToken;
-				refreshToken = refreshed.refreshToken;
-				expiresAtMs = refreshed.expiresAt.getTime();
-				await db
-					.update(mirrors)
-					.set({
-						oauthAccessTokenEnc: encryptMirrorSecret(accessToken),
-						oauthRefreshTokenEnc: refreshToken ? encryptMirrorSecret(refreshToken) : null,
-						oauthTokenEndpoint: tokenEndpoint,
-						oauthTokenExpiresAt: refreshed.expiresAt
-					})
-					.where(eq(mirrors.id, mirror.id));
+				const latestAccess = decryptMirrorSecret(latest.oauthAccessTokenEnc);
+				if (!latestAccess) return false;
+				currentAccessTokenEnc = latest.oauthAccessTokenEnc;
+				accessToken = latestAccess;
+				refreshToken = latest.oauthRefreshTokenEnc
+					? decryptMirrorSecret(latest.oauthRefreshTokenEnc)
+					: '';
+				tokenEndpoint = latest.oauthTokenEndpoint || tokenEndpoint;
+				dpopNonce = latest.oauthDpopNonce || dpopNonce;
+				expiresAtMs = latest.oauthTokenExpiresAt?.getTime() ?? 0;
 				return true;
+			};
+
+			const refreshOAuthSession = async (force = false): Promise<boolean> => {
+				const staleAccessTokenEnc = currentAccessTokenEnc;
+				let flight = inFlightOAuthRefreshes.get(mirror.id);
+				if (!flight) {
+					flight = (async (): Promise<boolean> => {
+						const [latest] = await db
+							.select()
+							.from(mirrors)
+							.where(eq(mirrors.id, mirror.id))
+							.limit(1);
+						if (!latest || latest.authMode !== 'oauth') return false;
+
+						const dbTokenRotated = Boolean(
+							latest.oauthAccessTokenEnc && latest.oauthAccessTokenEnc !== staleAccessTokenEnc
+						);
+						const dbTokenStillFresh = Boolean(
+							!force &&
+							latest.oauthAccessTokenEnc &&
+							latest.oauthTokenExpiresAt &&
+							latest.oauthTokenExpiresAt.getTime() > Date.now() + 30_000
+						);
+						if (dbTokenRotated || dbTokenStillFresh) {
+							return true;
+						}
+
+						const latestRefreshToken = latest.oauthRefreshTokenEnc
+							? decryptMirrorSecret(latest.oauthRefreshTokenEnc)
+							: '';
+						if (!latestRefreshToken) return false;
+
+						let effectiveTokenEndpoint = latest.oauthTokenEndpoint || tokenEndpoint;
+						if (!effectiveTokenEndpoint) {
+							const server = await discoverAtProtoOAuthServer(mirror.pdsUrl);
+							effectiveTokenEndpoint = server.tokenEndpoint;
+						}
+						const clientId = `${getPublicOrigin()}/oauth-client-metadata.json`;
+						const refreshed = await refreshAtProtoOAuthToken({
+							refreshToken: latestRefreshToken,
+							dpopKeyJwk,
+							tokenEndpoint: effectiveTokenEndpoint,
+							clientId
+						});
+						await db
+							.update(mirrors)
+							.set({
+								oauthAccessTokenEnc: encryptMirrorSecret(refreshed.accessToken),
+								oauthRefreshTokenEnc: refreshed.refreshToken
+									? encryptMirrorSecret(refreshed.refreshToken)
+									: null,
+								oauthTokenEndpoint: effectiveTokenEndpoint,
+								oauthTokenExpiresAt: refreshed.expiresAt
+							})
+							.where(eq(mirrors.id, mirror.id));
+						return true;
+					})().finally(() => {
+						inFlightOAuthRefreshes.delete(mirror.id);
+					});
+					inFlightOAuthRefreshes.set(mirror.id, flight);
+				}
+
+				const ok = await flight;
+				if (!ok) return false;
+				return adoptLatestTokensFromDb();
 			};
 
 			const persistPdsNonce = async (nextNonce: string) => {
@@ -521,7 +579,7 @@ async function createOutboundAtProtoClient(
 			return {
 				postXrpc: async (xrpcMethod, buildBody) => {
 					if (expiresAtMs > 0 && expiresAtMs <= Date.now() + 30_000 && refreshToken) {
-						await refreshOAuthSession();
+						await refreshOAuthSession(false);
 					}
 
 					const endpointUrl = `${safeOrigin}/xrpc/${xrpcMethod}`;
@@ -540,7 +598,7 @@ async function createOutboundAtProtoClient(
 
 					if ((await isExpiredTokenResponse(result.response)) && refreshToken) {
 						await result.response.body?.cancel().catch(() => {});
-						const refreshed = await refreshOAuthSession();
+						const refreshed = await refreshOAuthSession(true);
 						if (refreshed) {
 							result = await dpopFetch(endpointUrl, {
 								method: 'POST',

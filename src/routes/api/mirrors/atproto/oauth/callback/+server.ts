@@ -32,24 +32,9 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 		redirect(302, '/');
 	}
 
-	const oauthError = url.searchParams.get('error');
-	if (oauthError) {
-		if (oauthError === 'access_denied') {
-			redirectWithError('Bluesky authorization was cancelled.');
-		}
-		const desc = url.searchParams.get('error_description');
-		redirectWithError(
-			desc
-				? `Bluesky authorization failed: ${desc}`
-				: `Bluesky authorization failed (${oauthError}).`
-		);
-	}
-
-	const code = url.searchParams.get('code');
 	const state = url.searchParams.get('state');
-	const callbackIss = url.searchParams.get('iss');
-	if (!code || !state) {
-		redirectWithError('Missing Bluesky authorization code or state.');
+	if (!state) {
+		redirectWithError('Missing Bluesky authorization state.');
 	}
 
 	const payload = parseAtProtoOAuthCookie(cookieRaw);
@@ -62,6 +47,25 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 		timingSafeEqual(Buffer.from(payload.state), Buffer.from(state));
 	if (!stateMatches || payload.actorId !== locals.user.actor.id) {
 		redirectWithError('Bluesky authorization state mismatch — please try connecting again.');
+	}
+
+	const oauthError = url.searchParams.get('error');
+	if (oauthError) {
+		if (oauthError === 'access_denied') {
+			redirectWithError('Bluesky authorization was cancelled.');
+		}
+		const desc = url.searchParams.get('error_description')?.trim().slice(0, 200);
+		redirectWithError(
+			desc
+				? `Bluesky authorization failed: ${desc}`
+				: `Bluesky authorization failed (${oauthError.trim().slice(0, 100)}).`
+		);
+	}
+
+	const code = url.searchParams.get('code');
+	const callbackIss = url.searchParams.get('iss');
+	if (!code) {
+		redirectWithError('Missing Bluesky authorization code.');
 	}
 
 	let tokens: Awaited<ReturnType<typeof exchangeAtProtoOAuthCode>>;
