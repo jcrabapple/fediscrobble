@@ -529,6 +529,14 @@ export interface ReportWindow {
 	to: Date;
 }
 
+export interface ReportWindowNavigation {
+	period: ReportPeriod;
+	currentRef: string;
+	prevRef: string;
+	nextRef: string | null;
+	isCurrentPeriod: boolean;
+}
+
 function isoWeekStartUtc(year: number, week: number): Date {
 	// ISO 8601 week 1 contains the first Thursday of the year
 	const jan4 = new Date(Date.UTC(year, 0, 4));
@@ -561,7 +569,7 @@ export function parseReportWindow(
 		if (match) {
 			const year = Number.parseInt(match[1], 10);
 			const week = Number.parseInt(match[2], 10);
-			if (week >= 1 && week <= 53) {
+			if (year >= 1970 && year <= 9999 && week >= 1 && week <= 53) {
 				const from = isoWeekStartUtc(year, week);
 				const to = new Date(from.getTime() + 7 * DAY_MS);
 				return { period, ref: `${year}-W${pad2(week)}`, from, to };
@@ -582,7 +590,7 @@ export function parseReportWindow(
 		if (match) {
 			const year = Number.parseInt(match[1], 10);
 			const month = Number.parseInt(match[2], 10);
-			if (month >= 1 && month <= 12) {
+			if (year >= 1970 && year <= 9999 && month >= 1 && month <= 12) {
 				return {
 					period,
 					ref: `${year}-${pad2(month)}`,
@@ -604,12 +612,14 @@ export function parseReportWindow(
 	const match = /^(\d{4})$/.exec(ref);
 	if (match) {
 		const year = Number.parseInt(match[1], 10);
-		return {
-			period,
-			ref: String(year),
-			from: new Date(Date.UTC(year, 0, 1)),
-			to: new Date(Date.UTC(year + 1, 0, 1))
-		};
+		if (year >= 1970 && year <= 9999) {
+			return {
+				period,
+				ref: String(year),
+				from: new Date(Date.UTC(year, 0, 1)),
+				to: new Date(Date.UTC(year + 1, 0, 1))
+			};
+		}
 	}
 	const year = now.getUTCFullYear();
 	return {
@@ -617,6 +627,54 @@ export function parseReportWindow(
 		ref: String(year),
 		from: new Date(Date.UTC(year, 0, 1)),
 		to: new Date(Date.UTC(year + 1, 0, 1))
+	};
+}
+
+export function getReportWindowNavigation(
+	rawPeriod: string | null | undefined,
+	rawRef: string | null | undefined,
+	now: Date = new Date()
+): ReportWindowNavigation {
+	const window = parseReportWindow(rawPeriod, rawRef, now);
+	const current = parseReportWindow(window.period, null, now);
+	const isCurrentPeriod = window.from.getTime() === current.from.getTime();
+	const canGoNext = window.from.getTime() < current.from.getTime();
+
+	if (window.period === 'week') {
+		const prevInfo = isoWeekInfo(new Date(window.from.getTime() - 7 * DAY_MS));
+		const nextInfo = isoWeekInfo(window.to);
+		return {
+			period: window.period,
+			currentRef: current.ref,
+			prevRef: `${prevInfo.year}-W${pad2(prevInfo.week)}`,
+			nextRef: canGoNext ? `${nextInfo.year}-W${pad2(nextInfo.week)}` : null,
+			isCurrentPeriod
+		};
+	}
+
+	if (window.period === 'month') {
+		const year = window.from.getUTCFullYear();
+		const month = window.from.getUTCMonth() + 1;
+		const prevDate = new Date(Date.UTC(year, month - 2, 1));
+		const nextDate = new Date(Date.UTC(year, month, 1));
+		return {
+			period: window.period,
+			currentRef: current.ref,
+			prevRef: `${prevDate.getUTCFullYear()}-${pad2(prevDate.getUTCMonth() + 1)}`,
+			nextRef: canGoNext
+				? `${nextDate.getUTCFullYear()}-${pad2(nextDate.getUTCMonth() + 1)}`
+				: null,
+			isCurrentPeriod
+		};
+	}
+
+	const year = window.from.getUTCFullYear();
+	return {
+		period: window.period,
+		currentRef: current.ref,
+		prevRef: String(year - 1),
+		nextRef: canGoNext ? String(year + 1) : null,
+		isCurrentPeriod
 	};
 }
 
@@ -1474,12 +1532,19 @@ export interface NeighborEntry {
 	shared_artists: string[];
 }
 
+export interface NeighborRef {
+	handle: string;
+	username: string | null;
+	display_name: string;
+}
+
 export interface NeighborRecommendation {
 	artist: string;
 	sample_album: string | null;
 	cover_url: string | null;
 	neighbor_count: number;
 	neighbor_handles: string[];
+	neighbor_refs: NeighborRef[];
 }
 
 export interface NeighborsResponse {
@@ -1675,7 +1740,7 @@ export async function getActorNeighbors(
 	// Recommendations: artists these neighbors love that the target actor has not scrobbled
 	const recCounts = new Map<
 		string,
-		{ artist: string; count: number; handles: Set<string>; weight: number }
+		{ artist: string; count: number; refs: Map<string, NeighborRef>; weight: number }
 	>();
 	for (const neighbor of topNeighbors) {
 		const artistMap = byActor.get(neighbor.actorId);
@@ -1685,11 +1750,17 @@ export async function getActorNeighbors(
 			const entry = recCounts.get(key) ?? {
 				artist: val.name,
 				count: 0,
-				handles: new Set<string>(),
+				refs: new Map<string, NeighborRef>(),
 				weight: 0
 			};
 			entry.count += 1;
-			entry.handles.add(neighbor.handle);
+			if (!entry.refs.has(neighbor.handle)) {
+				entry.refs.set(neighbor.handle, {
+					handle: neighbor.handle,
+					username: neighbor.username,
+					display_name: neighbor.display_name
+				});
+			}
 			entry.weight += val.plays;
 			recCounts.set(key, entry);
 		}
@@ -1719,12 +1790,14 @@ export async function getActorNeighbors(
 			.orderBy(desc(sql`count(*)`))
 			.limit(1)
 			.then((r) => r[0] ?? null);
+		const neighborRefs = [...rec.refs.values()].slice(0, 5);
 		recommendations.push({
 			artist: rec.artist,
 			sample_album: sample?.albumName ?? null,
 			cover_url: sample?.coverUrl ?? null,
 			neighbor_count: rec.count,
-			neighbor_handles: [...rec.handles].slice(0, 5)
+			neighbor_handles: neighborRefs.map((ref) => ref.handle),
+			neighbor_refs: neighborRefs
 		});
 	}
 

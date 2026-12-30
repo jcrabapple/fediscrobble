@@ -97,11 +97,21 @@
 	// Bridges & Migration
 	let atHandle = $state('');
 	let atAppPassword = $state('');
-	let atSyncOutbound = $state(false);
+	let atSyncOutbound = $state(true);
 	let atSyncInbound = $state(true);
-	let atPendingAction = $state<'save' | 'sync' | 'disconnect' | null>(null);
+	let showAppPasswordFallback = $state(false);
+	let atPendingAction = $state<'oauth' | 'save' | 'sync' | 'disconnect' | null>(null);
 	let atBusy = $derived(atPendingAction !== null);
 	let atStatus = $state<{ text: string; isError: boolean } | null>(null);
+	let atIsOAuthConnected = $derived(Boolean(data.atprotoMirror?.hasOAuthSession));
+	let atNeedsOAuthUpgrade = $derived(
+		Boolean(
+			data.atprotoOAuthEnabled &&
+			data.atprotoMirror &&
+			!data.atprotoMirror.hasOAuthSession &&
+			data.atprotoMirror.hasAppPassword
+		)
+	);
 	let atBridgeErrorIds = $derived(
 		[
 			data.atprotoMirror?.lastError ? 'atproto-last-error' : '',
@@ -111,6 +121,35 @@
 			.join(' ') || undefined
 	);
 	let atBridgeInvalid = $derived(Boolean(atBridgeErrorIds));
+
+	let handledAtProtoQuery = $state<string | null>(null);
+	$effect(() => {
+		const atState = page.url.searchParams.get('atproto');
+		const atError = page.url.searchParams.get('atproto_error');
+		const key = `${atState ?? ''}|${atError ?? ''}`;
+		if (key === '|' || handledAtProtoQuery === key) return;
+		handledAtProtoQuery = key;
+
+		if (atState === 'upgraded') {
+			atStatus = {
+				text: 'Upgraded Bluesky / teal.fm bridge to ATProto OAuth and cleared your legacy App Password.',
+				isError: false
+			};
+		} else if (atState === 'connected') {
+			atStatus = {
+				text: 'Connected Bluesky / teal.fm bridge with ATProto OAuth.',
+				isError: false
+			};
+		} else if (atError) {
+			atStatus = { text: atError, isError: true };
+		}
+
+		const cleaned = new URL(page.url.href);
+		cleaned.searchParams.delete('atproto');
+		cleaned.searchParams.delete('atproto_error');
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void replaceState(cleaned, page.state);
+	});
 
 	let akaInput = $state('');
 	let moveTargetInput = $state('');
@@ -137,8 +176,9 @@
 			digestSize = data.weeklyDigest.size;
 			digestMastodon = data.weeklyDigest.postToMastodon;
 			atHandle = data.atprotoMirror?.handle ?? '';
-			atSyncOutbound = data.atprotoMirror?.syncOutbound ?? false;
+			atSyncOutbound = data.atprotoMirror?.syncOutbound ?? data.atprotoOAuthEnabled;
 			atSyncInbound = data.atprotoMirror?.syncInbound ?? true;
+			showAppPasswordFallback = !data.atprotoOAuthEnabled;
 			akaInput = data.alsoKnownAs.join('\n');
 		}
 	});
@@ -383,6 +423,86 @@
 		}
 	}
 
+	async function startAtProtoOAuth(overrideHandle?: string) {
+		if (atPendingAction !== null) return;
+		if (!data.atprotoOAuthEnabled) {
+			atStatus = {
+				text: 'One-click Bluesky OAuth requires a public HTTPS origin. Use the App Password fallback below.',
+				isError: true
+			};
+			showAppPasswordFallback = true;
+			return;
+		}
+		const handleToUse = (overrideHandle ?? atHandle).trim() || data.atprotoMirror?.handle || '';
+		if (!handleToUse) {
+			atStatus = {
+				text: 'Enter your Bluesky handle (e.g. alice.bsky.social) to connect.',
+				isError: true
+			};
+			return;
+		}
+		atPendingAction = 'oauth';
+		atStatus = null;
+		try {
+			const res = await fetch('/api/mirrors/atproto/oauth/start', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					handle: handleToUse,
+					syncInbound: atSyncInbound,
+					syncOutbound: atSyncOutbound
+				})
+			});
+			const body = await parseJsonSafe<{ authorizeUrl?: string }>(res);
+			if (!res.ok || !body.authorizeUrl) {
+				atStatus = {
+					text: body.message || `Could not start Bluesky OAuth (${res.status})`,
+					isError: true
+				};
+				return;
+			}
+			window.location.assign(body.authorizeUrl);
+		} catch (err) {
+			atStatus = { text: err instanceof Error ? err.message : 'Network error', isError: true };
+		} finally {
+			atPendingAction = null;
+		}
+	}
+
+	async function saveAtProtoPreferences() {
+		if (!data.atprotoMirror || atPendingAction !== null) return;
+		atPendingAction = 'save';
+		atStatus = null;
+		try {
+			const res = await fetch('/api/mirrors/atproto', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					handle: data.atprotoMirror.handle,
+					syncOutbound: atSyncOutbound,
+					syncInbound: atSyncInbound,
+					enabled: true
+				})
+			});
+			const body = await parseJsonSafe<{ mirror?: { handle: string } }>(res);
+			if (!res.ok) {
+				atStatus = { text: body.message || `Save failed (${res.status})`, isError: true };
+				atSyncInbound = data.atprotoMirror.syncInbound;
+				atSyncOutbound = data.atprotoMirror.syncOutbound;
+				return;
+			}
+			atStatus = {
+				text: 'Updated Bluesky / teal.fm sync preferences.',
+				isError: false
+			};
+			await invalidateAll();
+		} catch (err) {
+			atStatus = { text: err instanceof Error ? err.message : 'Network error', isError: true };
+		} finally {
+			atPendingAction = null;
+		}
+	}
+
 	async function saveAtProtoBridge(e: SubmitEvent) {
 		e.preventDefault();
 		if (atPendingAction !== null) return;
@@ -444,7 +564,7 @@
 	function confirmDisconnectAtProto() {
 		openConfirm({
 			title: 'Disconnect Bluesky / teal.fm bridge?',
-			body: 'This removes your saved Bluesky handle and encrypted App Password from FediScrobble. Already-imported plays stay in your history.',
+			body: 'This revokes and removes your saved Bluesky handle and encrypted OAuth tokens or App Password from FediScrobble. Already-imported plays stay in your history.',
 			confirmLabel: 'Disconnect bridge',
 			onConfirm: async () => {
 				if (atPendingAction !== null) return;
@@ -1327,14 +1447,53 @@
 			hidden={activeTab !== 'bridges'}
 			class="grid grid-cols-1 gap-6 p-5 sm:gap-8 sm:p-6 md:grid-cols-2"
 		>
-			<div class="min-w-0">
-				<h2 class="fs-h2">Bluesky &amp; teal.fm bridge</h2>
-				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
-					Two-way sync between your Bluesky / teal.fm listening history and FediScrobble. Only
-					<strong class="text-[var(--fs-ink)]">public</strong> plays are ever mirrored outbound.
-				</p>
+			<div class="min-w-0 space-y-5">
+				<div>
+					<h2 class="fs-h2">Bluesky &amp; teal.fm bridge</h2>
+					<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+						Two-way sync between your Bluesky / teal.fm listening history and FediScrobble. Only
+						<strong class="text-[var(--fs-ink)]">public</strong> plays are ever mirrored outbound.
+					</p>
+				</div>
 
-				<form onsubmit={saveAtProtoBridge} class="mt-4 space-y-3.5">
+				{#if atNeedsOAuthUpgrade}
+					<div
+						class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/60 p-3.5"
+					>
+						<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+							<p class="fs-meta leading-relaxed text-[var(--fs-ink)]">
+								<span class="font-medium text-[var(--fs-accent)]">Upgrade to ATProto OAuth</span>
+								— Replace your manual App Password with a scoped one-click Bluesky sign-in limited to
+								play records.
+							</p>
+							<ActionButton
+								type="button"
+								pending={atPendingAction === 'oauth'}
+								pendingLabel="Redirecting…"
+								disabled={atBusy}
+								onclick={() => startAtProtoOAuth(data.atprotoMirror?.handle)}
+								class="fs-btn-primary min-h-9 shrink-0 px-3.5 text-[0.8125rem]"
+							>
+								Upgrade to OAuth
+							</ActionButton>
+						</div>
+					</div>
+				{:else if !data.atprotoOAuthEnabled}
+					<div
+						class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/50 p-3.5"
+					>
+						<p class="fs-meta leading-relaxed text-[var(--fs-muted)]">
+							<strong class="font-medium text-[var(--fs-ink)]">
+								ATProto OAuth unavailable on HTTP
+							</strong>
+							— One-click Bluesky OAuth requires a public
+							<code class="font-mono text-[var(--fs-ink)]">https://</code> origin. Use the App Password
+							fallback below on local or non-HTTPS servers.
+						</p>
+					</div>
+				{/if}
+
+				<div class="space-y-4">
 					<FormField
 						id="atproto-handle"
 						label="Bluesky handle"
@@ -1354,31 +1513,56 @@
 							/>
 						{/snippet}
 					</FormField>
-					<FormField
-						id="atproto-app-password"
-						label="Bluesky App Password"
-						describedBy={atBridgeErrorIds}
-						invalid={atBridgeInvalid}
-					>
-						{#snippet children({ describedby, invalid })}
-							<input
-								id="atproto-app-password"
-								type="password"
-								bind:value={atAppPassword}
-								aria-describedby={describedby}
-								aria-invalid={invalid}
-								placeholder={data.atprotoMirror?.hasAppPassword
-									? 'App password saved (leave blank to keep)'
-									: 'Required for outbound mirroring'}
-								class="fs-input w-full"
-							/>
-						{/snippet}
-					</FormField>
-					<div class="fs-meta flex flex-wrap gap-x-5 gap-y-2 text-[var(--fs-ink)]">
+
+					<div class="space-y-2">
+						<div class="flex flex-wrap items-center gap-2.5">
+							<ActionButton
+								type="button"
+								pending={atPendingAction === 'oauth'}
+								pendingLabel="Connecting…"
+								disabled={atBusy || !data.atprotoOAuthEnabled}
+								onclick={() => startAtProtoOAuth()}
+								class="fs-btn-primary min-h-10 text-[0.875rem]"
+							>
+								{atIsOAuthConnected ? 'Reconnect with Bluesky' : 'Connect with Bluesky'}
+							</ActionButton>
+							{#if data.atprotoMirror}
+								<ActionButton
+									type="button"
+									pending={atPendingAction === 'sync'}
+									pendingLabel="Syncing…"
+									disabled={atBusy}
+									onclick={syncAtProtoNow}
+									class="fs-btn-ghost min-h-10"
+								>
+									Sync now
+								</ActionButton>
+								<ActionButton
+									type="button"
+									pending={atPendingAction === 'disconnect'}
+									pendingLabel="Disconnecting…"
+									disabled={atBusy}
+									onclick={confirmDisconnectAtProto}
+									class="fs-btn-danger-ghost min-h-10 px-3 text-[0.8125rem]"
+								>
+									Disconnect
+								</ActionButton>
+							{/if}
+						</div>
+						<p class="text-xs text-[var(--fs-muted)]">
+							Requests play-only permissions (fm.teal.feed.play) with automatic token refresh.
+						</p>
+					</div>
+
+					<div class="fs-meta flex flex-wrap gap-x-5 gap-y-2 pt-0.5 text-[var(--fs-ink)]">
 						<label class="flex cursor-pointer items-center gap-2">
 							<input
 								type="checkbox"
 								bind:checked={atSyncInbound}
+								onchange={() => {
+									if (data.atprotoMirror) void saveAtProtoPreferences();
+								}}
+								disabled={atBusy}
 								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Pull inbound plays
@@ -1387,48 +1571,19 @@
 							<input
 								type="checkbox"
 								bind:checked={atSyncOutbound}
+								onchange={() => {
+									if (data.atprotoMirror) void saveAtProtoPreferences();
+								}}
+								disabled={atBusy}
 								class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--fs-accent)]"
 							/>
 							Mirror public plays outbound
 						</label>
 					</div>
-					<div class="flex flex-wrap items-center gap-2.5 pt-1">
-						<ActionButton
-							type="submit"
-							pending={atPendingAction === 'save'}
-							pendingLabel="Saving…"
-							disabled={atBusy}
-							class="fs-btn-primary min-h-10 text-[0.875rem]"
-						>
-							Save bridge
-						</ActionButton>
-						{#if data.atprotoMirror}
-							<ActionButton
-								type="button"
-								pending={atPendingAction === 'sync'}
-								pendingLabel="Syncing…"
-								disabled={atBusy}
-								onclick={syncAtProtoNow}
-								class="fs-btn-ghost min-h-10"
-							>
-								Sync now
-							</ActionButton>
-							<ActionButton
-								type="button"
-								pending={atPendingAction === 'disconnect'}
-								pendingLabel="Disconnecting…"
-								disabled={atBusy}
-								onclick={confirmDisconnectAtProto}
-								class="fs-btn-danger-ghost min-h-10 px-3 text-[0.8125rem]"
-							>
-								Disconnect
-							</ActionButton>
-						{/if}
-					</div>
-				</form>
+				</div>
 
 				{#if data.atprotoMirror?.lastError}
-					<p id="atproto-last-error" role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">
+					<p id="atproto-last-error" role="alert" class="fs-meta text-[var(--fs-danger)]">
 						Last error: {data.atprotoMirror.lastError}
 					</p>
 				{/if}
@@ -1436,11 +1591,80 @@
 					id="atproto-bridge-status"
 					message={atStatus?.text}
 					tone={atStatus?.isError ? 'error' : 'success'}
-					class="mt-2.5"
 				/>
 
+				<div class="border-t border-[var(--fs-line)] pt-2">
+					<button
+						type="button"
+						id="atproto-app-password-toggle"
+						aria-expanded={showAppPasswordFallback}
+						aria-controls="atproto-app-password-panel"
+						onclick={() => {
+							showAppPasswordFallback = !showAppPasswordFallback;
+						}}
+						class="fs-meta flex w-full cursor-pointer items-center justify-between py-2 text-left font-medium text-[var(--fs-muted)] transition-colors hover:text-[var(--fs-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)]"
+					>
+						<span>Advanced: App Password fallback (for non-HTTPS servers)</span>
+						<svg
+							aria-hidden="true"
+							viewBox="0 0 20 20"
+							fill="currentColor"
+							class="h-4 w-4 shrink-0 transition-transform duration-150 {showAppPasswordFallback
+								? 'rotate-90'
+								: ''}"
+						>
+							<path
+								fill-rule="evenodd"
+								d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.168 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z"
+								clip-rule="evenodd"
+							/>
+						</svg>
+					</button>
+					{#if showAppPasswordFallback}
+						<form
+							id="atproto-app-password-panel"
+							onsubmit={saveAtProtoBridge}
+							class="space-y-3 pt-2 pb-1"
+						>
+							<FormField
+								id="atproto-app-password"
+								label="Bluesky App Password"
+								describedBy={atBridgeErrorIds}
+								invalid={atBridgeInvalid}
+							>
+								{#snippet children({ describedby, invalid })}
+									<input
+										id="atproto-app-password"
+										type="password"
+										bind:value={atAppPassword}
+										aria-describedby={describedby}
+										aria-invalid={invalid}
+										placeholder={data.atprotoMirror?.hasAppPassword
+											? 'App password saved (leave blank to keep)'
+											: 'xxxx-xxxx-xxxx-xxxx'}
+										class="fs-input w-full"
+									/>
+								{/snippet}
+							</FormField>
+							<div class="flex flex-wrap items-center gap-2.5">
+								<ActionButton
+									type="submit"
+									pending={atPendingAction === 'save'}
+									pendingLabel="Saving…"
+									disabled={atBusy}
+									class={data.atprotoOAuthEnabled
+										? 'fs-btn-ghost min-h-9 text-[0.8125rem]'
+										: 'fs-btn-primary min-h-10 text-[0.875rem]'}
+								>
+									Save with App Password
+								</ActionButton>
+							</div>
+						</form>
+					{/if}
+				</div>
+
 				<details
-					class="fs-meta mt-4 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
+					class="fs-meta rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-3.5 py-2.5 text-[var(--fs-muted)]"
 				>
 					<summary
 						class="cursor-pointer font-medium text-[var(--fs-ink)] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fs-accent)]"
@@ -1577,32 +1801,36 @@
 				</details>
 			</div>
 		</div>
-	</div>
 
-	<div
-		role="tabpanel"
-		aria-labelledby="settings-tab-rules"
-		id="settings-panel-rules"
-		tabindex="0"
-		hidden={activeTab !== 'rules'}
-		class="mt-6 space-y-6"
-	>
-		<section class="fs-panel flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
-			<div class="max-w-xl">
-				<h2 class="fs-h2">Duplicate cleanup</h2>
-				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-					Scan your listening history for overlapping plays from imports or multiple clients, merge
-					missing metadata into the richest copy, and remove extras in batches.
-				</p>
-			</div>
-			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a href={`${resolve('/duplicates')}?from=settings`} class="fs-btn-primary shrink-0 !text-sm">
-				Scan for duplicates
-			</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-		</section>
+		<!-- Panel 7: Rules & hygiene -->
+		<div
+			role="tabpanel"
+			aria-labelledby="settings-tab-rules"
+			id="settings-panel-rules"
+			tabindex="0"
+			hidden={activeTab !== 'rules'}
+			class="space-y-6 p-5 sm:space-y-7 sm:p-6"
+		>
+			<section class="flex flex-wrap items-center justify-between gap-4">
+				<div class="max-w-xl">
+					<h2 class="fs-h2">Duplicate cleanup</h2>
+					<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+						Scan your listening history for overlapping plays from imports or multiple clients,
+						merge missing metadata into the richest copy, and remove extras in batches.
+					</p>
+				</div>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a
+					href={`${resolve('/duplicates')}?from=settings`}
+					class="fs-btn-primary shrink-0 !text-sm"
+				>
+					Scan for duplicates
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</section>
 
-		<EditRulesPanel />
+			<EditRulesPanel applyEditRulesOnImport={data.applyEditRulesOnImport} />
+		</div>
 	</div>
 
 	<ConfirmDialog

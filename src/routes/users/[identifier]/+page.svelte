@@ -10,6 +10,7 @@
 	import FormField from '#lib/components/FormField.svelte';
 	import ListeningActivityChart from '#lib/components/ListeningActivityChart.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
+	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
@@ -49,8 +50,59 @@
 	let editTrack = $state('');
 	let editArtist = $state('');
 	let editAlbum = $state('');
+	let editAlbumArtist = $state('');
+	let editRecordingMbid = $state('');
+	let editReleaseMbid = $state('');
+	let editIsrc = $state('');
+	let editApplyToMatching = $state(false);
+	let editRememberRule = $state(false);
 	let editError = $state<string | null>(null);
 	let spinActionStatus = $state<{ text: string; isError: boolean } | null>(null);
+
+	let selectedIds = $state<string[]>([]);
+	let bulkConfirmDelete = $state(false);
+	let bulkDeleting = $state(false);
+	let bulkEditOpen = $state(false);
+	let bulkEditing = $state(false);
+	let bulkEditTrack = $state('');
+	let bulkEditArtist = $state('');
+	let bulkEditAlbum = $state('');
+	let bulkEditAlbumArtist = $state('');
+	let bulkEditRecordingMbid = $state('');
+	let bulkEditReleaseMbid = $state('');
+	let bulkEditIsrc = $state('');
+	let bulkRememberRule = $state(false);
+	let bulkError = $state<string | null>(null);
+
+	let pageScrobbleIds = $derived(data.stats.recentScrobbles.map((item) => item.id));
+	let pageScrobbleIdSet = $derived(new Set(pageScrobbleIds));
+	let visibleSelectedIds = $derived(selectedIds.filter((id) => pageScrobbleIdSet.has(id)));
+	let selectedSet = $derived(new Set(visibleSelectedIds));
+	let selectedCount = $derived(visibleSelectedIds.length);
+	let allOnPageSelected = $derived(
+		pageScrobbleIds.length > 0 && selectedCount === pageScrobbleIds.length
+	);
+	let someOnPageSelected = $derived(selectedCount > 0);
+	let bulkEditHasTextField = $derived(
+		Boolean(
+			bulkEditTrack.trim() ||
+			bulkEditArtist.trim() ||
+			bulkEditAlbum.trim() ||
+			bulkEditAlbumArtist.trim()
+		)
+	);
+	let selectedShareMatchingTrack = $derived.by(() => {
+		if (visibleSelectedIds.length === 0) return false;
+		const selectedRows = data.stats.recentScrobbles.filter((item) => selectedSet.has(item.id));
+		if (selectedRows.length === 0) return false;
+		const firstArtist = selectedRows[0].artistName.trim().toLowerCase();
+		const firstTrack = selectedRows[0].trackName.trim().toLowerCase();
+		return selectedRows.every(
+			(row) =>
+				row.artistName.trim().toLowerCase() === firstArtist &&
+				row.trackName.trim().toLowerCase() === firstTrack
+		);
+	});
 
 	let manualScrobbleOpen = $state(false);
 	let dismissedAutoOpen = $state(false);
@@ -109,13 +161,253 @@
 	let editTrackInputEl = $state<HTMLInputElement | null>(null);
 	let editArtistInputEl = $state<HTMLInputElement | null>(null);
 	let recentSpinsHeadingEl = $state<HTMLHeadingElement | null>(null);
+	let selectAllCheckboxEl = $state<HTMLInputElement | null>(null);
+	let bulkEditTriggerEl = $state<HTMLButtonElement | null>(null);
+	let bulkDeleteTriggerEl = $state<HTMLButtonElement | null>(null);
+	let bulkCancelDeleteBtnEl = $state<HTMLButtonElement | null>(null);
+	let bulkEditTrackInputEl = $state<HTMLInputElement | null>(null);
 
 	const registerDeleteButton = deleteButtonEls.register;
 	const registerEditButton = editButtonEls.register;
 
+	function resetBulkForms() {
+		bulkConfirmDelete = false;
+		bulkEditOpen = false;
+		bulkEditTrack = '';
+		bulkEditArtist = '';
+		bulkEditAlbum = '';
+		bulkEditAlbumArtist = '';
+		bulkEditRecordingMbid = '';
+		bulkEditReleaseMbid = '';
+		bulkEditIsrc = '';
+		bulkRememberRule = false;
+		bulkError = null;
+	}
+
+	function clearSelection(options?: { restoreFocus?: boolean }) {
+		selectedIds = [];
+		resetBulkForms();
+		if (options?.restoreFocus) {
+			void tick().then(() => {
+				selectAllCheckboxEl?.focus();
+			});
+		}
+	}
+
+	function toggleSelectRow(id: string) {
+		if (selectedSet.has(id)) {
+			selectedIds = visibleSelectedIds.filter((entry) => entry !== id);
+		} else {
+			selectedIds = [...visibleSelectedIds, id];
+		}
+		if (selectedIds.length === 0) {
+			resetBulkForms();
+		} else {
+			bulkError = null;
+		}
+	}
+
+	function toggleSelectAllOnPage() {
+		if (allOnPageSelected) {
+			clearSelection();
+		} else {
+			selectedIds = [...pageScrobbleIds];
+			bulkError = null;
+		}
+	}
+
+	async function openBulkDeleteConfirm() {
+		editingId = null;
+		editError = null;
+		confirmDeleteId = null;
+		bulkEditOpen = false;
+		bulkError = null;
+		spinActionStatus = null;
+		bulkConfirmDelete = true;
+		await tick();
+		if (bulkConfirmDelete) {
+			bulkCancelDeleteBtnEl?.focus();
+		}
+	}
+
+	async function cancelBulkDeleteConfirm() {
+		bulkConfirmDelete = false;
+		bulkError = null;
+		await tick();
+		bulkDeleteTriggerEl?.focus();
+	}
+
+	function handleBulkDeleteConfirmKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && !bulkDeleting) {
+			e.preventDefault();
+			void cancelBulkDeleteConfirm();
+		}
+	}
+
+	async function submitBulkDelete() {
+		if (bulkDeleting) return;
+		const ids = [...visibleSelectedIds];
+		if (ids.length === 0) return;
+		if (ids.length > 200) {
+			const msg = 'At most 200 scrobbles can be deleted in one batch.';
+			bulkError = msg;
+			announceAssertive(msg);
+			return;
+		}
+		bulkDeleting = true;
+		bulkError = null;
+		spinActionStatus = null;
+		let deletedCount: number | null = null;
+		try {
+			const res = await fetch('/api/scrobbles/bulk-delete', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ scrobble_ids: ids })
+			});
+			const body = (await res.json().catch(() => ({}))) as {
+				deleted?: number;
+				error?: string;
+			};
+			if (!res.ok) {
+				const msg = body.error ?? `Could not delete selected spins (${res.status}).`;
+				bulkError = msg;
+				announceAssertive(msg);
+				return;
+			}
+			deletedCount = typeof body.deleted === 'number' ? body.deleted : ids.length;
+			clearSelection();
+			const msg = `Deleted ${deletedCount} ${deletedCount === 1 ? 'spin' : 'spins'} from listening history.`;
+			spinActionStatus = { text: msg, isError: false };
+			announcePolite(msg);
+			await invalidateAll();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Network error while deleting spins.';
+			bulkError = msg;
+			announceAssertive(msg);
+		} finally {
+			bulkDeleting = false;
+		}
+
+		if (deletedCount !== null) {
+			await tick();
+			recentSpinsHeadingEl?.focus();
+		}
+	}
+
+	async function toggleBulkEdit() {
+		if (bulkEditOpen) {
+			await cancelBulkEdit();
+			return;
+		}
+		editingId = null;
+		editError = null;
+		confirmDeleteId = null;
+		bulkConfirmDelete = false;
+		bulkError = null;
+		spinActionStatus = null;
+		bulkEditOpen = true;
+		await tick();
+		if (bulkEditOpen) {
+			bulkEditTrackInputEl?.focus();
+		}
+	}
+
+	async function cancelBulkEdit() {
+		bulkEditOpen = false;
+		bulkError = null;
+		await tick();
+		bulkEditTriggerEl?.focus();
+	}
+
+	function handleBulkEditKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && !bulkEditing) {
+			e.preventDefault();
+			void cancelBulkEdit();
+		}
+	}
+
+	async function submitBulkEdit(e: SubmitEvent) {
+		e.preventDefault();
+		if (bulkEditing) return;
+		const ids = [...visibleSelectedIds];
+		if (ids.length === 0) return;
+		if (ids.length > 500) {
+			const msg = 'At most 500 scrobbles can be edited in one batch.';
+			bulkError = msg;
+			announceAssertive(msg);
+			return;
+		}
+
+		const updatePayload: Record<string, string> = {};
+		if (bulkEditTrack.trim()) updatePayload.track = bulkEditTrack.trim();
+		if (bulkEditArtist.trim()) updatePayload.artist = bulkEditArtist.trim();
+		if (bulkEditAlbum.trim()) updatePayload.album = bulkEditAlbum.trim();
+		if (bulkEditAlbumArtist.trim()) updatePayload.album_artist = bulkEditAlbumArtist.trim();
+		if (bulkEditRecordingMbid.trim()) updatePayload.recording_mbid = bulkEditRecordingMbid.trim();
+		if (bulkEditReleaseMbid.trim()) updatePayload.release_mbid = bulkEditReleaseMbid.trim();
+		if (bulkEditIsrc.trim()) updatePayload.isrc = bulkEditIsrc.trim();
+
+		if (Object.keys(updatePayload).length === 0) {
+			const msg = 'Enter at least one field to update.';
+			bulkError = msg;
+			announceAssertive(msg);
+			return;
+		}
+
+		bulkEditing = true;
+		bulkError = null;
+		spinActionStatus = null;
+		let updatedCount: number | null = null;
+		try {
+			const res = await fetch('/api/scrobbles/bulk-edit', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					match: { scrobble_ids: ids },
+					update: updatePayload,
+					remember_rule: selectedShareMatchingTrack && bulkEditHasTextField && bulkRememberRule
+				})
+			});
+			const body = (await res.json().catch(() => ({}))) as {
+				updated?: number;
+				rule_id?: string | null;
+				error?: string;
+			};
+			if (!res.ok) {
+				const msg = body.error ?? `Could not update selected spins (${res.status}).`;
+				bulkError = msg;
+				announceAssertive(msg);
+				if (res.status === 422) {
+					await invalidateAll();
+				}
+				return;
+			}
+			updatedCount = typeof body.updated === 'number' ? body.updated : ids.length;
+			const ruleSuffix = body.rule_id ? ' Edit rule saved.' : '';
+			const msg = `Updated ${updatedCount} ${updatedCount === 1 ? 'spin' : 'spins'}.${ruleSuffix}`;
+			clearSelection();
+			spinActionStatus = { text: msg, isError: false };
+			announcePolite(msg);
+			await invalidateAll();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : 'Network error while updating spins.';
+			bulkError = msg;
+			announceAssertive(msg);
+		} finally {
+			bulkEditing = false;
+		}
+
+		if (updatedCount !== null) {
+			await tick();
+			recentSpinsHeadingEl?.focus();
+		}
+	}
+
 	async function openDeleteConfirm(id: string) {
 		editingId = null;
 		editError = null;
+		bulkConfirmDelete = false;
+		bulkEditOpen = false;
 		confirmDeleteId = id;
 		spinActionStatus = null;
 		await tick();
@@ -135,16 +427,28 @@
 		trackName: string;
 		artistName: string;
 		albumName: string;
+		albumArtist?: string | null;
+		recordingMbid?: string | null;
+		releaseMbid?: string | null;
+		isrc?: string | null;
 	}) {
 		if (editingId === item.id) {
 			await cancelEdit(item.id);
 			return;
 		}
 		confirmDeleteId = null;
+		bulkConfirmDelete = false;
+		bulkEditOpen = false;
 		editingId = item.id;
 		editTrack = item.trackName;
 		editArtist = item.artistName;
 		editAlbum = item.albumName;
+		editAlbumArtist = item.albumArtist ?? '';
+		editRecordingMbid = item.recordingMbid ?? '';
+		editReleaseMbid = item.releaseMbid ?? '';
+		editIsrc = item.isrc ?? '';
+		editApplyToMatching = false;
+		editRememberRule = false;
 		editError = null;
 		spinActionStatus = null;
 		await tick();
@@ -221,6 +525,7 @@
 			editingId = null;
 			savingEditId = null;
 			editError = null;
+			clearSelection();
 			manualScrobbleOpen = false;
 			dismissedAutoOpen = false;
 			featError = null;
@@ -229,6 +534,35 @@
 			endedObsessionId = null;
 			obsessionStatus = null;
 			chartDrawerCategory = null;
+		}
+	});
+
+	let selectionScopeKey = $derived(
+		JSON.stringify([
+			data.profile.actorId,
+			data.period,
+			data.filters.q,
+			data.filters.artist,
+			data.filters.release,
+			data.filters.track,
+			data.filters.fromParam,
+			data.filters.toParam,
+			page.url.searchParams.get('max_ts') ?? '',
+			page.url.searchParams.get('min_ts') ?? '',
+			page.url.searchParams.get('jump') ?? '',
+			page.url.searchParams.get('jump_date') ?? ''
+		])
+	);
+	let lastSelectionScopeKey: string | null = null;
+	$effect(() => {
+		if (lastSelectionScopeKey !== null && lastSelectionScopeKey !== selectionScopeKey) {
+			clearSelection();
+		}
+		lastSelectionScopeKey = selectionScopeKey;
+	});
+	$effect(() => {
+		if (selectedIds.length > 0 && visibleSelectedIds.length === 0) {
+			clearSelection();
 		}
 	});
 
@@ -1611,17 +1945,279 @@
 				{/if}
 			</div>
 		{:else}
+			{#if data.isOwner}
+				<div
+					role={selectedCount > 0 ? 'region' : undefined}
+					aria-label={selectedCount > 0 ? 'Bulk selection actions' : undefined}
+					class={selectedCount > 0
+						? 'sticky top-[var(--fs-header-offset)] z-20 mb-3 rounded-xl border border-[var(--fs-accent)]/45 bg-[var(--fs-surface-raised)]/95 px-4 py-2.5 shadow-lg backdrop-blur-sm'
+						: 'mb-3 px-1'}
+				>
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<div class="flex items-center gap-4">
+							<label
+								class="fs-meta inline-flex cursor-pointer items-center gap-2.5 select-none {selectedCount >
+								0
+									? 'font-medium text-[var(--fs-ink)]'
+									: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+							>
+								<input
+									bind:this={selectAllCheckboxEl}
+									type="checkbox"
+									checked={allOnPageSelected}
+									indeterminate={someOnPageSelected && !allOnPageSelected}
+									onchange={toggleSelectAllOnPage}
+									disabled={bulkDeleting || bulkEditing}
+									class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+								/>
+								<span>Select all on page</span>
+							</label>
+							{#if selectedCount > 0}
+								<span class="fs-meta fs-tabular font-semibold text-[var(--fs-accent)]">
+									{selectedCount} selected
+								</span>
+							{/if}
+						</div>
+
+						{#if selectedCount > 0}
+							<div class="flex flex-wrap items-center gap-2">
+								{#if bulkConfirmDelete}
+									<div
+										role="group"
+										aria-label="Confirm bulk delete"
+										class="flex flex-wrap items-center gap-2"
+									>
+										<span class="fs-meta text-[var(--fs-muted)]">
+											Delete {selectedCount}
+											{selectedCount === 1 ? 'spin' : 'spins'}?
+										</span>
+										<ActionButton
+											type="button"
+											pending={bulkDeleting}
+											pendingLabel="Deleting…"
+											onclick={() => void submitBulkDelete()}
+											onkeydown={handleBulkDeleteConfirmKeydown}
+											class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/70 !px-3 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+										>
+											Confirm delete
+										</ActionButton>
+										<button
+											bind:this={bulkCancelDeleteBtnEl}
+											type="button"
+											disabled={bulkDeleting}
+											onclick={() => void cancelBulkDeleteConfirm()}
+											onkeydown={handleBulkDeleteConfirmKeydown}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
+										>
+											Cancel
+										</button>
+									</div>
+								{:else}
+									<button
+										bind:this={bulkEditTriggerEl}
+										type="button"
+										disabled={bulkDeleting || bulkEditing}
+										aria-expanded={bulkEditOpen}
+										aria-controls={bulkEditOpen ? 'bulk-edit-scrobbles-panel' : undefined}
+										onclick={() => void toggleBulkEdit()}
+										class="fs-btn-ghost shrink-0 !px-3 !py-1 !text-xs {bulkEditOpen
+											? '!border-[var(--fs-accent)]/65 !bg-[var(--fs-accent)]/14 !text-[var(--fs-accent)]'
+											: ''}"
+									>
+										Edit selected
+									</button>
+									<button
+										bind:this={bulkDeleteTriggerEl}
+										type="button"
+										disabled={bulkDeleting || bulkEditing}
+										onclick={() => void openBulkDeleteConfirm()}
+										class="fs-btn-ghost shrink-0 !border-[var(--fs-danger)]/60 !px-3 !py-1 !text-xs !text-[var(--fs-danger)] hover:!bg-[var(--fs-danger)]/15"
+									>
+										Delete selected
+									</button>
+									<button
+										type="button"
+										disabled={bulkDeleting || bulkEditing}
+										onclick={() => clearSelection({ restoreFocus: true })}
+										class="fs-meta shrink-0 rounded-lg px-2.5 py-1 text-[var(--fs-muted)] transition-colors hover:bg-[var(--fs-surface)] hover:text-[var(--fs-ink)]"
+									>
+										Clear selection
+									</button>
+								{/if}
+							</div>
+						{/if}
+					</div>
+					{#if selectedCount > 0 && bulkError && !bulkEditOpen}
+						<p role="alert" class="fs-meta mt-2 text-[var(--fs-danger)]">{bulkError}</p>
+					{/if}
+				</div>
+
+				{#if selectedCount > 0 && bulkEditOpen}
+					<div
+						id="bulk-edit-scrobbles-panel"
+						class="fs-panel mb-3 bg-[var(--fs-surface-raised)] p-4"
+					>
+						<form onsubmit={(e) => void submitBulkEdit(e)} novalidate>
+							<div class="mb-3">
+								<h3 class="fs-body font-semibold text-[var(--fs-ink)]">
+									Edit {selectedCount} selected {selectedCount === 1 ? 'spin' : 'spins'}
+								</h3>
+								<p class="fs-meta text-[var(--fs-muted)]">
+									Leave a field blank to keep each spin’s existing value.
+								</p>
+							</div>
+							<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+								<FormField id="bulk-edit-track" label="Track">
+									<input
+										bind:this={bulkEditTrackInputEl}
+										id="bulk-edit-track"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditTrack}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-artist" label="Artist">
+									<input
+										id="bulk-edit-artist"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditArtist}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-album" label="Album">
+									<input
+										id="bulk-edit-album"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditAlbum}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-album-artist" label="Album artist">
+									<input
+										id="bulk-edit-album-artist"
+										type="text"
+										maxlength="300"
+										placeholder="Keep existing"
+										bind:value={bulkEditAlbumArtist}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-recording-mbid" label="Recording MBID">
+									<input
+										id="bulk-edit-recording-mbid"
+										type="text"
+										maxlength="36"
+										placeholder="Keep existing"
+										bind:value={bulkEditRecordingMbid}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-release-mbid" label="Release MBID">
+									<input
+										id="bulk-edit-release-mbid"
+										type="text"
+										maxlength="36"
+										placeholder="Keep existing"
+										bind:value={bulkEditReleaseMbid}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+								<FormField id="bulk-edit-isrc" label="ISRC">
+									<input
+										id="bulk-edit-isrc"
+										type="text"
+										maxlength="15"
+										placeholder="Keep existing"
+										bind:value={bulkEditIsrc}
+										disabled={bulkEditing}
+										onkeydown={handleBulkEditKeydown}
+										class="fs-input w-full font-mono text-sm"
+									/>
+								</FormField>
+							</div>
+							{#if selectedShareMatchingTrack}
+								<div class="mt-3 flex flex-wrap items-center gap-6">
+									<label
+										class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
+									>
+										<input
+											type="checkbox"
+											bind:checked={bulkRememberRule}
+											disabled={bulkEditing || !bulkEditHasTextField}
+											class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+										/>
+										<span>Remember edit rule</span>
+									</label>
+								</div>
+							{/if}
+							{#if bulkError}
+								<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{bulkError}</p>
+							{/if}
+							<div
+								class="mt-4 flex flex-col gap-3 border-t border-[var(--fs-line)] pt-3 sm:flex-row sm:items-center sm:justify-between"
+							>
+								<p class="fs-meta text-[var(--fs-muted)]">
+									Original listen timestamps are preserved
+								</p>
+								<div class="flex items-center justify-end gap-2.5">
+									<button
+										type="button"
+										disabled={bulkEditing}
+										onclick={() => void cancelBulkEdit()}
+										class="fs-btn-ghost"
+									>
+										Cancel
+									</button>
+									<button type="submit" disabled={bulkEditing} class="fs-btn-primary">
+										{bulkEditing ? 'Saving…' : 'Apply bulk edit'}
+									</button>
+								</div>
+							</div>
+						</form>
+					</div>
+				{/if}
+			{/if}
 			<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 				{#each data.stats.recentScrobbles as item (item.id)}
 					<li
 						class="px-4 py-3.5 transition-colors {editingId === item.id
 							? 'bg-[var(--fs-surface-raised)]/40'
-							: ''}"
+							: data.isOwner && selectedSet.has(item.id)
+								? 'bg-[var(--fs-surface-raised)]/25'
+								: ''}"
 					>
 						<div
 							class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
 						>
 							<div class="flex min-w-0 items-center gap-3.5">
+								{#if data.isOwner}
+									<input
+										type="checkbox"
+										checked={selectedSet.has(item.id)}
+										onchange={() => toggleSelectRow(item.id)}
+										disabled={bulkDeleting || bulkEditing}
+										aria-label={`Select ${item.trackName} by ${item.artistName}`}
+										class="h-4 w-4 shrink-0 rounded accent-[var(--fs-accent)]"
+									/>
+								{/if}
 								<AlbumArt
 									src={item.coverUrl}
 									alt=""
@@ -1712,7 +2308,10 @@
 												type="submit"
 												pending={lovingKey === item.id}
 												pendingLabel="Saving…"
-												disabled={deletingKey === item.id || savingEditId === item.id}
+												disabled={deletingKey === item.id ||
+													savingEditId === item.id ||
+													bulkDeleting ||
+													bulkEditing}
 												aria-pressed={item.isLoved}
 												aria-label={`Love ${item.trackName} by ${item.artistName}`}
 												class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
@@ -1727,7 +2326,10 @@
 										<button
 											use:registerEditButton={item.id}
 											type="button"
-											disabled={deletingKey === item.id || savingEditId === item.id}
+											disabled={deletingKey === item.id ||
+												savingEditId === item.id ||
+												bulkDeleting ||
+												bulkEditing}
 											aria-expanded={editingId === item.id}
 											aria-controls={editingId === item.id
 												? `edit-scrobble-panel-${item.id}`
@@ -1747,7 +2349,10 @@
 											type="button"
 											pending={sharingKey === item.id}
 											pendingLabel="Sharing…"
-											disabled={deletingKey === item.id || savingEditId === item.id}
+											disabled={deletingKey === item.id ||
+												savingEditId === item.id ||
+												bulkDeleting ||
+												bulkEditing}
 											onclick={() => shareSpin({ scrobbleId: item.id, key: item.id })}
 											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs"
 										>
@@ -1827,7 +2432,10 @@
 											<button
 												use:registerDeleteButton={item.id}
 												type="button"
-												disabled={deletingKey === item.id || savingEditId === item.id}
+												disabled={deletingKey === item.id ||
+													savingEditId === item.id ||
+													bulkDeleting ||
+													bulkEditing}
 												onclick={() => {
 													void openDeleteConfirm(item.id);
 												}}
@@ -1847,6 +2455,26 @@
 								id={`edit-scrobble-panel-${item.id}`}
 								class="mt-3.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-4"
 							>
+								<div class="mb-4">
+									<MusicBrainzLinker
+										initialQuery={`${editArtist} ${editTrack}`.trim()}
+										onapply={(meta: {
+											track?: string;
+											artist?: string;
+											album?: string;
+											recordingMbid?: string;
+											releaseMbid?: string;
+											isrc?: string;
+										}) => {
+											if (meta.track) editTrack = meta.track;
+											if (meta.artist) editArtist = meta.artist;
+											if (meta.album) editAlbum = meta.album;
+											if (meta.recordingMbid) editRecordingMbid = meta.recordingMbid;
+											if (meta.releaseMbid) editReleaseMbid = meta.releaseMbid;
+											if (meta.isrc) editIsrc = meta.isrc;
+										}}
+									/>
+								</div>
 								<form
 									method="POST"
 									action={buildActionHref('editScrobble')}
@@ -1861,15 +2489,30 @@
 											try {
 												await update({ reset: false });
 												if (result.type === 'success') {
-													const updatedTrack =
-														(result.data as { trackName?: string } | undefined)?.trackName ??
-														editTrack.trim();
-													const updatedArtist =
-														(result.data as { artistName?: string } | undefined)?.artistName ??
-														editArtist.trim();
+													const resData = result.data as
+														| {
+																trackName?: string;
+																artistName?: string;
+																bulkUpdated?: number;
+																ruleId?: string | null;
+														  }
+														| undefined;
+													const updatedTrack = resData?.trackName ?? editTrack.trim();
+													const updatedArtist = resData?.artistName ?? editArtist.trim();
+													const bulkUpdated = resData?.bulkUpdated ?? 0;
+													const ruleSaved = Boolean(resData?.ruleId);
 													editingId = null;
 													editError = null;
-													const msg = `Updated ${updatedTrack} by ${updatedArtist}.`;
+													const parts = [`Updated ${updatedTrack} by ${updatedArtist}.`];
+													if (bulkUpdated > 0) {
+														parts.push(
+															`${bulkUpdated} matching ${bulkUpdated === 1 ? 'listen' : 'listens'} updated.`
+														);
+													}
+													if (ruleSaved) {
+														parts.push('Edit rule saved.');
+													}
+													const msg = parts.join(' ');
 													spinActionStatus = { text: msg, isError: false };
 													focusTarget = 'edit-btn';
 												} else if (result.type === 'failure') {
@@ -1878,6 +2521,9 @@
 														'Could not save scrobble changes.';
 													editError = msg;
 													announceAssertive(msg);
+													if (result.status === 422) {
+														await invalidateAll();
+													}
 													focusTarget = !editTrack.trim()
 														? 'track'
 														: !editArtist.trim()
@@ -1962,6 +2608,84 @@
 												class="fs-input w-full"
 											/>
 										</FormField>
+										<FormField id={`edit-album-artist-${item.id}`} label="Album artist">
+											<input
+												id={`edit-album-artist-${item.id}`}
+												name="albumArtist"
+												type="text"
+												maxlength="300"
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editAlbumArtist}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full"
+											/>
+										</FormField>
+										<FormField id={`edit-recording-mbid-${item.id}`} label="Recording MBID">
+											<input
+												id={`edit-recording-mbid-${item.id}`}
+												name="recordingMbid"
+												type="text"
+												maxlength="36"
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editRecordingMbid}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full font-mono text-sm"
+											/>
+										</FormField>
+										<FormField id={`edit-release-mbid-${item.id}`} label="Release MBID">
+											<input
+												id={`edit-release-mbid-${item.id}`}
+												name="releaseMbid"
+												type="text"
+												maxlength="36"
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editReleaseMbid}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full font-mono text-sm"
+											/>
+										</FormField>
+										<FormField id={`edit-isrc-${item.id}`} label="ISRC">
+											<input
+												id={`edit-isrc-${item.id}`}
+												name="isrc"
+												type="text"
+												maxlength="15"
+												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
+												bind:value={editIsrc}
+												disabled={savingEditId === item.id}
+												onkeydown={(e) => handleEditKeydown(e, item.id)}
+												class="fs-input w-full font-mono text-sm"
+											/>
+										</FormField>
+									</div>
+									<div class="mt-3 flex flex-wrap items-center gap-6">
+										<label
+											class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
+										>
+											<input
+												type="checkbox"
+												name="applyToMatching"
+												bind:checked={editApplyToMatching}
+												disabled={savingEditId === item.id}
+												class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+											/>
+											<span>Apply to all matching listens</span>
+										</label>
+										<label
+											class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
+										>
+											<input
+												type="checkbox"
+												name="rememberRule"
+												bind:checked={editRememberRule}
+												disabled={savingEditId === item.id}
+												class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+											/>
+											<span>Remember edit rule</span>
+										</label>
 									</div>
 									{#if editError}
 										<p
