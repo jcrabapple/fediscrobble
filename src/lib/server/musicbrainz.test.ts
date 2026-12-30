@@ -251,4 +251,121 @@ describe('MusicBrainz proxy parsing, SSRF guards and caching', () => {
 		} as Parameters<typeof mbLookupApi>[0]);
 		expect(lookupBad.status).toBe(400);
 	});
+
+	it('looks up release with +recordings and returns structured multi-disc media and track_count', async () => {
+		clearMusicBrainzCacheForTest();
+		const TRACK1_MBID = '11111111-1111-1111-1111-111111111111';
+		const TRACK2_MBID = '22222222-2222-2222-2222-222222222222';
+		const REC2_MBID = '33333333-3333-3333-3333-333333333333';
+		const GUEST_MBID = '44444444-4444-4444-4444-444444444444';
+		const RG_MBID = '55555555-5555-5555-5555-555555555555';
+
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			expect(url).toContain(`/ws/2/release/${REL_MBID}`);
+			expect(url).toContain('recordings');
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						id: REL_MBID,
+						title: 'Music Has the Right to Children',
+						date: '1998-04-20',
+						country: 'GB',
+						'artist-credit': [
+							{ name: 'Boards of Canada', artist: { id: ARTIST_MBID, name: 'Boards of Canada' } }
+						],
+						'release-group': { id: RG_MBID },
+						media: [
+							{
+								position: 2,
+								format: '12" Vinyl',
+								title: 'Side C/D',
+								'track-count': 1,
+								tracks: [
+									{
+										id: TRACK2_MBID,
+										position: 1,
+										number: 'C1',
+										title: 'Guest Collab',
+										length: null,
+										'artist-credit': [
+											{ name: 'Guest Artist', artist: { id: GUEST_MBID, name: 'Guest Artist' } }
+										],
+										recording: {
+											id: REC2_MBID,
+											title: 'Guest Collab',
+											length: 210000,
+											isrcs: ['GBBPW9800099']
+										}
+									}
+								]
+							},
+							{
+								position: 1,
+								format: '12" Vinyl',
+								title: 'Side A/B',
+								'track-count': 1,
+								tracks: [
+									{
+										id: TRACK1_MBID,
+										position: 1,
+										number: 'A1',
+										title: 'Wildlife Analysis',
+										length: 77000,
+										recording: {
+											id: REC_MBID,
+											title: 'Wildlife Analysis',
+											isrcs: ['GBBPW9800012']
+										}
+									}
+								]
+							}
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+		});
+
+		try {
+			const res = await lookupMusicBrainz({ type: 'release', mbid: REL_MBID });
+			expect(res.type).toBe('release');
+			expect(res.mbid).toBe(REL_MBID);
+			expect(res.release_group_mbid).toBe(RG_MBID);
+			expect(res.releases?.[0]?.track_count).toBe(2);
+			expect(res.releases?.[0]?.format).toBe('2x12" Vinyl');
+			expect(res.media).toHaveLength(2);
+			// Sorted by disc position
+			expect(res.media?.[0]).toMatchObject({
+				position: 1,
+				format: '12" Vinyl',
+				title: 'Side A/B',
+				track_count: 1
+			});
+			expect(res.media?.[0]?.tracks[0]).toEqual({
+				position: 1,
+				number: 'A1',
+				title: 'Wildlife Analysis',
+				artist: 'Boards of Canada',
+				artists: [{ name: 'Boards of Canada', mbid: ARTIST_MBID }],
+				duration_ms: 77000,
+				recording_mbid: REC_MBID,
+				track_mbid: TRACK1_MBID,
+				isrc: 'GBBPW9800012'
+			});
+			expect(res.media?.[1]?.tracks[0]).toEqual({
+				position: 1,
+				number: 'C1',
+				title: 'Guest Collab',
+				artist: 'Guest Artist',
+				artists: [{ name: 'Guest Artist', mbid: GUEST_MBID }],
+				duration_ms: 210000,
+				recording_mbid: REC2_MBID,
+				track_mbid: TRACK2_MBID,
+				isrc: 'GBBPW9800099'
+			});
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
 });

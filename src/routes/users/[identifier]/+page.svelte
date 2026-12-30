@@ -14,6 +14,7 @@
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
+	import { formatAlbumBatchSummary } from '#lib/album-batch';
 	import { albumHref, artistHref, formatUtcTimestamp, trackHref } from '#lib/entity-urls';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import { formatScrobbleSource } from '#lib/format-source';
@@ -94,6 +95,18 @@
 		closeManualScrobble();
 		const msg = `Logged ${payload.trackName} by ${payload.artistName}.`;
 		spinActionStatus = { text: msg, isError: false };
+		await invalidateAll();
+	}
+
+	async function handleAlbumScrobblesRecorded(payload: {
+		recorded: number;
+		duplicates: number;
+		albumName?: string;
+	}) {
+		closeManualScrobble();
+		const msg = formatAlbumBatchSummary(payload.recorded, payload.duplicates, payload.albumName);
+		spinActionStatus = { text: msg, isError: false };
+		announceAssertive(msg);
 		await invalidateAll();
 	}
 
@@ -311,7 +324,8 @@
 	}
 
 	function buildActionHref(
-		actionName: 'addScrobble' | 'toggleLove' | 'deleteScrobble' | 'editScrobble'
+		actionName:
+			'addScrobble' | 'addAlbumScrobbles' | 'toggleLove' | 'deleteScrobble' | 'editScrobble'
 	): string {
 		const parts: string[] = [];
 		if (data.period !== '7d' || page.url.searchParams.has('period')) {
@@ -1444,7 +1458,7 @@
 				variant="box"
 				class="mb-4"
 			/>
-		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble' && !(form.action === 'editScrobble' && editingId)}
+		{:else if form && 'error' in form && form.error && form.action !== 'addScrobble' && form.action !== 'addAlbumScrobbles' && !(form.action === 'editScrobble' && editingId)}
 			<div
 				role="alert"
 				class="fs-meta mb-4 rounded-xl border border-[var(--fs-danger)]/50 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-danger)]"
@@ -2216,6 +2230,7 @@
 	<ManualScrobbleModal
 		open={isManualScrobbleOpen}
 		actionHref={buildActionHref('addScrobble')}
+		albumActionHref={buildActionHref('addAlbumScrobbles')}
 		defaultVisibility={data.defaultVisibility ?? 'public'}
 		triggerEl={manualScrobbleTriggerEl}
 		serverError={manualFormError}
@@ -2223,5 +2238,6 @@
 		serverValues={manualFormValues}
 		onclose={closeManualScrobble}
 		onrecorded={handleManualScrobbleRecorded}
+		onalbumrecorded={handleAlbumScrobblesRecorded}
 	/>
 {/if}
