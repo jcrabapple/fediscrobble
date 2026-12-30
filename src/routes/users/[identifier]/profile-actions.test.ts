@@ -5,6 +5,7 @@ import { db } from '#lib/server/db';
 import {
 	actors,
 	apFollows,
+	editRules,
 	localAccounts,
 	releases,
 	scrobbles,
@@ -960,6 +961,119 @@ describe('Inline single-scrobble editScrobble form action', () => {
 			locals: editOwnerLocals
 		});
 		expect(profileAfterClear.stats.topAlbums).toHaveLength(0);
+	});
+
+	it('updates MBID/ISRC/albumArtist fields, applies edits to matching listens, remembers exact rules, and rejects invalid IDs', async () => {
+		const ts1 = new Date('2026-04-05T10:00:00.000Z');
+		const ts2 = new Date('2026-04-05T11:00:00.000Z');
+		const rec1 = await recordScrobble(editActorId, {
+			trackName: 'Paranoid Androd',
+			artistName: 'Radiohed',
+			albumName: 'OK Compter',
+			listenedAt: ts1,
+			source: 'navidrome',
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		const rec2 = await recordScrobble(editActorId, {
+			trackName: 'Paranoid Androd',
+			artistName: 'Radiohed',
+			albumName: 'OK Compter',
+			listenedAt: ts2,
+			source: 'navidrome',
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(rec1.scrobbleId).toBeTruthy();
+		expect(rec2.scrobbleId).toBeTruthy();
+
+		// Invalid Recording MBID returns 400 and preserves original row
+		const badMbid = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec1.scrobbleId!,
+				trackName: 'Paranoid Android',
+				artistName: 'Radiohead',
+				albumName: 'OK Computer',
+				recordingMbid: 'not-a-uuid'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+		expect(isActionFailure(badMbid)).toBe(true);
+		if (isActionFailure(badMbid)) {
+			expect(badMbid.status).toBe(400);
+		}
+
+		const recordingMbid = '9f9b3a12-4c8d-4e2a-9b1c-7d6e5f4a3b2c';
+		const releaseMbid = 'b1d2c3e4-5f6a-7b8c-9d0e-1f2a3b4c5d6e';
+		const isrc = 'GBAYE9701164';
+
+		const res = await usersProfileActions.editScrobble({
+			params: { identifier: 'editowner' },
+			request: makeFormRequest({
+				scrobbleId: rec1.scrobbleId!,
+				trackName: 'Paranoid Android',
+				artistName: 'Radiohead',
+				albumName: 'OK Computer',
+				albumArtist: 'Radiohead',
+				recordingMbid,
+				releaseMbid,
+				isrc,
+				applyToMatching: 'on',
+				rememberRule: 'on'
+			}),
+			locals: editOwnerLocals
+		} as Parameters<typeof usersProfileActions.editScrobble>[0]);
+
+		expect(isActionFailure(res)).toBe(false);
+		expect(res).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: rec1.scrobbleId!,
+			trackName: 'Paranoid Android',
+			artistName: 'Radiohead',
+			albumName: 'OK Computer',
+			bulkUpdated: 1
+		});
+		expect((res as { ruleId?: string | null }).ruleId).toBeTruthy();
+
+		// Both matching scrobbles should now have updated metadata, MBIDs, ISRC, and preserved timestamps
+		const [row1] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec1.scrobbleId!));
+		const [row2] = await db.select().from(scrobbles).where(eq(scrobbles.id, rec2.scrobbleId!));
+		for (const [row, expectedTs] of [
+			[row1, ts1],
+			[row2, ts2]
+		] as const) {
+			expect(row.trackName).toBe('Paranoid Android');
+			expect(row.artistName).toBe('Radiohead');
+			expect(row.albumName).toBe('OK Computer');
+			expect(row.albumArtist).toBe('Radiohead');
+			expect(row.recordingMbid).toBe(recordingMbid);
+			expect(row.isrc).toBe(isrc);
+			expect(row.listenedAt.getTime()).toBe(expectedTs.getTime());
+			expect(row.releaseId).toBeTruthy();
+		}
+
+		// Verify release MBID was stored on the release row
+		const [relRow] = await db.select().from(releases).where(eq(releases.id, row1.releaseId!));
+		expect(relRow?.mbid).toBe(releaseMbid);
+
+		// Verify remembered exact edit rule was saved
+		const rules = await db.select().from(editRules).where(eq(editRules.actorId, editActorId));
+		expect(
+			rules.some(
+				(r) =>
+					r.kind === 'exact' &&
+					r.matchArtist === 'radiohed' &&
+					r.matchTrack === 'paranoid androd' &&
+					r.replaceArtist === 'Radiohead' &&
+					r.replaceTrack === 'Paranoid Android' &&
+					r.replaceAlbum === 'OK Computer' &&
+					r.replaceAlbumArtist === 'Radiohead'
+			)
+		).toBe(true);
 	});
 });
 

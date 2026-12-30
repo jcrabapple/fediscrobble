@@ -3,10 +3,12 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Actions, PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
+import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
 import {
+	bulkEditScrobbles,
 	getActorCalendarMonths,
 	getProfileStats,
 	parseStatsPeriod,
@@ -577,6 +579,14 @@ export async function _editScrobbleAction(args: {
 	const trackName = formStr(formData, 'trackName');
 	const artistName = formStr(formData, 'artistName');
 	const albumName = formStr(formData, 'albumName');
+	const albumArtist = formStr(formData, 'albumArtist');
+	const recordingMbid = formStr(formData, 'recordingMbid');
+	const releaseMbid = formStr(formData, 'releaseMbid');
+	const isrc = formStr(formData, 'isrc');
+	const rememberRule =
+		formData.get('rememberRule') === 'on' || formData.get('rememberRule') === '1';
+	const applyToMatching =
+		formData.get('applyToMatching') === 'on' || formData.get('applyToMatching') === '1';
 
 	if (!scrobbleId) {
 		return fail(400, {
@@ -589,10 +599,24 @@ export async function _editScrobbleAction(args: {
 		});
 	}
 
+	const [original] = await db
+		.select({
+			artistName: scrobbles.artistName,
+			trackName: scrobbles.trackName,
+			albumName: scrobbles.albumName
+		})
+		.from(scrobbles)
+		.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, auth.actorId)))
+		.limit(1);
+
 	const result = updateScrobbleMetadata(auth.actorId, scrobbleId, {
 		trackName,
 		artistName,
-		albumName
+		albumName,
+		...(albumArtist ? { albumArtist } : {}),
+		...(recordingMbid ? { recordingMbid } : {}),
+		...(releaseMbid ? { releaseMbid } : {}),
+		...(isrc ? { isrc } : {})
 	});
 
 	if (result.status === 'invalid') {
@@ -622,13 +646,75 @@ export async function _editScrobbleAction(args: {
 		});
 	}
 
+	let bulkUpdated = 0;
+	let ruleId: string | null = null;
+	try {
+		if (applyToMatching && original) {
+			const bulk = bulkEditScrobbles(auth.actorId, {
+				match: {
+					artist: original.artistName,
+					track: original.trackName,
+					album: original.albumName || undefined
+				},
+				update: {
+					artist: artistName,
+					track: trackName,
+					album: albumName,
+					...(albumArtist ? { albumArtist } : {}),
+					...(recordingMbid ? { recordingMbid } : {}),
+					...(releaseMbid ? { releaseMbid } : {}),
+					...(isrc ? { isrc } : {})
+				},
+				rememberRule
+			});
+			if (bulk.status === 'invalid') {
+				return fail(400, {
+					action: 'editScrobble' as const,
+					error: bulk.error,
+					scrobbleId,
+					trackName,
+					artistName,
+					albumName
+				});
+			}
+			bulkUpdated = bulk.updated;
+			ruleId = bulk.ruleId;
+		} else if (rememberRule && original) {
+			const rule = upsertRememberedExactRule({
+				actorId: auth.actorId,
+				matchArtist: original.artistName,
+				matchTrack: original.trackName,
+				matchAlbum: original.albumName || null,
+				replaceArtist: artistName,
+				replaceTrack: trackName,
+				replaceAlbum: albumName,
+				replaceAlbumArtist: albumArtist || null
+			});
+			ruleId = rule.id;
+		}
+	} catch (err) {
+		if (err instanceof EditRuleError) {
+			return fail(err.status, {
+				action: 'editScrobble' as const,
+				error: err.message,
+				scrobbleId,
+				trackName,
+				artistName,
+				albumName
+			});
+		}
+		throw err;
+	}
+
 	return {
 		action: 'editScrobble' as const,
 		ok: true as const,
 		scrobbleId: result.scrobble.id,
 		trackName: result.scrobble.trackName,
 		artistName: result.scrobble.artistName,
-		albumName: result.scrobble.albumName
+		albumName: result.scrobble.albumName,
+		bulkUpdated,
+		ruleId
 	};
 }
 
