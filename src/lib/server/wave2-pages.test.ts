@@ -10,6 +10,7 @@ import { load as loadTagsPage } from '../../routes/tags/+page.server';
 import { load as loadTagDetailPage } from '../../routes/tag/[tag]/+page.server';
 import { load as loadUserTagsPage } from '../../routes/users/[identifier]/tags/+page.server';
 import { load as loadReportsPage } from '../../routes/users/[identifier]/reports/+page.server';
+import { load as loadYearReportPage } from '../../routes/users/[identifier]/reports/[year]/+page.server';
 
 let actorId: string;
 let locals: App.Locals;
@@ -262,5 +263,61 @@ describe('Wave 2 pages and chart deltas', () => {
 		expect(result.report.hour_of_day).toHaveLength(24);
 		expect(result.report.day_of_week).toHaveLength(7);
 		expect(result.report.top_artists.length).toBeGreaterThanOrEqual(1);
+	});
+
+	it('returns period navigation metadata and latestActive target for reports and year-in-review routes', async () => {
+		const weekData = (await loadReportsPage({
+			params: { identifier: 'pagesactor' },
+			url: new URL(
+				'https://fediscrobble.app/users/pagesactor/reports?period=week&ref=2025-W01&tz_offset=-480'
+			),
+			request: new Request(
+				'https://fediscrobble.app/users/pagesactor/reports?period=week&ref=2025-W01&tz_offset=-480'
+			),
+			locals: { user: null }
+		} as Parameters<typeof loadReportsPage>[0])) as {
+			navigation: {
+				prevRef: string;
+				nextRef: string | null;
+				isCurrentPeriod: boolean;
+			};
+			latestActive: { period: string; ref: string } | null;
+			hasExplicitTzOffset: boolean;
+			isYearInReviewRoute: boolean;
+			report: { tz_offset_minutes: number };
+		};
+
+		expect(weekData.navigation.prevRef).toBe('2024-W52');
+		expect(weekData.navigation.nextRef).toBe('2025-W02');
+		expect(weekData.navigation.isCurrentPeriod).toBe(false);
+		expect(weekData.latestActive).not.toBeNull();
+		expect(weekData.hasExplicitTzOffset).toBe(true);
+		expect(weekData.isYearInReviewRoute).toBe(false);
+		expect(weekData.report.tz_offset_minutes).toBe(-480);
+
+		const yearData = (await loadYearReportPage({
+			params: { identifier: 'pagesactor', year: '2025' },
+			url: new URL('https://fediscrobble.app/users/pagesactor/reports/2025?tz_offset=60'),
+			request: new Request('https://fediscrobble.app/users/pagesactor/reports/2025?tz_offset=60'),
+			locals: { user: null }
+		} as Parameters<typeof loadYearReportPage>[0])) as {
+			navigation: {
+				prevRef: string;
+				nextRef: string | null;
+				isCurrentPeriod: boolean;
+			};
+			hasExplicitTzOffset: boolean;
+			isYearInReviewRoute: boolean;
+			report: { period: string; ref: string; tz_offset_minutes: number };
+		};
+
+		expect(yearData.report.period).toBe('year');
+		expect(yearData.report.ref).toBe('2025');
+		expect(yearData.report.tz_offset_minutes).toBe(60);
+		expect(yearData.navigation.prevRef).toBe('2024');
+		expect(yearData.navigation.nextRef).toBe('2026');
+		expect(yearData.navigation.isCurrentPeriod).toBe(false);
+		expect(yearData.hasExplicitTzOffset).toBe(true);
+		expect(yearData.isYearInReviewRoute).toBe(true);
 	});
 });

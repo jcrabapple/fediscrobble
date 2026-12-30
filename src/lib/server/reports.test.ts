@@ -531,6 +531,16 @@ describe('random picker, obsessions and neighbors', () => {
 		expect(recArtists).toContain('Delta');
 		expect(recArtists).not.toContain('HiddenOnly');
 
+		const deltaRec = result.recommendations.find((r) => r.artist === 'Delta');
+		expect(deltaRec?.neighbor_handles).toEqual(['@rep_neighbor@fediscrobble.app']);
+		expect(deltaRec?.neighbor_refs).toEqual([
+			{
+				handle: '@rep_neighbor@fediscrobble.app',
+				username: 'rep_neighbor',
+				display_name: 'Report Neighbor'
+			}
+		]);
+
 		const neighborsRes = await neighborsApi({
 			params: { handle: 'rep_main' },
 			request: new Request('https://fediscrobble.app/api/v1/actors/rep_main/neighbors?period=all'),
@@ -538,8 +548,24 @@ describe('random picker, obsessions and neighbors', () => {
 			locals: { user: null }
 		} as Parameters<typeof neighborsApi>[0]);
 		expect(neighborsRes.status).toBe(200);
-		const body = (await neighborsRes.json()) as { neighbors: Array<{ handle: string }> };
+		const body = (await neighborsRes.json()) as {
+			neighbors: Array<{ handle: string }>;
+			recommendations: Array<{
+				artist: string;
+				neighbor_handles: string[];
+				neighbor_refs: Array<{ handle: string; username: string | null; display_name: string }>;
+			}>;
+		};
 		expect(body.neighbors.some((n) => n.handle === '@rep_hidden@fediscrobble.app')).toBe(false);
+		const apiDeltaRec = body.recommendations.find((r) => r.artist === 'Delta');
+		expect(apiDeltaRec?.neighbor_handles).toEqual(['@rep_neighbor@fediscrobble.app']);
+		expect(apiDeltaRec?.neighbor_refs).toEqual([
+			{
+				handle: '@rep_neighbor@fediscrobble.app',
+				username: 'rep_neighbor',
+				display_name: 'Report Neighbor'
+			}
+		]);
 
 		// Mobile friends endpoint wraps getFriendsFeed with no-store
 		const friendsRes = await friendsApi({
