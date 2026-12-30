@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
 import { mirrors, scrobbles } from '#lib/server/db/schema';
+import { isAtProtoOAuthEnabled } from '#lib/server/atproto-oauth';
 import { getPublicOrigin } from '#lib/server/federation';
 import { parseAccountPrefs } from '#lib/server/scheduler';
 import {
@@ -46,9 +47,17 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	const prefs = parseAccountPrefs(account.prefsJson);
 	const publicOrigin = getPublicOrigin(url.origin);
+	const atprotoOAuthEnabled = isAtProtoOAuthEnabled(publicOrigin);
+	const atprotoHasOAuth = Boolean(
+		mirrorRow &&
+		mirrorRow.authMode === 'oauth' &&
+		mirrorRow.oauthAccessTokenEnc &&
+		mirrorRow.oauthDpopKeyEnc
+	);
 
 	return {
 		publicOrigin,
+		atprotoOAuthEnabled,
 		account: {
 			actorId: actor.id,
 			username: account.username,
@@ -71,6 +80,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					handle: mirrorRow.handle,
 					did: mirrorRow.did,
 					pdsUrl: mirrorRow.pdsUrl,
+					authMode: atprotoHasOAuth ? ('oauth' as const) : ('app_password' as const),
+					hasOAuthSession: atprotoHasOAuth,
 					hasAppPassword: Boolean(mirrorRow.credentialsEnc),
 					syncOutbound: mirrorRow.syncOutbound,
 					syncInbound: mirrorRow.syncInbound,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
+import { discoverAtProtoOAuthServer, dpopFetch, refreshAtProtoOAuthToken } from './atproto-oauth';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
 import { actors, apFollows, localAccounts, mirrors, scrobbles } from './db/schema';
@@ -440,6 +441,180 @@ async function getOrCreateAtProtoSession(
 	return { accessJwt: session.accessJwt, did: session.did };
 }
 
+type AtProtoMirrorRow = typeof mirrors.$inferSelect;
+
+function hasOAuthOutboundCredentials(mirror: AtProtoMirrorRow): boolean {
+	return (
+		mirror.authMode === 'oauth' &&
+		Boolean(mirror.oauthAccessTokenEnc) &&
+		Boolean(mirror.oauthDpopKeyEnc) &&
+		Boolean(mirror.did)
+	);
+}
+
+function canAuthenticateOutbound(mirror: AtProtoMirrorRow): boolean {
+	return hasOAuthOutboundCredentials(mirror) || Boolean(mirror.credentialsEnc);
+}
+
+async function createOutboundAtProtoClient(
+	actorId: string,
+	mirror: AtProtoMirrorRow
+): Promise<{
+	postXrpc: (
+		xrpcMethod: string,
+		buildBody: (repoDid: string) => Record<string, unknown>
+	) => Promise<Response>;
+} | null> {
+	const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
+
+	if (hasOAuthOutboundCredentials(mirror)) {
+		let accessToken = decryptMirrorSecret(mirror.oauthAccessTokenEnc!);
+		const dpopKeyJwk = decryptMirrorSecret(mirror.oauthDpopKeyEnc!);
+		let refreshToken = mirror.oauthRefreshTokenEnc
+			? decryptMirrorSecret(mirror.oauthRefreshTokenEnc)
+			: '';
+		let tokenEndpoint = mirror.oauthTokenEndpoint || '';
+		let dpopNonce = mirror.oauthDpopNonce || '';
+		let expiresAtMs = mirror.oauthTokenExpiresAt?.getTime() ?? 0;
+
+		if (!accessToken || !dpopKeyJwk) {
+			if (!mirror.credentialsEnc) return null;
+		} else {
+			const refreshOAuthSession = async (): Promise<boolean> => {
+				if (!refreshToken) return false;
+				if (!tokenEndpoint) {
+					const server = await discoverAtProtoOAuthServer(mirror.pdsUrl);
+					tokenEndpoint = server.tokenEndpoint;
+				}
+				const clientId = `${getPublicOrigin()}/oauth-client-metadata.json`;
+				const refreshed = await refreshAtProtoOAuthToken({
+					refreshToken,
+					dpopKeyJwk,
+					tokenEndpoint,
+					clientId
+				});
+				accessToken = refreshed.accessToken;
+				refreshToken = refreshed.refreshToken;
+				expiresAtMs = refreshed.expiresAt.getTime();
+				await db
+					.update(mirrors)
+					.set({
+						oauthAccessTokenEnc: encryptMirrorSecret(accessToken),
+						oauthRefreshTokenEnc: refreshToken ? encryptMirrorSecret(refreshToken) : null,
+						oauthTokenEndpoint: tokenEndpoint,
+						oauthTokenExpiresAt: refreshed.expiresAt
+					})
+					.where(eq(mirrors.id, mirror.id));
+				return true;
+			};
+
+			const persistPdsNonce = async (nextNonce: string) => {
+				if (nextNonce && nextNonce !== dpopNonce) {
+					dpopNonce = nextNonce;
+					await db
+						.update(mirrors)
+						.set({ oauthDpopNonce: nextNonce })
+						.where(eq(mirrors.id, mirror.id));
+				}
+			};
+
+			return {
+				postXrpc: async (xrpcMethod, buildBody) => {
+					if (expiresAtMs > 0 && expiresAtMs <= Date.now() + 30_000 && refreshToken) {
+						await refreshOAuthSession();
+					}
+
+					const endpointUrl = `${safeOrigin}/xrpc/${xrpcMethod}`;
+					const bodyJson = JSON.stringify(buildBody(mirror.did));
+
+					let result = await dpopFetch(endpointUrl, {
+						method: 'POST',
+						privateJwkJson: dpopKeyJwk,
+						accessToken,
+						dpopNonce,
+						headers: { 'Content-Type': 'application/json' },
+						body: bodyJson,
+						signal: AbortSignal.timeout(10000)
+					});
+					await persistPdsNonce(result.dpopNonce);
+
+					if ((await isExpiredTokenResponse(result.response)) && refreshToken) {
+						await result.response.body?.cancel().catch(() => {});
+						const refreshed = await refreshOAuthSession();
+						if (refreshed) {
+							result = await dpopFetch(endpointUrl, {
+								method: 'POST',
+								privateJwkJson: dpopKeyJwk,
+								accessToken,
+								dpopNonce,
+								headers: { 'Content-Type': 'application/json' },
+								body: bodyJson,
+								signal: AbortSignal.timeout(10000)
+							});
+							await persistPdsNonce(result.dpopNonce);
+						}
+					}
+
+					return result.response;
+				}
+			};
+		}
+	}
+
+	if (!mirror.credentialsEnc) return null;
+	const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
+	if (!appPassword) return null;
+
+	const identifier = mirror.handle || mirror.did;
+	let session = await getOrCreateAtProtoSession(actorId, mirror.pdsUrl, identifier, appPassword);
+
+	return {
+		postXrpc: async (xrpcMethod, buildBody) => {
+			const endpointUrl = `${safeOrigin}/xrpc/${xrpcMethod}`;
+			let res = await safePublicFetch(
+				endpointUrl,
+				{
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${session.accessJwt}`,
+						'Content-Type': 'application/json',
+						'User-Agent': 'FediScrobble/0.4.0'
+					},
+					body: JSON.stringify(buildBody(session.did)),
+					signal: AbortSignal.timeout(10000)
+				},
+				0
+			);
+
+			if (await isExpiredTokenResponse(res)) {
+				session = await getOrCreateAtProtoSession(
+					actorId,
+					mirror.pdsUrl,
+					identifier,
+					appPassword,
+					true
+				);
+				res = await safePublicFetch(
+					endpointUrl,
+					{
+						method: 'POST',
+						headers: {
+							Authorization: `Bearer ${session.accessJwt}`,
+							'Content-Type': 'application/json',
+							'User-Agent': 'FediScrobble/0.4.0'
+						},
+						body: JSON.stringify(buildBody(session.did)),
+						signal: AbortSignal.timeout(10000)
+					},
+					0
+				);
+			}
+
+			return res;
+		}
+	};
+}
+
 export async function mirrorScrobbleToAtProto(
 	payload: FederatedScrobblePayload & { source: string }
 ): Promise<void> {
@@ -458,68 +633,18 @@ export async function mirrorScrobbleToAtProto(
 		)
 		.limit(1);
 
-	if (!mirror || !mirror.pdsUrl || !mirror.did || !mirror.credentialsEnc) return;
+	if (!mirror || !mirror.pdsUrl || !mirror.did || !canAuthenticateOutbound(mirror)) return;
 
 	try {
-		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
-		if (!appPassword) return;
+		const client = await createOutboundAtProtoClient(payload.actorId, mirror);
+		if (!client) return;
 
-		const identifier = mirror.handle || mirror.did;
-		let session = await getOrCreateAtProtoSession(
-			payload.actorId,
-			mirror.pdsUrl,
-			identifier,
-			appPassword
-		);
 		const record = scrobbleToTealPlayRecord(payload);
-		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
-
-		let res = await safePublicFetch(
-			`${safeOrigin}/xrpc/com.atproto.repo.createRecord`,
-			{
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${session.accessJwt}`,
-					'Content-Type': 'application/json',
-					'User-Agent': 'FediScrobble/0.4.0'
-				},
-				body: JSON.stringify({
-					repo: session.did,
-					collection: TEAL_PLAY_COLLECTION,
-					record
-				}),
-				signal: AbortSignal.timeout(10000)
-			},
-			0
-		);
-
-		if (await isExpiredTokenResponse(res)) {
-			session = await getOrCreateAtProtoSession(
-				payload.actorId,
-				mirror.pdsUrl,
-				identifier,
-				appPassword,
-				true
-			);
-			res = await safePublicFetch(
-				`${safeOrigin}/xrpc/com.atproto.repo.createRecord`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${session.accessJwt}`,
-						'Content-Type': 'application/json',
-						'User-Agent': 'FediScrobble/0.4.0'
-					},
-					body: JSON.stringify({
-						repo: session.did,
-						collection: TEAL_PLAY_COLLECTION,
-						record
-					}),
-					signal: AbortSignal.timeout(10000)
-				},
-				0
-			);
-		}
+		const res = await client.postXrpc('com.atproto.repo.createRecord', (repoDid) => ({
+			repo: repoDid,
+			collection: TEAL_PLAY_COLLECTION,
+			record
+		}));
 
 		if (!res.ok) {
 			throw new Error(`createRecord HTTP ${res.status}`);
@@ -577,19 +702,11 @@ export async function updateAtProtoPlayRecord(payload: FederatedScrobblePayload)
 		)
 		.limit(1);
 
-	if (!mirror || !mirror.pdsUrl || !mirror.credentialsEnc) return;
+	if (!mirror || !mirror.pdsUrl || !canAuthenticateOutbound(mirror)) return;
 
 	try {
-		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
-		if (!appPassword) return;
-		const identifier = mirror.handle || mirror.did;
-		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
-		let session = await getOrCreateAtProtoSession(
-			payload.actorId,
-			mirror.pdsUrl,
-			identifier,
-			appPassword
-		);
+		const client = await createOutboundAtProtoClient(payload.actorId, mirror);
+		if (!client) return;
 
 		for (const uri of uris) {
 			const parts = parseAtProtoUriParts(uri);
@@ -599,56 +716,13 @@ export async function updateAtProtoPlayRecord(payload: FederatedScrobblePayload)
 					? TEAL_ALPHA_PLAY_COLLECTION
 					: TEAL_PLAY_COLLECTION;
 			const record = scrobbleToTealPlayRecord(payload, undefined, collection);
-			const body = JSON.stringify({
-				repo: session.did,
+
+			const res = await client.postXrpc('com.atproto.repo.putRecord', (repoDid) => ({
+				repo: repoDid,
 				collection: parts.collection,
 				rkey: parts.rkey,
 				record
-			});
-
-			let res = await safePublicFetch(
-				`${safeOrigin}/xrpc/com.atproto.repo.putRecord`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${session.accessJwt}`,
-						'Content-Type': 'application/json',
-						'User-Agent': 'FediScrobble/0.4.0'
-					},
-					body,
-					signal: AbortSignal.timeout(10000)
-				},
-				0
-			);
-
-			if (await isExpiredTokenResponse(res)) {
-				session = await getOrCreateAtProtoSession(
-					payload.actorId,
-					mirror.pdsUrl,
-					identifier,
-					appPassword,
-					true
-				);
-				res = await safePublicFetch(
-					`${safeOrigin}/xrpc/com.atproto.repo.putRecord`,
-					{
-						method: 'POST',
-						headers: {
-							Authorization: `Bearer ${session.accessJwt}`,
-							'Content-Type': 'application/json',
-							'User-Agent': 'FediScrobble/0.4.0'
-						},
-						body: JSON.stringify({
-							repo: session.did,
-							collection: parts.collection,
-							rkey: parts.rkey,
-							record
-						}),
-						signal: AbortSignal.timeout(10000)
-					},
-					0
-				);
-			}
+			}));
 
 			if (!res.ok) {
 				throw new Error(`putRecord HTTP ${res.status}`);
@@ -690,66 +764,21 @@ export async function deleteAtProtoPlayRecord(
 		)
 		.limit(1);
 
-	if (!mirror || !mirror.pdsUrl || !mirror.credentialsEnc) return;
+	if (!mirror || !mirror.pdsUrl || !canAuthenticateOutbound(mirror)) return;
 
 	try {
-		const appPassword = decryptMirrorSecret(mirror.credentialsEnc);
-		if (!appPassword) return;
-		const identifier = mirror.handle || mirror.did;
-		const safeOrigin = assertPublicHttpUrl(mirror.pdsUrl, 'PDS URL').origin;
-		let session = await getOrCreateAtProtoSession(actorId, mirror.pdsUrl, identifier, appPassword);
+		const client = await createOutboundAtProtoClient(actorId, mirror);
+		if (!client) return;
 
 		for (const uri of uris) {
 			const parts = parseAtProtoUriParts(uri);
 			if (!parts) continue;
-			const body = JSON.stringify({
-				repo: session.did,
+
+			const res = await client.postXrpc('com.atproto.repo.deleteRecord', (repoDid) => ({
+				repo: repoDid,
 				collection: parts.collection,
 				rkey: parts.rkey
-			});
-
-			let res = await safePublicFetch(
-				`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
-				{
-					method: 'POST',
-					headers: {
-						Authorization: `Bearer ${session.accessJwt}`,
-						'Content-Type': 'application/json',
-						'User-Agent': 'FediScrobble/0.4.0'
-					},
-					body,
-					signal: AbortSignal.timeout(10000)
-				},
-				0
-			);
-
-			if (await isExpiredTokenResponse(res)) {
-				session = await getOrCreateAtProtoSession(
-					actorId,
-					mirror.pdsUrl,
-					identifier,
-					appPassword,
-					true
-				);
-				res = await safePublicFetch(
-					`${safeOrigin}/xrpc/com.atproto.repo.deleteRecord`,
-					{
-						method: 'POST',
-						headers: {
-							Authorization: `Bearer ${session.accessJwt}`,
-							'Content-Type': 'application/json',
-							'User-Agent': 'FediScrobble/0.4.0'
-						},
-						body: JSON.stringify({
-							repo: session.did,
-							collection: parts.collection,
-							rkey: parts.rkey
-						}),
-						signal: AbortSignal.timeout(10000)
-					},
-					0
-				);
-			}
+			}));
 
 			if (!res.ok) {
 				throw new Error(`deleteRecord HTTP ${res.status}`);
