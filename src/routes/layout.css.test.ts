@@ -341,3 +341,121 @@ describe('layout.css inline link styling (.fs-link)', () => {
 		expect(layoutSource).toContain('fs-btn-primary min-h-11 whitespace-nowrap');
 	});
 });
+
+describe('layout.css secondary button and pill tokens (.fs-btn-secondary, .fs-pill)', () => {
+	it('defines .fs-btn-secondary with raised surface, visible border, link safety, states, and forced-colors support', () => {
+		const restingBlock = layoutCss.match(/\.fs-btn-secondary\s*\{([\s\S]*?)\}/);
+		expect(restingBlock?.[1]).toContain('display: inline-flex;');
+		expect(restingBlock?.[1]).toContain('align-items: center;');
+		expect(restingBlock?.[1]).toContain('justify-content: center;');
+		expect(restingBlock?.[1]).toContain('border: 1px solid var(--fs-control-border);');
+		expect(restingBlock?.[1]).toContain('background-color: var(--fs-surface-raised);');
+		expect(restingBlock?.[1]).toContain('color: var(--fs-ink);');
+		expect(restingBlock?.[1]).toContain('text-decoration: none;');
+
+		const hoverBlock = layoutCss.match(
+			/\.fs-btn-secondary:hover:not\(:disabled\):not\(\[aria-disabled='true'\]\)\s*\{([\s\S]*?)\}/
+		);
+		expect(hoverBlock?.[1]).toContain('background-color: #212a3b;');
+		expect(hoverBlock?.[1]).toContain('border-color:');
+
+		const activeBlock = layoutCss.match(
+			/\.fs-btn-secondary:active:not\(:disabled\):not\(\[aria-disabled='true'\]\)\s*\{([\s\S]*?)\}/
+		);
+		expect(activeBlock?.[1]).toContain('transform: scale(0.98);');
+
+		const disabledBlock = layoutCss.match(
+			/\.fs-btn-secondary:disabled,\s*\.fs-btn-secondary\[aria-disabled='true'\]\s*\{([\s\S]*?)\}/
+		);
+		expect(disabledBlock?.[1]).toContain('opacity: 0.55;');
+		expect(disabledBlock?.[1]).toContain('cursor: not-allowed;');
+
+		const forcedColorsBlock = layoutCss.match(
+			/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/
+		);
+		expect(forcedColorsBlock?.[1]).toContain('.fs-btn-secondary');
+		expect(forcedColorsBlock?.[1]).toContain('.fs-pill');
+	});
+
+	it('defines .fs-pill with full pill radius, surface fill, visible border, and anchor/list-item hover states', () => {
+		const restingBlock = layoutCss.match(/\.fs-pill\s*\{([\s\S]*?)\}/);
+		expect(restingBlock?.[1]).toContain('display: inline-flex;');
+		expect(restingBlock?.[1]).toContain('align-items: center;');
+		expect(restingBlock?.[1]).toContain('border-radius: 9999px;');
+		expect(restingBlock?.[1]).toContain('border: 1px solid var(--fs-control-border);');
+		expect(restingBlock?.[1]).toContain('background-color: var(--fs-surface-raised);');
+		expect(restingBlock?.[1]).toContain('color: var(--fs-ink);');
+		expect(restingBlock?.[1]).toContain('text-decoration: none;');
+
+		expect(layoutCss).toMatch(/a\.fs-pill:hover,\s*li\.fs-pill:hover\s*\{/);
+		expect(layoutCss).toMatch(/a\.fs-pill:hover\s*\{[\s\S]*?color:\s*var\(--fs-accent\);/);
+		expect(layoutCss).toMatch(/li\.fs-pill a:hover\s*\{[\s\S]*?color:\s*var\(--fs-accent\);/);
+		expect(layoutCss).toMatch(/li\.fs-pill button\s*\{/);
+	});
+
+	it('meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) border contrast and SC 1.4.3 (>= 4.5:1) text contrast for .fs-btn-secondary and .fs-pill', () => {
+		const bg = parseHex(extractRootToken(layoutCss, '--fs-bg'));
+		const surface = parseHex(extractRootToken(layoutCss, '--fs-surface'));
+		const surfaceRaised = parseHex(extractRootToken(layoutCss, '--fs-surface-raised'));
+		const hoverFill = parseHex('#212a3b');
+		const controlBorder = parseHex(extractRootToken(layoutCss, '--fs-control-border'));
+		const ink = parseHex(extractRootToken(layoutCss, '--fs-ink'));
+		const muted = parseHex(extractRootToken(layoutCss, '--fs-muted'));
+		const accent = parseHex(extractRootToken(layoutCss, '--fs-accent'));
+		const panel = compositeOver(surface, 0.92, bg);
+
+		// Control boundary contrast (>= 3.0:1)
+		expect(contrastRatio(controlBorder, bg)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(controlBorder, surface)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(controlBorder, panel)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(controlBorder, surfaceRaised)).toBeGreaterThanOrEqual(3.0);
+		expect(contrastRatio(controlBorder, hoverFill)).toBeGreaterThanOrEqual(3.0);
+
+		// Text contrast (>= 4.5:1)
+		expect(contrastRatio(ink, surfaceRaised)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(ink, hoverFill)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(muted, surfaceRaised)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(muted, hoverFill)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(accent, hoverFill)).toBeGreaterThanOrEqual(4.5);
+	});
+
+	it('defines every fs-* class token referenced in src/**/*.svelte in layout.css or a component style block', () => {
+		const srcDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+		const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+		const definedInLayout = new Set(
+			Array.from(stripCssComments(layoutCss).matchAll(/\.fs-[a-z0-9-]+/g), (match) =>
+				match[0].slice(1)
+			)
+		);
+
+		const undefinedUsages: string[] = [];
+		for (const filePath of listSvelteFiles(srcDir)) {
+			const source = readFileSync(filePath, 'utf8');
+			const definedInComponent = new Set<string>();
+			for (const styleMatch of source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)) {
+				for (const selectorMatch of stripCssComments(styleMatch[1]).matchAll(/\.fs-[a-z0-9-]+/g)) {
+					definedInComponent.add(selectorMatch[0].slice(1));
+				}
+			}
+
+			const markupOnly = source
+				.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+				.replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, '')
+				.replace(/<!--[\s\S]*?-->/g, '');
+
+			const referencedTokens = new Set(
+				Array.from(markupOnly.matchAll(/(?<!-)\bfs-[a-z0-9-]+/g), (match) => match[0]).filter(
+					(token) => !token.endsWith('-')
+				)
+			);
+
+			for (const token of referencedTokens) {
+				if (!definedInLayout.has(token) && !definedInComponent.has(token)) {
+					undefinedUsages.push(`${relative(srcDir, filePath)}: .${token}`);
+				}
+			}
+		}
+
+		expect(undefinedUsages).toEqual([]);
+	});
+});
