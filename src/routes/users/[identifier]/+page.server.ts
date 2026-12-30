@@ -966,6 +966,13 @@ export async function _addAlbumScrobblesAction(args: {
 		});
 	}
 
+	if (rawTracks.length > 256_000) {
+		return fail(400, {
+			action: 'addAlbumScrobbles' as const,
+			error: 'Album batch payload is too large.'
+		});
+	}
+
 	let parsedJson: unknown;
 	try {
 		parsedJson = JSON.parse(rawTracks);
@@ -1061,6 +1068,7 @@ export async function _addAlbumScrobblesAction(args: {
 		const isrc = normalizeIsrc(parseOptionalString(rec.isrc)) ?? undefined;
 		const durationMs = parseOptionalDurationMs(rec.durationMs);
 
+		const ageMs = nowMs - listenedAt.getTime();
 		scrobbleInputs.push({
 			artistName,
 			trackName,
@@ -1074,7 +1082,9 @@ export async function _addAlbumScrobblesAction(args: {
 			artistMbids,
 			isrc,
 			source: 'manual',
-			visibility
+			visibility,
+			skipFederation: ageMs > 2 * 60 * 60 * 1000,
+			skipStream: ageMs > 15 * 60 * 1000
 		});
 	}
 

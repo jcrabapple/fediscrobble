@@ -1971,4 +1971,18 @@ describe('addAlbumScrobbles batch manual album logging action', () => {
 			duplicates: 1
 		});
 	});
+
+	it('rejects oversized album batch JSON payloads before parsing', async () => {
+		const oversizedJson = 'x'.repeat(260_000);
+		const res = await usersProfileActions.addAlbumScrobbles({
+			params: { identifier: 'webowner' },
+			request: makeFormRequest({ tracks: oversizedJson }),
+			locals: ownerLocals
+		} as Parameters<typeof usersProfileActions.addAlbumScrobbles>[0]);
+		expect(isActionFailure(res)).toBe(true);
+		if (isActionFailure(res)) {
+			expect(res.status).toBe(400);
+			expect((res.data as { error?: string } | undefined)?.error).toContain('too large');
+		}
+	});
 });

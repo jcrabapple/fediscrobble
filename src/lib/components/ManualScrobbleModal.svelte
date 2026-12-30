@@ -194,15 +194,23 @@
 		return Number.isNaN(ms) ? null : ms;
 	}
 
+	function abortPendingSearch() {
+		searchRequestSeq += 1;
+		searchAbortController?.abort();
+		searchAbortController = null;
+		searchLoading = false;
+	}
+
 	function cancelPendingAlbumRequests() {
 		if (searchDebounceTimer) {
 			clearTimeout(searchDebounceTimer);
 			searchDebounceTimer = null;
 		}
-		searchAbortController?.abort();
-		searchAbortController = null;
+		abortPendingSearch();
+		lookupRequestSeq += 1;
 		lookupAbortController?.abort();
 		lookupAbortController = null;
+		releaseLoading = false;
 	}
 
 	function resetFormFields() {
@@ -243,7 +251,7 @@
 	function getFocusableElements(container: HTMLElement): HTMLElement[] {
 		const selector = [
 			'a[href]',
-			'button:not(:disabled)',
+			'button:not(:disabled):not([tabindex="-1"])',
 			'input:not(:disabled):not([type="hidden"])',
 			'select:not(:disabled)',
 			'textarea:not(:disabled)',
@@ -282,6 +290,8 @@
 
 	function handleDialogClose() {
 		cancelPendingAlbumRequests();
+		inlineError = null;
+		isDuplicate = false;
 		if (open) {
 			onclose();
 		}
@@ -329,7 +339,7 @@
 		return rawMedia.map((disc, dIdx) => {
 			const discPos = disc.position || dIdx + 1;
 			const tracks: AlbumTrackItem[] = (disc.tracks ?? []).map((t, tIdx) => ({
-				id: `d${discPos}-t${t.position || tIdx + 1}-${t.track_mbid ?? t.recording_mbid ?? tIdx}`,
+				id: `d${discPos}-t${t.position || tIdx + 1}-${tIdx}-${t.track_mbid ?? t.recording_mbid ?? ''}`,
 				discPosition: discPos,
 				position: t.position || tIdx + 1,
 				number: t.number || String(t.position || tIdx + 1),
@@ -378,6 +388,7 @@
 			editions?: AlbumEditionOption[];
 		}
 	) {
+		abortPendingSearch();
 		lookupAbortController?.abort();
 		const controller = new AbortController();
 		lookupAbortController = controller;
@@ -392,9 +403,9 @@
 				`/api/v1/musicbrainz/lookup?type=release&mbid=${encodeURIComponent(releaseMbid)}`,
 				{ signal: controller.signal }
 			);
-			const body = (await res.json()) as MbLookupResponse;
+			const body = (await res.json().catch(() => ({}))) as Partial<MbLookupResponse>;
 			if (reqId !== lookupRequestSeq) return;
-			if (!res.ok) {
+			if (!res.ok || !body.mbid) {
 				albumError = body.error ?? 'Could not load album tracklist from MusicBrainz.';
 				return;
 			}
@@ -461,6 +472,7 @@
 		release_year?: number | null;
 		cover_url?: string | null;
 	}) {
+		abortPendingSearch();
 		lookupAbortController?.abort();
 		const controller = new AbortController();
 		lookupAbortController = controller;
@@ -469,19 +481,23 @@
 		releaseLoading = true;
 		albumError = null;
 		showSearchResults = false;
-		albumQuery = item.title;
+		if (item.title) {
+			albumQuery = item.title;
+		}
 
 		try {
 			const res = await fetch(
 				`/api/v1/musicbrainz/lookup?type=release-group&mbid=${encodeURIComponent(item.mbid)}`,
 				{ signal: controller.signal }
 			);
-			const body = (await res.json()) as MbLookupResponse;
+			const body = (await res.json().catch(() => ({}))) as Partial<MbLookupResponse>;
 			if (reqId !== lookupRequestSeq) return;
-			if (!res.ok) {
+			if (!res.ok || !body.mbid) {
 				albumError = body.error ?? 'Could not load editions for this album.';
-				releaseLoading = false;
 				return;
+			}
+			if (!albumQuery.trim() && body.title) {
+				albumQuery = body.title;
 			}
 
 			const editions = body.releases ?? [];
@@ -499,7 +515,6 @@
 				};
 				checkedTrackIds = {};
 				albumError = 'No release editions were found for this album on MusicBrainz.';
-				releaseLoading = false;
 				return;
 			}
 
@@ -517,7 +532,10 @@
 			if (err instanceof DOMException && err.name === 'AbortError') return;
 			if (reqId !== lookupRequestSeq) return;
 			albumError = 'Network error while loading album editions.';
-			releaseLoading = false;
+		} finally {
+			if (reqId === lookupRequestSeq) {
+				releaseLoading = false;
+			}
 		}
 	}
 
@@ -526,12 +544,12 @@
 			| { kind: 'url'; entityType: 'release' | 'release-group'; mbid: string; url: string }
 			| { kind: 'uuid'; mbid: string }
 	) {
+		abortPendingSearch();
 		lookupAbortController?.abort();
 		const controller = new AbortController();
 		lookupAbortController = controller;
 		const reqId = ++lookupRequestSeq;
 
-		searchLoading = false;
 		releaseLoading = true;
 		albumError = null;
 		showSearchResults = false;
@@ -553,13 +571,17 @@
 			);
 			if (reqId !== lookupRequestSeq) return;
 			if (relRes.ok) {
-				const body = (await relRes.json()) as MbLookupResponse;
+				const body = (await relRes.json().catch(() => ({}))) as Partial<MbLookupResponse>;
 				if (reqId !== lookupRequestSeq) return;
+				if (!body.mbid) {
+					albumError = 'Could not load album tracklist from MusicBrainz.';
+					return;
+				}
 				const media = mapRawMediaToGroups(body.media);
 				const singleOpt = body.releases?.[0];
 				selectedAlbum = {
-					title: body.title,
-					artist: body.artist,
+					title: body.title || 'Untitled album',
+					artist: body.artist || '',
 					artists: body.artists ?? [],
 					year: extractYearFromDate(singleOpt?.date),
 					coverUrl: body.cover_url ?? null,
@@ -568,9 +590,15 @@
 					selectedEditionMbid: body.mbid,
 					media
 				};
+				if (!albumQuery.trim() && body.title) {
+					albumQuery = body.title;
+				}
 				checkAllTracksInMedia(media);
 				albumNowMs = Date.now();
-				releaseLoading = false;
+				const totalTracks = media.reduce((sum, d) => sum + d.tracks.length, 0);
+				if (totalTracks === 0) {
+					albumError = 'This edition has no tracklist on MusicBrainz. Try another edition.';
+				}
 				return;
 			}
 
@@ -579,14 +607,17 @@
 				return;
 			}
 
-			const errBody = (await relRes.json()) as { error?: string };
+			const errBody = (await relRes.json().catch(() => ({}))) as { error?: string };
+			if (reqId !== lookupRequestSeq) return;
 			albumError = errBody.error ?? 'Could not look up that MusicBrainz ID.';
-			releaseLoading = false;
 		} catch (err) {
 			if (err instanceof DOMException && err.name === 'AbortError') return;
 			if (reqId !== lookupRequestSeq) return;
 			albumError = 'Network error while looking up MusicBrainz.';
-			releaseLoading = false;
+		} finally {
+			if (reqId === lookupRequestSeq) {
+				releaseLoading = false;
+			}
 		}
 	}
 
@@ -604,7 +635,10 @@
 				`/api/v1/musicbrainz/search?type=release-group&q=${encodeURIComponent(query)}&limit=8`,
 				{ signal: controller.signal }
 			);
-			const body = (await res.json()) as { items?: MbSearchItem[]; error?: string };
+			const body = (await res.json().catch(() => ({}))) as {
+				items?: MbSearchItem[];
+				error?: string;
+			};
 			if (reqId !== searchRequestSeq) return;
 			if (!res.ok) {
 				albumError = body.error ?? 'MusicBrainz search failed.';
@@ -648,6 +682,7 @@
 		}
 
 		if (parsed.kind === 'unsupported_url') {
+			abortPendingSearch();
 			albumError = `Paste a MusicBrainz release or release-group URL (not a ${parsed.entityType} URL).`;
 			showSearchResults = false;
 			return;
@@ -662,6 +697,7 @@
 		}
 
 		if (parsed.query.length < 2) {
+			abortPendingSearch();
 			searchResults = [];
 			showSearchResults = false;
 			searchHasRun = false;
@@ -838,6 +874,7 @@
 	}
 
 	let wasOpen = false;
+	$effect(() => () => cancelPendingAlbumRequests());
 	$effect(() => {
 		const el = dialogEl;
 		if (!el) return;
@@ -868,6 +905,8 @@
 		} else {
 			wasOpen = false;
 			cancelPendingAlbumRequests();
+			inlineError = null;
+			isDuplicate = false;
 			if (el.open) {
 				el.close();
 			} else if (previouslyFocused) {
@@ -924,6 +963,7 @@
 					id="log-mode-single-tab"
 					type="button"
 					role="tab"
+					disabled={submitting}
 					aria-selected={mode === 'single'}
 					aria-controls="log-mode-single-panel"
 					tabindex={mode === 'single' ? 0 : -1}
@@ -946,6 +986,7 @@
 					id="log-mode-album-tab"
 					type="button"
 					role="tab"
+					disabled={submitting}
 					aria-selected={mode === 'album'}
 					aria-controls="log-mode-album-panel"
 					tabindex={mode === 'album' ? 0 : -1}
@@ -1452,7 +1493,7 @@
 								{/if}
 
 								<div class="max-h-60 overflow-y-auto">
-									{#each selectedAlbum.media as disc (disc.position)}
+									{#each selectedAlbum.media as disc, dIdx (`${disc.position}-${dIdx}`)}
 										{@const discState = discSelectionState(disc)}
 										<div
 											class="sticky top-0 z-10 flex items-center justify-between border-y border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-3.5 py-2 first:border-t-0"
@@ -1549,6 +1590,7 @@
 									>
 										<button
 											type="button"
+											disabled={submitting}
 											aria-pressed={albumAnchorMode === 'finished_now'}
 											onclick={() => handleAlbumAnchorModeChange('finished_now')}
 											class="cursor-pointer rounded-md border px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors {albumAnchorMode ===
@@ -1560,6 +1602,7 @@
 										</button>
 										<button
 											type="button"
+											disabled={submitting}
 											aria-pressed={albumAnchorMode === 'started_at'}
 											onclick={() => handleAlbumAnchorModeChange('started_at')}
 											class="cursor-pointer rounded-md border px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors {albumAnchorMode ===
@@ -1571,6 +1614,7 @@
 										</button>
 										<button
 											type="button"
+											disabled={submitting}
 											aria-pressed={albumAnchorMode === 'finished_at'}
 											onclick={() => handleAlbumAnchorModeChange('finished_at')}
 											class="cursor-pointer rounded-md border px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors {albumAnchorMode ===
@@ -1649,7 +1693,7 @@
 								</button>
 							</div>
 						</form>
-					{:else if !releaseLoading && !searchLoading && !showSearchResults}
+					{:else if !selectedAlbum && !releaseLoading && !searchLoading && !showSearchResults}
 						<div
 							class="rounded-[0.625rem] border border-dashed border-[var(--fs-line)] bg-[#0d1118]/60 px-4 py-8 text-center"
 						>

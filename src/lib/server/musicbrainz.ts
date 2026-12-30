@@ -204,7 +204,7 @@ function caaThumb(
 	return normalizeArtworkUrl(`https://coverartarchive.org/${kind}/${clean}/front-250`);
 }
 
-async function fetchMusicBrainzJson<T>(url: string): Promise<T> {
+async function fetchMusicBrainzJson<T>(url: string, maxBytes = 1_048_576): Promise<T> {
 	await waitMusicBrainzRateLimit();
 	let res: Response;
 	try {
@@ -236,7 +236,11 @@ async function fetchMusicBrainzJson<T>(url: string): Promise<T> {
 		throw new MusicBrainzError(`MusicBrainz returned HTTP ${res.status}.`, 502);
 	}
 
-	return readBoundedJson<T>(res, 1_048_576);
+	try {
+		return await readBoundedJson<T>(res, maxBytes);
+	} catch {
+		throw new MusicBrainzError('MusicBrainz response was invalid or too large', 502);
+	}
 }
 
 export async function searchMusicBrainz(params: {
@@ -634,7 +638,7 @@ export async function lookupMusicBrainz(params: {
 					};
 				}>;
 			}>;
-		}>(apiUrl);
+		}>(apiUrl, 3_145_728);
 		const relMbid = normalizeMbid(rel.id) ?? targetMbid!;
 		if (!rel.title) {
 			throw new MusicBrainzError('Release not found.', 404);
@@ -645,15 +649,20 @@ export async function lookupMusicBrainz(params: {
 		const coverUrl = caaThumb('release', relMbid) ?? caaThumb('release-group', rgMbid);
 
 		const media: MusicBrainzMedium[] = [];
+		const usedDiscPositions = new Set<number>();
 		const rawMedia = Array.isArray(rel.media) ? [...rel.media] : [];
 		rawMedia.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
 		for (let mIdx = 0; mIdx < rawMedia.length; mIdx += 1) {
 			const m = rawMedia[mIdx];
-			const discPosition =
+			let discPosition =
 				typeof m.position === 'number' && Number.isFinite(m.position) && m.position > 0
 					? Math.floor(m.position)
 					: mIdx + 1;
+			while (usedDiscPositions.has(discPosition)) {
+				discPosition += 1;
+			}
+			usedDiscPositions.add(discPosition);
 			const rawTracks = Array.isArray(m.tracks) ? [...m.tracks] : [];
 			rawTracks.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
 
