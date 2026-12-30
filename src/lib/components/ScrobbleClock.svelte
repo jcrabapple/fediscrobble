@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { formatTzOffsetLabel } from '#lib/report-controls';
+
 	let {
 		hourOfDay,
 		dayOfWeek,
@@ -15,56 +17,89 @@
 	const maxDay = $derived(Math.max(1, ...dayOfWeek));
 	const total = $derived(hourOfDay.reduce((a, b) => a + b, 0));
 
-	const offsetLabel = $derived(
-		tzOffsetMinutes === 0
-			? 'UTC'
-			: `UTC${tzOffsetMinutes > 0 ? '+' : '-'}${String(Math.floor(Math.abs(tzOffsetMinutes) / 60)).padStart(2, '0')}:${String(Math.abs(tzOffsetMinutes) % 60).padStart(2, '0')}`
-	);
+	const offsetLabel = $derived(formatTzOffsetLabel(tzOffsetMinutes));
 </script>
 
 <div class="fs-panel p-6">
-	<p class="fs-meta mb-4 text-[var(--fs-muted)]">
-		{total.toLocaleString()} plays · times shown in {offsetLabel}
+	<p class="fs-meta fs-tabular mb-4 text-[var(--fs-muted)]">
+		{total.toLocaleString()}
+		{total === 1 ? 'play' : 'plays'} · times shown in {offsetLabel}
 	</p>
 
-	<div class="grid gap-6 lg:grid-cols-2">
-		<div>
+	<div class="grid gap-6 lg:grid-cols-12">
+		<div class="lg:col-span-7">
 			<h3 class="fs-meta mb-2 font-semibold">Hour of day</h3>
-			<ol class="grid grid-cols-12 gap-1" aria-label="Plays by hour of day">
-				{#each hourOfDay as count, hour (hour)}
-					<li class="flex flex-col items-center gap-1">
-						<span
-							class="block w-full rounded-t bg-[var(--fs-accent)]"
-							style={`height: ${Math.max(4, Math.round((count / maxHour) * 72))}px; opacity: ${count === 0 ? 0.18 : 0.85}`}
-							aria-hidden="true"
-						></span>
-						<span class="fs-meta fs-tabular text-[0.62rem] text-[var(--fs-muted)]">
-							{String(hour).padStart(2, '0')}
-						</span>
-						<span class="sr-only">{count} plays at {hour}:00</span>
-					</li>
-				{/each}
-			</ol>
+			<div class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] p-3 sm:p-4">
+				<ol
+					class="grid grid-cols-12 gap-y-3 md:grid-cols-[repeat(24,minmax(0,1fr))]"
+					aria-label="Plays by hour of day"
+				>
+					{#each hourOfDay as count, hour (hour)}
+						{@const hourLabel = String(hour).padStart(2, '0')}
+						{@const barHeight = Math.max(4, Math.round((count / maxHour) * 72))}
+						{@const isPeak = total > 0 && count === maxHour}
+						<li
+							class="flex min-w-0 flex-col items-center gap-1.5"
+							title={`${hourLabel}:00 · ${count} ${count === 1 ? 'play' : 'plays'}`}
+						>
+							<div
+								class="flex h-[72px] w-full items-end border-b border-[var(--fs-line)] px-[2px] pb-0.5"
+							>
+								<span
+									class="fs-activity-bar block w-full rounded-t transition-opacity"
+									data-active={isPeak ? 'true' : undefined}
+									data-empty={count === 0 ? 'true' : undefined}
+									style={`height: ${barHeight}px; background-color: ${isPeak ? 'var(--fs-accent-hover)' : 'var(--fs-accent)'}; opacity: ${count === 0 ? 0.18 : isPeak ? 1 : 0.85}`}
+									aria-hidden="true"
+								></span>
+							</div>
+							<span class="fs-meta fs-tabular text-[0.62rem] leading-none text-[var(--fs-muted)]">
+								{hourLabel}
+							</span>
+							<span class="sr-only">
+								{count}
+								{count === 1 ? 'play' : 'plays'} at {hourLabel}:00
+							</span>
+						</li>
+					{/each}
+				</ol>
+			</div>
 		</div>
 
-		<div>
+		<div class="lg:col-span-5">
 			<h3 class="fs-meta mb-2 font-semibold">Day of week</h3>
-			<ol class="space-y-2" aria-label="Plays by day of week">
-				{#each dayOfWeek as count, dow (dow)}
-					<li class="flex items-center gap-3">
-						<span class="fs-meta w-9 shrink-0 text-[var(--fs-muted)]">{dowNames[dow]}</span>
-						<span class="block h-3 flex-1 rounded bg-[var(--fs-surface-raised)]" aria-hidden="true">
+			<div class="rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] p-3 sm:p-4">
+				<ol class="space-y-2.5" aria-label="Plays by day of week">
+					{#each dayOfWeek as count, dow (dow)}
+						{@const isPeakDay = total > 0 && count === maxDay}
+						<li class="flex items-center gap-3">
 							<span
-								class="block h-3 rounded bg-[var(--fs-accent)]"
-								style={`width: ${Math.round((count / maxDay) * 100)}%`}
-							></span>
-						</span>
-						<span class="fs-meta fs-tabular w-10 shrink-0 text-right text-[var(--fs-muted)]">
-							{count}
-						</span>
-					</li>
-				{/each}
-			</ol>
+								class="fs-meta w-9 shrink-0 {isPeakDay
+									? 'font-semibold text-[var(--fs-accent)]'
+									: 'text-[var(--fs-muted)]'}"
+							>
+								{dowNames[dow]}
+							</span>
+							<span
+								class="block h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--fs-surface-raised)]"
+								aria-hidden="true"
+							>
+								<span
+									class="fs-progress-bar-fill block h-full rounded-full"
+									style={`width: ${Math.round((count / maxDay) * 100)}%; background-color: ${isPeakDay ? 'var(--fs-accent-hover)' : 'var(--fs-accent)'}`}
+								></span>
+							</span>
+							<span
+								class="fs-meta fs-tabular w-10 shrink-0 text-right {isPeakDay
+									? 'font-semibold text-[var(--fs-accent)]'
+									: 'text-[var(--fs-muted)]'}"
+							>
+								{count}
+							</span>
+						</li>
+					{/each}
+				</ol>
+			</div>
 		</div>
 	</div>
 </div>

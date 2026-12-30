@@ -529,6 +529,14 @@ export interface ReportWindow {
 	to: Date;
 }
 
+export interface ReportWindowNavigation {
+	period: ReportPeriod;
+	currentRef: string;
+	prevRef: string;
+	nextRef: string | null;
+	isCurrentPeriod: boolean;
+}
+
 function isoWeekStartUtc(year: number, week: number): Date {
 	// ISO 8601 week 1 contains the first Thursday of the year
 	const jan4 = new Date(Date.UTC(year, 0, 4));
@@ -617,6 +625,54 @@ export function parseReportWindow(
 		ref: String(year),
 		from: new Date(Date.UTC(year, 0, 1)),
 		to: new Date(Date.UTC(year + 1, 0, 1))
+	};
+}
+
+export function getReportWindowNavigation(
+	rawPeriod: string | null | undefined,
+	rawRef: string | null | undefined,
+	now: Date = new Date()
+): ReportWindowNavigation {
+	const window = parseReportWindow(rawPeriod, rawRef, now);
+	const current = parseReportWindow(window.period, null, now);
+	const isCurrentPeriod = window.ref === current.ref;
+	const canGoNext = window.from.getTime() < current.from.getTime();
+
+	if (window.period === 'week') {
+		const prevInfo = isoWeekInfo(new Date(window.from.getTime() - 7 * DAY_MS));
+		const nextInfo = isoWeekInfo(window.to);
+		return {
+			period: window.period,
+			currentRef: current.ref,
+			prevRef: `${prevInfo.year}-W${pad2(prevInfo.week)}`,
+			nextRef: canGoNext ? `${nextInfo.year}-W${pad2(nextInfo.week)}` : null,
+			isCurrentPeriod
+		};
+	}
+
+	if (window.period === 'month') {
+		const year = window.from.getUTCFullYear();
+		const month = window.from.getUTCMonth() + 1;
+		const prevDate = new Date(Date.UTC(year, month - 2, 1));
+		const nextDate = new Date(Date.UTC(year, month, 1));
+		return {
+			period: window.period,
+			currentRef: current.ref,
+			prevRef: `${prevDate.getUTCFullYear()}-${pad2(prevDate.getUTCMonth() + 1)}`,
+			nextRef: canGoNext
+				? `${nextDate.getUTCFullYear()}-${pad2(nextDate.getUTCMonth() + 1)}`
+				: null,
+			isCurrentPeriod
+		};
+	}
+
+	const year = window.from.getUTCFullYear();
+	return {
+		period: window.period,
+		currentRef: current.ref,
+		prevRef: String(year - 1),
+		nextRef: canGoNext ? String(year + 1) : null,
+		isCurrentPeriod
 	};
 }
 
