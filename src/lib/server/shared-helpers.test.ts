@@ -370,7 +370,7 @@ describe('updateAccountVisibility & web POST /api/settings/visibility', () => {
 });
 
 describe('prepareMastodonOAuthLogin & web/mobile OAuth login adapters', () => {
-	it('returns typed 400 and 502 errors and lets web call error() while mobile calls fail()', async () => {
+	it('returns typed 400 and 422 errors and lets web call error() while mobile calls fail()', async () => {
 		const invalid = await prepareMastodonOAuthLogin({
 			rawHandle: 'not-a-domain',
 			url: new URL('https://fediscrobble.app/auth/login')
@@ -424,7 +424,7 @@ describe('prepareMastodonOAuthLogin & web/mobile OAuth login adapters', () => {
 			});
 			expect(upstreamErr.ok).toBe(false);
 			if (!upstreamErr.ok) {
-				expect(upstreamErr.status).toBe(502);
+				expect(upstreamErr.status).toBe(422);
 			}
 		} finally {
 			fetchMock.mockRestore();

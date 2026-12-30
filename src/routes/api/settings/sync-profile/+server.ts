@@ -16,7 +16,7 @@ export const POST: RequestHandler = async ({ locals }) => {
 	});
 
 	if (!synced) {
-		error(502, `Could not refresh profile from ${locals.user.account.instanceDomain}`);
+		error(503, `Could not refresh profile from ${locals.user.account.instanceDomain}`);
 	}
 
 	void broadcastActorUpdate(locals.user.account.username);

@@ -85,7 +85,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			message.includes('must not include');
 		return json(
 			{ error: message },
-			{ status: isValidationErr ? 400 : 502, headers: PRIVATE_NO_STORE }
+			{ status: isValidationErr ? 400 : 503, headers: PRIVATE_NO_STORE }
 		);
 	}
 };

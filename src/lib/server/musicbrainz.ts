@@ -222,7 +222,7 @@ async function fetchMusicBrainzJson<T>(url: string, maxBytes = 1_048_576): Promi
 	} catch (err) {
 		throw new MusicBrainzError(
 			`MusicBrainz could not be reached: ${err instanceof Error ? err.message : 'network error'}`,
-			502
+			503
 		);
 	}
 
@@ -233,13 +233,13 @@ async function fetchMusicBrainzJson<T>(url: string, maxBytes = 1_048_576): Promi
 		throw new MusicBrainzError('MusicBrainz is temporarily unavailable. Try again shortly.', 503);
 	}
 	if (!res.ok) {
-		throw new MusicBrainzError(`MusicBrainz returned HTTP ${res.status}.`, 502);
+		throw new MusicBrainzError(`MusicBrainz returned HTTP ${res.status}.`, 503);
 	}
 
 	try {
 		return await readBoundedJson<T>(res, maxBytes);
 	} catch {
-		throw new MusicBrainzError('MusicBrainz response was invalid or too large', 502);
+		throw new MusicBrainzError('MusicBrainz response was invalid or too large', 503);
 	}
 }
 

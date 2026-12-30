@@ -213,36 +213,66 @@ export async function ensureOAuthApp(
 		websiteOrigin ||
 		(process.env.PUBLIC_ORIGIN?.trim() || 'https://fediscrobble.app').replace(/\/+$/, '');
 
-	const response = await safePublicFetch(
-		`https://${instanceDomain}/api/v1/apps`,
-		{
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				client_name: 'FediScrobble',
-				redirect_uris: redirectUri,
-				scopes: OAUTH_SCOPES,
-				website
-			})
-		},
-		0
-	);
-
-	if (!response.ok) {
-		const body = (await response.text()).slice(0, 300);
+	let response: Response;
+	try {
+		response = await safePublicFetch(
+			`https://${instanceDomain}/api/v1/apps`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					client_name: 'FediScrobble',
+					redirect_uris: redirectUri,
+					scopes: OAUTH_SCOPES,
+					website
+				})
+			},
+			0
+		);
+	} catch (err) {
+		if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+			throw new Error(`Timed out connecting to ${instanceDomain}. Please try again in a moment.`, {
+				cause: err
+			});
+		}
+		if (err instanceof Error && err.message.includes('Private or loopback')) {
+			throw new Error(`Logins from ${instanceDomain} are not allowed.`, { cause: err });
+		}
 		throw new Error(
-			`Failed to register OAuth app on ${instanceDomain}: ${response.status} ${body}`
+			`Could not reach ${instanceDomain}. Check your handle and make sure the server is online, then try again.`,
+			{ cause: err }
 		);
 	}
 
-	const data = (await response.json()) as { client_id?: string; client_secret?: string };
+	if (!response.ok) {
+		await response.body?.cancel().catch(() => {});
+		if (response.status === 404 || response.status === 405) {
+			throw new Error(
+				`${instanceDomain} does not appear to be a Mastodon-compatible Fediverse server (HTTP ${response.status}). Check the domain in your handle.`
+			);
+		}
+		throw new Error(
+			`${instanceDomain} returned HTTP ${response.status} while starting sign-in. Please try again in a moment.`
+		);
+	}
+
+	let data: { client_id?: string; client_secret?: string };
+	try {
+		data = (await response.json()) as { client_id?: string; client_secret?: string };
+	} catch {
+		throw new Error(
+			`${instanceDomain} did not return a valid Mastodon OAuth response. Check the domain in your handle.`
+		);
+	}
 	if (
 		typeof data.client_id !== 'string' ||
 		!data.client_id ||
 		typeof data.client_secret !== 'string' ||
 		!data.client_secret
 	) {
-		throw new Error(`Invalid OAuth app registration response from ${instanceDomain}`);
+		throw new Error(
+			`${instanceDomain} did not return a valid Mastodon OAuth response. Check the domain in your handle.`
+		);
 	}
 
 	const encryptedSecret = encryptSecret(data.client_secret);
@@ -322,7 +352,7 @@ export type PrepareMastodonOAuthLoginResult =
 	  }
 	| {
 			ok: false;
-			status: 400 | 502;
+			status: 400 | 422;
 			error: string;
 	  };
 
@@ -350,9 +380,11 @@ export async function prepareMastodonOAuthLogin(
 	try {
 		app = await ensureOAuthApp(instanceDomain, redirectUri, origin);
 	} catch (err) {
+		// Return 422 (not 502) so reverse proxies like Cloudflare do not intercept the
+		// response and strip SvelteKit's use:enhance JSON error payload.
 		return {
 			ok: false,
-			status: 502,
+			status: 422,
 			error: err instanceof Error ? err.message : `Could not reach ${instanceDomain}`
 		};
 	}

@@ -549,7 +549,7 @@ describe('landing ?/login form action and OAuth callback recovery', () => {
 		}
 	});
 
-	it('returns fail(502) with preserved handle when remote instance is unreachable', async () => {
+	it('returns fail(422) with preserved handle and friendly message when remote instance is unreachable', async () => {
 		const fetchMock = vi
 			.spyOn(globalThis, 'fetch')
 			.mockRejectedValue(new Error('connect ETIMEDOUT'));
@@ -570,9 +570,72 @@ describe('landing ?/login form action and OAuth callback recovery', () => {
 				data: { error: string; handle: string };
 			};
 
-			expect(res.status).toBe(502);
-			expect(res.data.error).toContain('ETIMEDOUT');
+			expect(res.status).toBe(422);
+			expect(res.data.error).toContain('Could not reach unreachable.example');
 			expect(res.data.handle).toBe('@listener@unreachable.example');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('returns fail(422) with readable message when remote domain is not a Mastodon-compatible server', async () => {
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(new Response('<html><body>Not Found</body></html>', { status: 404 }));
+		const { cookies } = makeMockCookies();
+
+		try {
+			const form = new FormData();
+			form.set('handle', '@listener@not-mastodon.example');
+			const res = (await landingActions.login({
+				request: new Request('https://fediscrobble.app/?/login', {
+					method: 'POST',
+					body: form
+				}),
+				url: new URL('https://fediscrobble.app/?/login'),
+				cookies
+			} as unknown as Parameters<typeof landingActions.login>[0])) as {
+				status: number;
+				data: { error: string; handle: string };
+			};
+
+			expect(res.status).toBe(422);
+			expect(res.data.error).toContain('not-mastodon.example');
+			expect(res.data.error).toMatch(/Mastodon-compatible/i);
+			expect(res.data.error).not.toContain('<html>');
+			expect(res.data.handle).toBe('@listener@not-mastodon.example');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('returns fail(422) with readable message when remote domain returns non-JSON 200 HTML', async () => {
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(
+				new Response('<!DOCTYPE html><html><body>Homepage</body></html>', { status: 200 })
+			);
+		const { cookies } = makeMockCookies();
+
+		try {
+			const form = new FormData();
+			form.set('handle', '@listener@html-only.example');
+			const res = (await landingActions.login({
+				request: new Request('https://fediscrobble.app/?/login', {
+					method: 'POST',
+					body: form
+				}),
+				url: new URL('https://fediscrobble.app/?/login'),
+				cookies
+			} as unknown as Parameters<typeof landingActions.login>[0])) as {
+				status: number;
+				data: { error: string; handle: string };
+			};
+
+			expect(res.status).toBe(422);
+			expect(res.data.error).toContain('html-only.example');
+			expect(res.data.error).toMatch(/valid Mastodon OAuth response/i);
+			expect(res.data.handle).toBe('@listener@html-only.example');
 		} finally {
 			fetchMock.mockRestore();
 		}
