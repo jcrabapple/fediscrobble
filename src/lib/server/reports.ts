@@ -569,7 +569,7 @@ export function parseReportWindow(
 		if (match) {
 			const year = Number.parseInt(match[1], 10);
 			const week = Number.parseInt(match[2], 10);
-			if (week >= 1 && week <= 53) {
+			if (year >= 1970 && year <= 9999 && week >= 1 && week <= 53) {
 				const from = isoWeekStartUtc(year, week);
 				const to = new Date(from.getTime() + 7 * DAY_MS);
 				return { period, ref: `${year}-W${pad2(week)}`, from, to };
@@ -590,7 +590,7 @@ export function parseReportWindow(
 		if (match) {
 			const year = Number.parseInt(match[1], 10);
 			const month = Number.parseInt(match[2], 10);
-			if (month >= 1 && month <= 12) {
+			if (year >= 1970 && year <= 9999 && month >= 1 && month <= 12) {
 				return {
 					period,
 					ref: `${year}-${pad2(month)}`,
@@ -612,12 +612,14 @@ export function parseReportWindow(
 	const match = /^(\d{4})$/.exec(ref);
 	if (match) {
 		const year = Number.parseInt(match[1], 10);
-		return {
-			period,
-			ref: String(year),
-			from: new Date(Date.UTC(year, 0, 1)),
-			to: new Date(Date.UTC(year + 1, 0, 1))
-		};
+		if (year >= 1970 && year <= 9999) {
+			return {
+				period,
+				ref: String(year),
+				from: new Date(Date.UTC(year, 0, 1)),
+				to: new Date(Date.UTC(year + 1, 0, 1))
+			};
+		}
 	}
 	const year = now.getUTCFullYear();
 	return {
@@ -635,7 +637,7 @@ export function getReportWindowNavigation(
 ): ReportWindowNavigation {
 	const window = parseReportWindow(rawPeriod, rawRef, now);
 	const current = parseReportWindow(window.period, null, now);
-	const isCurrentPeriod = window.ref === current.ref;
+	const isCurrentPeriod = window.from.getTime() === current.from.getTime();
 	const canGoNext = window.from.getTime() < current.from.getTime();
 
 	if (window.period === 'week') {

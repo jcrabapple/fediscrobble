@@ -14,10 +14,13 @@ export interface ReportActiveTarget {
 }
 
 export function formatTzOffsetLabel(tzOffsetMinutes: number): string {
-	if (!Number.isFinite(tzOffsetMinutes) || tzOffsetMinutes === 0) {
+	if (!Number.isFinite(tzOffsetMinutes)) {
 		return 'UTC';
 	}
 	const rounded = Math.trunc(tzOffsetMinutes);
+	if (rounded === 0) {
+		return 'UTC';
+	}
 	const sign = rounded > 0 ? '+' : '-';
 	const abs = Math.abs(rounded);
 	const hours = String(Math.floor(abs / 60)).padStart(2, '0');

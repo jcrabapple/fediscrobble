@@ -75,6 +75,8 @@ function makeReport(overrides: Partial<ActorReportResponse> = {}): ActorReportRe
 describe('formatTzOffsetLabel and buildReportHref', () => {
 	it('formats UTC and East-positive/West-negative offsets cleanly', () => {
 		expect(formatTzOffsetLabel(0)).toBe('UTC');
+		expect(formatTzOffsetLabel(0.5)).toBe('UTC');
+		expect(formatTzOffsetLabel(-0.5)).toBe('UTC');
 		expect(formatTzOffsetLabel(-480)).toBe('UTC-08:00');
 		expect(formatTzOffsetLabel(60)).toBe('UTC+01:00');
 		expect(formatTzOffsetLabel(330)).toBe('UTC+05:30');
@@ -153,6 +155,21 @@ describe('getReportWindowNavigation', () => {
 		const futureYear = getReportWindowNavigation('year', '2027', fixedNow);
 		expect(futureYear.isCurrentPeriod).toBe(false);
 		expect(futureYear.nextRef).toBeNull();
+
+		// Non-canonical 2025-W53 resolves to 2026-W01 start date
+		const dec30 = new Date('2025-12-30T12:00:00.000Z');
+		const nonCanonicalW53 = getReportWindowNavigation('week', '2025-W53', dec30);
+		expect(nonCanonicalW53.currentRef).toBe('2026-W01');
+		expect(nonCanonicalW53.nextRef).toBeNull();
+		expect(nonCanonicalW53.isCurrentPeriod).toBe(true);
+
+		// Years before 1970 fall back to the current window instead of wrapping Date.UTC
+		for (const badYear of ['0000', '0100', '1969']) {
+			const fallback = getReportWindowNavigation('year', badYear, fixedNow);
+			expect(fallback.currentRef).toBe('2026');
+			expect(fallback.prevRef).toBe('2025');
+			expect(fallback.isCurrentPeriod).toBe(true);
+		}
 	});
 });
 

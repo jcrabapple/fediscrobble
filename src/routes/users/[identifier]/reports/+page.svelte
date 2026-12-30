@@ -20,7 +20,8 @@
 			nextUrl.searchParams.set('tz_offset', String(detected));
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			void goto(`${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`, {
-				replaceState: true
+				replaceState: true,
+				reset: false
 			});
 		}
 	});
@@ -193,7 +194,9 @@
 							type="button"
 							disabled
 							class="fs-btn-ghost min-h-9 px-3 py-1.5"
-							aria-label={`Next ${periodNoun} unavailable on current period`}
+							aria-label={data.navigation.isCurrentPeriod
+								? `Next ${periodNoun} unavailable on current period`
+								: `Next ${periodNoun} unavailable for future period`}
 						>
 							Next
 						</button>
@@ -205,7 +208,6 @@
 				<a
 					href={tzToggleHref}
 					class="fs-btn-ghost fs-tabular min-h-9 rounded-full px-3.5 py-1.5 text-xs"
-					aria-label={`Switch report times from ${tzLabel} to ${formatTzOffsetLabel(toggleTargetTz)}`}
 				>
 					<span
 						class="h-2 w-2 rounded-full {data.report.tz_offset_minutes !== 0

@@ -36,7 +36,7 @@
 				>
 					{#each hourOfDay as count, hour (hour)}
 						{@const hourLabel = String(hour).padStart(2, '0')}
-						{@const barHeight = Math.max(4, Math.round((count / maxHour) * 72))}
+						{@const barHeight = Math.max(4, Math.round((count / maxHour) * 68))}
 						{@const isPeak = total > 0 && count === maxHour}
 						<li
 							class="flex min-w-0 flex-col items-center gap-1.5"
@@ -46,14 +46,21 @@
 								class="flex h-[72px] w-full items-end border-b border-[var(--fs-line)] px-[2px] pb-0.5"
 							>
 								<span
-									class="fs-activity-bar block w-full rounded-t transition-opacity"
+									class="fs-activity-bar block w-full rounded-t transition-opacity {isPeak
+										? 'bg-[var(--fs-accent-hover)] opacity-100'
+										: count === 0
+											? 'bg-[var(--fs-accent)] opacity-18'
+											: 'bg-[var(--fs-accent)] opacity-85'}"
 									data-active={isPeak ? 'true' : undefined}
 									data-empty={count === 0 ? 'true' : undefined}
-									style={`height: ${barHeight}px; background-color: ${isPeak ? 'var(--fs-accent-hover)' : 'var(--fs-accent)'}; opacity: ${count === 0 ? 0.18 : isPeak ? 1 : 0.85}`}
+									style={`height: ${barHeight}px`}
 									aria-hidden="true"
 								></span>
 							</div>
-							<span class="fs-meta fs-tabular text-[0.62rem] leading-none text-[var(--fs-muted)]">
+							<span
+								class="fs-meta fs-tabular text-[0.62rem] leading-none text-[var(--fs-muted)]"
+								aria-hidden="true"
+							>
 								{hourLabel}
 							</span>
 							<span class="sr-only">
@@ -85,8 +92,10 @@
 								aria-hidden="true"
 							>
 								<span
-									class="fs-progress-bar-fill block h-full rounded-full"
-									style={`width: ${Math.round((count / maxDay) * 100)}%; background-color: ${isPeakDay ? 'var(--fs-accent-hover)' : 'var(--fs-accent)'}`}
+									class="fs-progress-bar-fill block h-full rounded-full {isPeakDay
+										? 'bg-[var(--fs-accent-hover)]'
+										: 'bg-[var(--fs-accent)]'}"
+									style={`width: ${Math.round((count / maxDay) * 100)}%`}
 								></span>
 							</span>
 							<span
