@@ -1,11 +1,15 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import ActorAutocompleteInput from '#lib/components/ActorAutocompleteInput.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import { buildCompareQuery, isActiveNeighbor } from '#lib/compare-urls';
 	import { albumHref, artistHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
+
+	const LIST_SEPARATOR = ', ';
 </script>
 
 <svelte:head>
@@ -310,7 +314,9 @@
 			<h2 class="fs-h2">Your taste neighbors</h2>
 			<p class="fs-body mt-1 text-[var(--fs-muted)]">
 				Listeners with the closest public taste profile to
-				{data.viewer.displayName}. You can opt out of this panel in Settings -> Privacy.
+				{data.viewer.displayName}. You can opt out of this panel in
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+				<a href={`${resolve('/settings')}?tab=privacy`} class="fs-link">Settings -&gt; Privacy</a>.
 			</p>
 
 			{#if data.neighbors.neighbors.length === 0}
@@ -320,19 +326,70 @@
 			{:else}
 				<ul class="mt-4 divide-y divide-[var(--fs-line)]">
 					{#each data.neighbors.neighbors as neighbor (neighbor.handle)}
-						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
+						{@const active = isActiveNeighbor(data.handleB, neighbor)}
+						{@const compareQuery = buildCompareQuery({
+							a: data.viewer.username,
+							b: neighbor.username || neighbor.handle,
+							period: data.period
+						})}
+						<li
+							class={[
+								'flex flex-wrap items-center justify-between gap-3 py-3',
+								active && '-mx-3 rounded-lg bg-[var(--fs-accent)]/[0.07] px-3'
+							]}
+							data-active={active ? 'true' : undefined}
+						>
 							<div class="min-w-0">
-								<p class="fs-body truncate">{neighbor.display_name}</p>
+								<p class="fs-body truncate">
+									{#if neighbor.username}
+										<a
+											href={resolve('/users/[identifier]', { identifier: neighbor.username })}
+											class="fs-link font-semibold"
+										>
+											{neighbor.display_name}
+										</a>
+									{:else}
+										<span class="font-semibold text-[var(--fs-ink)]">{neighbor.display_name}</span>
+									{/if}
+								</p>
 								<p class="fs-meta truncate text-[var(--fs-muted)]">
 									{neighbor.handle}
 									{#if neighbor.shared_artists.length > 0}
-										- shares {neighbor.shared_artists.join(', ')}
+										· shares
+										<!-- eslint-disable svelte/no-navigation-without-resolve -->
+										{#each neighbor.shared_artists as artist, index (artist)}<a
+												href={artistHref(artist)}
+												class="fs-link-muted"
+											>
+												{artist}
+											</a>{#if index < neighbor.shared_artists.length - 1}{LIST_SEPARATOR}{/if}{/each}
+										<!-- eslint-enable svelte/no-navigation-without-resolve -->
 									{/if}
 								</p>
 							</div>
-							<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
-								{neighbor.score}% - {neighbor.label}
-							</span>
+							<div class="flex shrink-0 items-center gap-3">
+								<span class="fs-meta fs-tabular text-[var(--fs-muted)]">
+									{neighbor.score}% · {neighbor.label}
+								</span>
+								{#if active}
+									<span
+										class="inline-flex items-center rounded-full border border-[var(--fs-accent)]/40 bg-[var(--fs-accent)]/12 px-3 py-1 text-[0.8125rem] leading-[1.4] font-medium text-[var(--fs-accent)]"
+										aria-current="true"
+									>
+										Comparing
+									</span>
+								{:else}
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
+									<a
+										href={`${resolve('/compare')}?${compareQuery}`}
+										aria-label={`Compare taste with ${neighbor.display_name}`}
+										class="fs-btn-ghost !py-1.5"
+									>
+										Compare
+									</a>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								{/if}
+							</div>
 						</li>
 					{/each}
 				</ul>
@@ -349,14 +406,24 @@
 									<a href={artistHref(rec.artist)} class="fs-link">{rec.artist}</a>
 								</p>
 								<p class="fs-meta truncate text-[var(--fs-muted)]">
-									{#if rec.sample_album}{rec.sample_album} -
+									{#if rec.sample_album}
+										<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+										<a href={albumHref(rec.artist, rec.sample_album)} class="fs-link-muted">
+											{rec.sample_album}
+										</a>
+										·
 									{/if}
 									{rec.neighbor_count}
 									{rec.neighbor_count === 1 ? 'neighbor' : 'neighbors'} listen
 								</p>
 							</div>
 							<span class="fs-meta shrink-0 text-[var(--fs-muted)]">
-								{rec.neighbor_handles.join(', ')}
+								{#each rec.neighbor_refs as ref, index (ref.handle)}{#if ref.username}<a
+											href={resolve('/users/[identifier]', { identifier: ref.username })}
+											class="fs-link-muted"
+										>
+											{ref.handle}
+										</a>{:else}{ref.handle}{/if}{#if index < rec.neighbor_refs.length - 1}{LIST_SEPARATOR}{/if}{/each}
 							</span>
 						</li>
 					{/each}
