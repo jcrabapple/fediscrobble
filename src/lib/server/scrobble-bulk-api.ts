@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { EditRuleError } from './edit-rules';
 import {
 	bulkDeleteScrobbles,
 	bulkEditScrobbles,
@@ -87,7 +88,15 @@ export async function handleBulkEdit(actorId: string, request: Request): Promise
 		rememberRule: Boolean(body.remember_rule)
 	};
 
-	const result = bulkEditScrobbles(actorId, input);
+	let result: ReturnType<typeof bulkEditScrobbles>;
+	try {
+		result = bulkEditScrobbles(actorId, input);
+	} catch (e) {
+		if (e instanceof EditRuleError) {
+			return err(e.message, e.status);
+		}
+		throw e;
+	}
 	if (result.status === 'invalid') {
 		return err(result.error, 400);
 	}
