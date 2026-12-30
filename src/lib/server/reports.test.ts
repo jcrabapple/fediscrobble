@@ -719,9 +719,11 @@ describe('obsession privacy and featured-pin preservation', () => {
 			subtitle: 'Mirror Artist — Mirror Reason'
 		});
 		const html = render(ProfilePage, { props: { data: { ...profileData, viewer: null } } }).body;
-		expect(html).toContain('Pinned track:');
+		expect(html).toContain('Current obsession');
 		expect(html).toContain('Mirror Track');
-		expect(html).toContain('Mirror Artist — Mirror Reason');
+		expect(html).toContain('Mirror Artist');
+		expect(html).toContain('Mirror Reason');
+		expect(html).not.toContain('Pinned track:');
 		expect(html).not.toContain('Pinned obsession');
 
 		clearActorObsession(mainId);

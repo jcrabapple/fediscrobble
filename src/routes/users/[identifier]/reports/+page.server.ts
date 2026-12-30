@@ -10,8 +10,18 @@ import {
 } from '#lib/server/reports';
 import type { ReportActiveTarget } from '#lib/report-controls';
 
-export const load: PageServerLoad = async ({ params, request, url, locals }) => {
-	const resolved = await resolvePublicActor(params.identifier);
+export async function _loadReportsPageData({
+	identifier,
+	request,
+	url,
+	locals
+}: {
+	identifier: string;
+	request: Request;
+	url: URL;
+	locals: App.Locals;
+}) {
+	const resolved = await resolvePublicActor(identifier);
 	if (!resolved) {
 		error(404, 'Listener not found.');
 	}
@@ -64,4 +74,7 @@ export const load: PageServerLoad = async ({ params, request, url, locals }) => 
 		hasExplicitTzOffset,
 		isYearInReviewRoute: false
 	};
-};
+}
+
+export const load: PageServerLoad = ({ params, request, url, locals }) =>
+	_loadReportsPageData({ identifier: params.identifier, request, url, locals });

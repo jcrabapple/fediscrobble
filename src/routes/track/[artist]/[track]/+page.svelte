@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { announcePolite } from '#lib/announcer.svelte';
 	import ActionButton from '#lib/components/ActionButton.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import EntityHero from '#lib/components/EntityHero.svelte';
+	import ObsessionModal from '#lib/components/ObsessionModal.svelte';
 	import TagEditor from '#lib/components/TagEditor.svelte';
 	import {
 		albumHref,
@@ -14,6 +16,7 @@
 		listenPermalinkHref,
 		trackHref
 	} from '#lib/entity-urls';
+	import { isSameObsessionTrack, type ObsessionView } from '#lib/obsession';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { PageData } from './$types';
 
@@ -22,7 +25,49 @@
 	let entity = $derived(data.entity);
 	let trackTitle = $derived(entity.track ?? '');
 	let loveBusy = $state(false);
+	let obsessionModalOpen = $state(false);
+	let obsessionTriggerEl = $state<HTMLButtonElement | null>(null);
+	let viewerObsessionOverride = $state<ObsessionView | null | undefined>(undefined);
+	let obsessionBanner = $state<string | null>(null);
 	let canonicalPath = $derived(trackHref(entity.artist, trackTitle));
+	let lastCanonicalPath: string | null = null;
+	$effect(() => {
+		if (lastCanonicalPath !== canonicalPath) {
+			lastCanonicalPath = canonicalPath;
+			viewerObsessionOverride = undefined;
+			obsessionModalOpen = false;
+			obsessionBanner = null;
+		}
+	});
+
+	let activeViewerObsession = $derived<ObsessionView | null>(
+		viewerObsessionOverride !== undefined ? viewerObsessionOverride : data.viewerObsession
+	);
+	let isTrackObsession = $derived(
+		isSameObsessionTrack(activeViewerObsession, { artist: entity.artist, track: trackTitle })
+	);
+
+	async function handleObsessionSaved(saved: ObsessionView) {
+		viewerObsessionOverride = saved;
+		obsessionBanner = `Set ${saved.track} as your current obsession for 7 days.`;
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
+	}
+
+	async function handleObsessionCleared() {
+		viewerObsessionOverride = null;
+		obsessionBanner = 'Ended your current obsession.';
+		try {
+			await invalidateAll();
+			viewerObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic override until next refresh
+		}
+	}
 
 	function formatDuration(ms: number | null): string | null {
 		if (!ms || ms <= 0) return null;
@@ -116,9 +161,54 @@
 						<span>{isLoved ? 'Loved' : 'Love track'}</span>
 					</ActionButton>
 				</form>
+				<button
+					bind:this={obsessionTriggerEl}
+					type="button"
+					aria-pressed={isTrackObsession}
+					onclick={() => {
+						obsessionBanner = null;
+						obsessionModalOpen = true;
+					}}
+					class="fs-btn-ghost"
+				>
+					<span aria-hidden="true" class={isTrackObsession ? 'text-[var(--fs-gold)]' : ''}>
+						{isTrackObsession ? '★' : '☆'}
+					</span>
+					<span>{isTrackObsession ? 'Current obsession' : 'Set as obsession'}</span>
+				</button>
 			{/if}
 		{/snippet}
 	</EntityHero>
+
+	{#if obsessionBanner}
+		<div
+			role="status"
+			class="fs-meta mt-4 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-accent)]"
+		>
+			{obsessionBanner}
+		</div>
+	{/if}
+
+	{#if data.isSignedIn}
+		<ObsessionModal
+			open={obsessionModalOpen}
+			track={{
+				artist: entity.artist,
+				track: trackTitle,
+				album: entity.album,
+				recordingMbid: entity.mbids.recording_mbid,
+				coverUrl: entity.cover_url
+			}}
+			currentObsession={activeViewerObsession}
+			defaultVisibility={data.defaultVisibility}
+			triggerEl={obsessionTriggerEl}
+			onclose={() => {
+				obsessionModalOpen = false;
+			}}
+			onsaved={handleObsessionSaved}
+			oncleared={handleObsessionCleared}
+		/>
+	{/if}
 
 	<div class="mt-6">
 		<TagEditor

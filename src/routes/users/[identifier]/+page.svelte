@@ -11,6 +11,7 @@
 	import ListeningActivityChart from '#lib/components/ListeningActivityChart.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
+	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
@@ -24,6 +25,7 @@
 		type ActivityBucket,
 		type ProfileChartCategory
 	} from '#lib/listening-activity';
+	import { isFeaturedMirrorOfObsession, type ObsessionView } from '#lib/obsession';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
@@ -495,6 +497,28 @@
 	let followBusy = $state(false);
 	let followError = $state<string | null>(null);
 
+	let endedObsessionId = $state<string | null>(null);
+	let obsessionStatus = $state<string | null>(null);
+
+	let displayedActiveObsession = $derived<ObsessionView | null>(
+		data.activeObsession && data.activeObsession.id !== endedObsessionId
+			? data.activeObsession
+			: null
+	);
+	let showFeaturedPin = $derived(
+		Boolean(data.featured && !isFeaturedMirrorOfObsession(data.featured, data.activeObsession))
+	);
+
+	async function handleObsessionEnded(ended: ObsessionView) {
+		endedObsessionId = ended.id;
+		obsessionStatus = `Ended obsession for ${ended.track} by ${ended.artist}. It is now in your obsession history.`;
+		try {
+			await invalidateAll();
+		} catch {
+			// Keep optimistic ended state until the next navigation/reload
+		}
+	}
+
 	let chartDrawerCategory = $state<ProfileChartCategory | null>(null);
 	let chartDrawerTriggerEl = $state<HTMLElement | null>(null);
 
@@ -524,6 +548,8 @@
 			featError = null;
 			rotMsg = null;
 			followError = null;
+			endedObsessionId = null;
+			obsessionStatus = null;
 			chartDrawerCategory = null;
 		}
 	});
@@ -747,9 +773,10 @@
 			await closeFeaturedEditor();
 			return;
 		}
-		featType = data.featured?.type ?? 'album';
-		featTitle = data.featured?.title ?? '';
-		featSubtitle = data.featured?.subtitle ?? '';
+		const visibleFeatured = showFeaturedPin ? data.featured : null;
+		featType = visibleFeatured?.type ?? 'album';
+		featTitle = visibleFeatured?.title ?? '';
+		featSubtitle = visibleFeatured?.subtitle ?? '';
 		featError = null;
 		showPinFeatured = true;
 		await tick();
@@ -1082,7 +1109,7 @@
 							onclick={() => void toggleFeaturedEditor()}
 							class="fs-btn-ghost !px-2.5 !py-1 !text-xs"
 						>
-							{data.featured ? 'Edit featured pick' : 'Pin featured pick'}
+							{showFeaturedPin && data.featured ? 'Edit featured pick' : 'Pin featured pick'}
 						</button>
 						<a href={resolve('/settings')} class="fs-btn-ghost !px-2.5 !py-1 !text-xs">
 							Account settings
@@ -1128,7 +1155,7 @@
 			</div>
 		</div>
 
-		{#if data.featured}
+		{#if showFeaturedPin && data.featured}
 			<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
 				<p class="fs-meta font-medium text-[var(--fs-muted)]">
 					Pinned {data.featured.type}:
@@ -1188,7 +1215,7 @@
 					>
 						Save featured pick
 					</ActionButton>
-					{#if data.featured}
+					{#if showFeaturedPin && data.featured}
 						<ActionButton
 							type="button"
 							pending={featAction === 'clear'}
@@ -1313,6 +1340,7 @@
 
 		<nav aria-label="Listener pages" class="mt-4 flex flex-wrap items-center gap-4">
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<a href={`${profileBasePath}/obsessions`} class="fs-link fs-meta">Obsessions</a>
 			<a href={`${profileBasePath}/reports`} class="fs-link fs-meta">Listening reports</a>
 			<a href={`${profileBasePath}/tags`} class="fs-link fs-meta">Tag cloud</a>
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
@@ -1363,6 +1391,27 @@
 			</div>
 		{/if}
 	</section>
+
+	{#if displayedActiveObsession}
+		<div class="mt-6">
+			<ObsessionCard
+				obsession={displayedActiveObsession}
+				isOwner={data.isOwner}
+				historyHref={`${profileBasePath}/obsessions`}
+				onended={handleObsessionEnded}
+			/>
+		</div>
+	{:else if obsessionStatus}
+		<div
+			role="status"
+			class="fs-meta mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-accent)]"
+		>
+			<span>{obsessionStatus}</span>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<a href={`${profileBasePath}/obsessions`} class="fs-link font-semibold">View history</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+		</div>
+	{/if}
 
 	<!-- Listening Charts -->
 	<section class="mt-12">

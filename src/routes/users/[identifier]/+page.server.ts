@@ -8,6 +8,7 @@ import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
+import { attachObsessionCovers, getActiveObsessionForViewer } from '#lib/server/reports';
 import { normalizeIsrc, normalizeMbid } from '#lib/server/musicbrainz';
 import {
 	bulkEditScrobbles,
@@ -401,6 +402,13 @@ export async function _loadProfilePageData(args: {
 		}
 	}
 
+	const rawActiveObsession = getActiveObsessionForViewer(row.actorId, canViewFollowersOnly);
+	const [activeObsession = null] = rawActiveObsession
+		? await attachObsessionCovers(row.actorId, [rawActiveObsession], {
+				includeFollowersOnly: canViewFollowersOnly
+			})
+		: [];
+
 	const publicOrigin = getPublicOrigin(url.origin);
 
 	const jumpDateValue =
@@ -421,6 +429,7 @@ export async function _loadProfilePageData(args: {
 		},
 		publicOrigin,
 		featured,
+		activeObsession,
 		milestones,
 		rotation,
 		recentLikes,

@@ -10,12 +10,24 @@ import {
 } from '#lib/server/reports';
 import type { ReportActiveTarget } from '#lib/report-controls';
 
-export const load: PageServerLoad = async ({ params, request, url, locals }) => {
-	if (!/^\d{4}$/.test(params.year)) {
+export async function _loadYearReportPageData({
+	identifier,
+	year,
+	request,
+	url,
+	locals
+}: {
+	identifier: string;
+	year: string;
+	request: Request;
+	url: URL;
+	locals: App.Locals;
+}) {
+	if (!/^\d{4}$/.test(year)) {
 		error(404, 'Report not found.');
 	}
 
-	const resolved = await resolvePublicActor(params.identifier);
+	const resolved = await resolvePublicActor(identifier);
 	if (!resolved) {
 		error(404, 'Listener not found.');
 	}
@@ -31,7 +43,7 @@ export const load: PageServerLoad = async ({ params, request, url, locals }) => 
 	const [report, months] = await Promise.all([
 		getActorReport(resolved.actor.id, {
 			period: 'year',
-			ref: params.year,
+			ref: year,
 			tzOffsetMinutes,
 			includeFollowersOnly
 		}),
@@ -61,4 +73,13 @@ export const load: PageServerLoad = async ({ params, request, url, locals }) => 
 		hasExplicitTzOffset,
 		isYearInReviewRoute: true
 	};
-};
+}
+
+export const load: PageServerLoad = ({ params, request, url, locals }) =>
+	_loadYearReportPageData({
+		identifier: params.identifier,
+		year: params.year,
+		request,
+		url,
+		locals
+	});

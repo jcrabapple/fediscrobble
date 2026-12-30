@@ -43,6 +43,8 @@
 		listen={data.listen}
 		isOwner={data.isOwner}
 		instanceDomain={data.instanceDomain}
+		viewerObsession={data.viewerObsession}
+		defaultVisibility={data.defaultVisibility}
 		{backHref}
 		{backLabel}
 		form={form as { action?: string; error?: string } | null}
