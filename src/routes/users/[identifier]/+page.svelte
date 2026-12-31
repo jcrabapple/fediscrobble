@@ -12,6 +12,7 @@
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
+	import ProfileSectionTabs from '#lib/components/ProfileSectionTabs.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
@@ -26,6 +27,7 @@
 		type ProfileChartCategory
 	} from '#lib/listening-activity';
 	import { isFeaturedMirrorOfObsession, type ObsessionView } from '#lib/obsession';
+	import { getProfileBasePath } from '#lib/profile-navigation';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
@@ -583,12 +585,7 @@
 		}
 	});
 
-	let useShortPrefix = $derived(page.url.pathname.startsWith('/@'));
-	let profileBasePath = $derived(
-		useShortPrefix
-			? `/@${encodeURIComponent(data.profile.username)}`
-			: `/users/${encodeURIComponent(data.profile.username)}`
-	);
+	let profileBasePath = $derived(getProfileBasePath(page.url.pathname, data.profile));
 	let collageImageUrl = $derived(
 		`/api/v1/actors/${encodeURIComponent(data.profile.username)}/collage.png?size=${collageSize}&period=${data.period}&labels=${collageLabels ? '1' : '0'}&v=${data.stats.totalScrobbles}`
 	);
@@ -1338,15 +1335,9 @@
 			</div>
 		{/if}
 
-		<nav aria-label="Listener pages" class="mt-4 flex flex-wrap items-center gap-4">
-			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a href={`${profileBasePath}/obsessions`} class="fs-link fs-meta">Obsessions</a>
-			<a href={`${profileBasePath}/reports`} class="fs-link fs-meta">Listening reports</a>
-			<a href={`${profileBasePath}/tags`} class="fs-link fs-meta">Tag cloud</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-		</nav>
+		<ProfileSectionTabs basePath={profileBasePath} activeSection="profile" class="mt-6" />
 
-		<dl class="mt-6 grid grid-cols-2 gap-4 border-t border-[var(--fs-line)] pt-5 sm:grid-cols-4">
+		<dl class="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
 			<div>
 				<dt class="fs-meta text-[var(--fs-muted)]">Current streak</dt>
 				<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-accent)]">

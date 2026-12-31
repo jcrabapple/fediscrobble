@@ -3,12 +3,14 @@
 	import { page } from '$app/state';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
+	import ProfileSubpageHeader from '#lib/components/ProfileSubpageHeader.svelte';
 	import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
 	import {
 		formatObsessionDateRange,
 		formatObsessionVisibility,
 		type ObsessionView
 	} from '#lib/obsession';
+	import { getProfileBasePath } from '#lib/profile-navigation';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -24,11 +26,7 @@
 		}
 	});
 
-	let profileBasePath = $derived(
-		page.url.pathname.startsWith('/@')
-			? `/@${encodeURIComponent(data.profile.username)}`
-			: `/users/${encodeURIComponent(data.profile.username)}`
-	);
+	let profileBasePath = $derived(getProfileBasePath(page.url.pathname, data.profile));
 
 	let displayName = $derived(data.profile.displayName || data.profile.username);
 
@@ -67,51 +65,13 @@
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-4 pt-6 pb-14 sm:px-6">
-	<section aria-label="Member profile" class="mb-8">
-		<div class="mb-5 flex items-start gap-4 sm:items-center">
-			{#if data.profile.avatarUrl}
-				<img
-					src={data.profile.avatarUrl}
-					alt={`${displayName} avatar`}
-					class="h-14 w-14 shrink-0 rounded-full border border-[var(--fs-line)] object-cover sm:h-16 sm:w-16"
-				/>
-			{:else}
-				<div
-					aria-hidden="true"
-					class="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] text-lg font-bold text-[var(--fs-accent)] sm:h-16 sm:w-16"
-				>
-					{displayName.slice(0, 1).toUpperCase()}
-				</div>
-			{/if}
-
-			<div class="min-w-0">
-				<!-- eslint-disable svelte/no-navigation-without-resolve -->
-				<a href={profileBasePath} class="fs-meta fs-link">
-					<span aria-hidden="true">←</span> Back to {displayName}
-				</a>
-				<!-- eslint-enable svelte/no-navigation-without-resolve -->
-				<div class="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-					<h1 class="fs-h2 text-[var(--fs-ink)]">{displayName}</h1>
-					<span class="fs-meta text-[var(--fs-muted)]">{data.profile.handle}</span>
-				</div>
-				{#if data.profile.summary}
-					<p class="fs-body mt-1 max-w-2xl text-[var(--fs-muted)]">{data.profile.summary}</p>
-				{/if}
-			</div>
-		</div>
-
-		<!-- eslint-disable svelte/no-navigation-without-resolve -->
-		<nav
-			aria-label="Profile sections"
-			class="flex flex-wrap items-center gap-1 border-b border-[var(--fs-line)]"
-		>
-			<a href={profileBasePath} class="fs-tab">Profile</a>
-			<a href={`${profileBasePath}/likes`} class="fs-tab">Likes</a>
-			<a href={`${profileBasePath}/obsessions`} aria-current="page" class="fs-tab">Obsessions</a>
-			<a href={`${profileBasePath}/reports`} class="fs-tab">Reports</a>
-		</nav>
-		<!-- eslint-enable svelte/no-navigation-without-resolve -->
-	</section>
+	<ProfileSubpageHeader
+		profile={data.profile}
+		basePath={profileBasePath}
+		activeSection="obsessions"
+		heading="Obsessions"
+		subtitle={data.profile.summary || undefined}
+	/>
 
 	{#if statusMessage}
 		<div

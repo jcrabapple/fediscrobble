@@ -1,14 +1,13 @@
 <script lang="ts">
+	import { page } from '$app/state';
+	import ProfileSubpageHeader from '#lib/components/ProfileSubpageHeader.svelte';
 	import { artistHref } from '#lib/entity-urls';
+	import { getProfileBasePath } from '#lib/profile-navigation';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
-	const profileHref = $derived(
-		data.profile.username
-			? `/users/${encodeURIComponent(data.profile.username)}`
-			: `/@${encodeURIComponent(data.profile.handle)}`
-	);
+	const profileHref = $derived(getProfileBasePath(page.url.pathname, data.profile));
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -->
@@ -18,19 +17,24 @@
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
-	<section class="fs-panel-warm p-6 sm:p-8">
-		<p class="fs-meta text-[var(--fs-muted)]">
-			<a href={profileHref} class="fs-link-muted">{data.profile.displayName}</a> · Tags
-		</p>
-		<h1 class="fs-display mt-1">Tag cloud</h1>
-		<p class="fs-body mt-2 text-[var(--fs-muted)]">
-			{data.totalTags.toLocaleString()} tag {data.totalTags === 1 ? 'application' : 'applications'}
-			across artists, albums, and tracks.
-			{#if !data.includeFollowersOnly}
-				Followers-only tags are hidden from this view.
-			{/if}
-		</p>
-	</section>
+	<ProfileSubpageHeader
+		profile={data.profile}
+		basePath={profileHref}
+		activeSection="tags"
+		heading="Tag cloud"
+	>
+		{#snippet subtitle()}
+			<p class="fs-body mt-1 text-[var(--fs-muted)]">
+				{data.totalTags.toLocaleString()} tag {data.totalTags === 1
+					? 'application'
+					: 'applications'}
+				across artists, albums, and tracks.
+				{#if !data.includeFollowersOnly}
+					Followers-only tags are hidden from this view.
+				{/if}
+			</p>
+		{/snippet}
+	</ProfileSubpageHeader>
 
 	<section class="mt-8">
 		{#if data.tags.length === 0}

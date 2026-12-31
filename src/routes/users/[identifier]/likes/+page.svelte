@@ -4,7 +4,10 @@
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import PaginationControls from '#lib/components/PaginationControls.svelte';
+	import ProfileSubpageHeader from '#lib/components/ProfileSubpageHeader.svelte';
+	import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
+	import { getProfileBasePath } from '#lib/profile-navigation';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form?: ActionData } = $props();
@@ -13,11 +16,7 @@
 	const unlikeButtonEls = createFocusRegistry<HTMLButtonElement>();
 	let likesHeadingEl = $state<HTMLHeadingElement | null>(null);
 
-	let profileBasePath = $derived(
-		page.url.pathname.startsWith('/@')
-			? `/@${encodeURIComponent(data.profile.username)}`
-			: `/users/${encodeURIComponent(data.profile.username)}`
-	);
+	let profileBasePath = $derived(getProfileBasePath(page.url.pathname, data.profile));
 
 	let unlikeActionHref = $derived(data.page > 1 ? `?/unlike&page=${data.page}` : '?/unlike');
 
@@ -39,21 +38,15 @@
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-4 pt-6 pb-14 sm:px-6">
-	<div class="mb-6 flex flex-wrap items-center justify-between gap-4">
-		<div>
-			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a href={profileBasePath} class="fs-meta fs-link">
-				<span aria-hidden="true">←</span> Back to {data.profile.displayName ||
-					data.profile.username}
-			</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
-			<h1 bind:this={likesHeadingEl} tabindex="-1" class="fs-display mt-2">Liked tracks</h1>
-			<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-				{data.totalCount.toLocaleString()}
-				{data.totalCount === 1 ? 'loved track' : 'loved tracks'} for {data.profile.handle}
-			</p>
-		</div>
-	</div>
+	<ProfileSubpageHeader
+		profile={data.profile}
+		basePath={profileBasePath}
+		activeSection="likes"
+		heading="Liked tracks"
+		subtitle={`${data.totalCount.toLocaleString()} ${data.totalCount === 1 ? 'loved track' : 'loved tracks'} for ${data.profile.handle}`}
+		bind:headingEl={likesHeadingEl}
+		headingFocusable={true}
+	/>
 
 	{#if actionStatus}
 		<div
@@ -92,16 +85,26 @@
 							sizeClass="h-11 w-11"
 						/>
 						<div class="min-w-0 flex-1">
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 								<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
-								{item.trackName}
+								<a
+									href={trackHref(item.artistName, item.trackName)}
+									class="fs-link text-[var(--fs-ink)]"
+								>
+									{item.trackName}
+								</a>
 							</p>
 							<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
-								{item.artistName}
+								<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
 								{#if item.albumName}
-									<span aria-hidden="true"> · </span><span>{item.albumName}</span>
+									<span aria-hidden="true"> · </span>
+									<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
+										{item.albumName}
+									</a>
 								{/if}
 							</p>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						</div>
 					</div>
 

@@ -2,8 +2,10 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import ProfileSubpageHeader from '#lib/components/ProfileSubpageHeader.svelte';
 	import ScrobbleClock from '#lib/components/ScrobbleClock.svelte';
 	import { artistHref } from '#lib/entity-urls';
+	import { getProfileBasePath } from '#lib/profile-navigation';
 	import { buildReportHref, formatTzOffsetLabel, type ReportPeriod } from '#lib/report-controls';
 	import type { PageData } from './$types';
 
@@ -26,11 +28,7 @@
 		}
 	});
 
-	const profileHref = $derived(
-		data.profile.username
-			? `/users/${encodeURIComponent(data.profile.username)}`
-			: `/@${encodeURIComponent(data.profile.handle)}`
-	);
+	const profileHref = $derived(getProfileBasePath(page.url.pathname, data.profile));
 
 	const periods = [
 		{ id: 'week', label: 'Week' },
@@ -138,19 +136,22 @@
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
-	<section class="fs-panel-warm p-6 sm:p-8">
-		<p class="fs-meta text-[var(--fs-muted)]">
-			<a href={profileHref} class="fs-link-muted">{data.profile.displayName}</a> · Reports
-		</p>
-		<h1 class="fs-display mt-1">Listening report</h1>
-		<p class="fs-body fs-tabular mt-2 text-[var(--fs-muted)]">
-			{data.report.period === 'week' ? 'Week' : data.report.period === 'month' ? 'Month' : 'Year'}
-			{data.report.ref} · {data.report.from_iso.slice(0, 10)} to {data.report.to_iso.slice(0, 10)}
-		</p>
+	<ProfileSubpageHeader
+		profile={data.profile}
+		basePath={profileHref}
+		activeSection="reports"
+		heading="Listening report"
+	>
+		{#snippet subtitle()}
+			<p class="fs-body fs-tabular mt-1 text-[var(--fs-muted)]">
+				{data.report.period === 'week' ? 'Week' : data.report.period === 'month' ? 'Month' : 'Year'}
+				{data.report.ref} · {data.report.from_iso.slice(0, 10)} to {data.report.to_iso.slice(0, 10)}
+			</p>
+		{/snippet}
+	</ProfileSubpageHeader>
 
-		<div
-			class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--fs-line)] pt-4"
-		>
+	<section class="fs-panel p-5 sm:p-6">
+		<div class="flex flex-wrap items-center justify-between gap-3">
 			<div class="flex flex-wrap items-center gap-3">
 				<nav aria-label="Report period" class="fs-tablist border-b-0">
 					{#each periods as p (p.id)}

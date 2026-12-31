@@ -8,6 +8,7 @@
 	import MotionToggle from '#lib/components/MotionToggle.svelte';
 	import SearchTypeahead from '#lib/components/SearchTypeahead.svelte';
 	import { initMotionPreference } from '#lib/motion.svelte';
+	import { isViewerProfilePath } from '#lib/profile-navigation';
 	import { scrollFade } from '#lib/scroll-fade';
 	import type { LayoutProps } from './$types';
 
@@ -20,19 +21,7 @@
 	$effect(() => initMotionPreference());
 
 	let pathname = $derived(page.url.pathname);
-	let lowerPathname = $derived(pathname.toLowerCase());
-	let isViewerProfile = $derived.by(() => {
-		if (!data.viewer) return false;
-		const encoded = encodeURIComponent(data.viewer.username).toLowerCase();
-		const usersPrefix = `/users/${encoded}`;
-		const atPrefix = `/@${encoded}`;
-		return (
-			lowerPathname === usersPrefix ||
-			lowerPathname === `${usersPrefix}/likes` ||
-			lowerPathname === atPrefix ||
-			lowerPathname === `${atPrefix}/likes`
-		);
-	});
+	let isViewerProfile = $derived(isViewerProfilePath(pathname, data.viewer?.username));
 
 	$effect(() => {
 		void pathname;
