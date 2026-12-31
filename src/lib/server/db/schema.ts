@@ -223,6 +223,18 @@ export const scrobbles = sqliteTable(
 			table.normalizedArtistKey,
 			table.listenedAt
 		),
+		index('scrobbles_actor_vis_release_time_idx').on(
+			table.actorId,
+			table.visibility,
+			table.releaseId,
+			table.listenedAt
+		),
+		index('scrobbles_actor_vis_track_time_idx').on(
+			table.actorId,
+			table.visibility,
+			table.normalizedTrackKey,
+			table.listenedAt
+		),
 		index('scrobbles_actor_vis_release_idx').on(table.actorId, table.visibility, table.releaseId),
 		index('scrobbles_dedup_idx').on(table.actorId, table.normalizedTrackKey, table.listenedAt),
 		index('scrobbles_vis_time_idx').on(table.visibility, table.listenedAt),
