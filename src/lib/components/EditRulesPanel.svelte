@@ -4,14 +4,22 @@
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import {
+		EDIT_RULE_PRESETS,
 		REGEX_TARGET_FIELDS,
 		SUPPORTED_NAMED_GROUPS,
 		buildCreateRulePayload,
+		buildUpdateRulePayload,
+		createEmptyRuleFormState,
 		formatApplySummaryBanner,
 		formatDryRunPreviewBanner,
+		formatRegexTargetField,
 		formatSampleLine,
+		presetToFormState,
+		ruleToFormState,
+		type CreateRuleFormState,
 		type DryRunPreviewResult,
 		type EditRuleItem,
+		type EditRulePreset,
 		type RetroactiveApplySample,
 		type RuleSampleFields
 	} from '#lib/edit-rules-panel';
@@ -31,7 +39,7 @@
 	let applyOnImport = $derived(applyEditRulesOnImport);
 	let savingImportPref = $state(false);
 
-	let kind = $state<'exact' | 'regex'>('regex');
+	let kind = $state<'exact' | 'regex'>('exact');
 	let name = $state('');
 	let matchArtist = $state('');
 	let matchTrack = $state('');
@@ -44,15 +52,20 @@
 	let regexFields = $state<string[]>(['track']);
 	let extractMode = $state(false);
 	let creatingRule = $state(false);
+	let editingRuleId = $state<string | null>(null);
+	let selectedPresetId = $state<string | null>(null);
+	let editorSectionEl = $state<HTMLElement | null>(null);
 
-	let pendingRuleActions = $state<Record<string, 'toggle' | 'delete'>>({});
+	let pendingRuleActions = $state<Record<string, 'toggle' | 'delete' | 'preview'>>({});
 
+	let testScope = $state<'draft' | 'saved'>('draft');
 	let sampleArtist = $state('');
 	let sampleTrack = $state('');
 	let sampleAlbum = $state('');
 	let testingRules = $state(false);
 	let testResult = $state<{
 		matched: boolean;
+		scope: 'draft' | 'saved';
 		before: RuleSampleFields;
 		after: RuleSampleFields;
 	} | null>(null);
@@ -71,6 +84,9 @@
 		onConfirm: () => Promise<void>;
 	} | null>(null);
 
+	let editingRule = $derived(
+		editingRuleId ? (rules.find((rule) => rule.id === editingRuleId) ?? null) : null
+	);
 	let activeRuleCount = $derived(rules.filter((rule) => rule.enabled).length);
 	let canApplyPreview = $derived(
 		applyPreview !== null && applyPreview.matched > 0 && !previewingApply && !applyingRules
@@ -81,6 +97,67 @@
 		banner = { text, tone, key: bannerSeq };
 	}
 
+	function invalidateApplyPreview() {
+		previewEpoch += 1;
+		applyPreview = null;
+	}
+
+	function getFormState(): CreateRuleFormState {
+		return {
+			kind,
+			name,
+			matchArtist,
+			matchTrack,
+			matchAlbum,
+			replaceArtist,
+			replaceTrack,
+			replaceAlbum,
+			replaceAlbumArtist,
+			regexPattern,
+			regexFields,
+			extractMode
+		};
+	}
+
+	function applyFormState(form: CreateRuleFormState) {
+		kind = form.kind;
+		name = form.name;
+		matchArtist = form.matchArtist;
+		matchTrack = form.matchTrack;
+		matchAlbum = form.matchAlbum;
+		replaceArtist = form.replaceArtist;
+		replaceAlbumArtist = form.replaceAlbumArtist;
+		replaceTrack = form.replaceTrack;
+		replaceAlbum = form.replaceAlbum;
+		regexPattern = form.regexPattern;
+		regexFields = [...form.regexFields];
+		extractMode = form.extractMode;
+	}
+
+	function resetForm() {
+		editingRuleId = null;
+		selectedPresetId = null;
+		applyFormState(createEmptyRuleFormState());
+	}
+
+	function startEditRule(rule: EditRuleItem) {
+		if (creatingRule || applyingRules) return;
+		invalidateApplyPreview();
+		editingRuleId = rule.id;
+		selectedPresetId = null;
+		applyFormState(ruleToFormState(rule));
+		editorSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+	}
+
+	function cancelEditRule() {
+		resetForm();
+	}
+
+	function applyPreset(preset: EditRulePreset) {
+		selectedPresetId = preset.id;
+		applyFormState(presetToFormState(preset));
+	}
+
 	async function parseJsonSafe<T>(res: Response): Promise<Partial<T> & { error?: string }> {
 		try {
 			return (await res.json()) as Partial<T> & { error?: string };
@@ -89,7 +166,7 @@
 		}
 	}
 
-	function setRulePending(ruleId: string, action: 'toggle' | 'delete' | null) {
+	function setRulePending(ruleId: string, action: 'toggle' | 'delete' | 'preview' | null) {
 		if (action === null) {
 			const next = { ...pendingRuleActions };
 			delete next[ruleId];
@@ -173,26 +250,21 @@
 		}
 	}
 
-	async function createRule() {
+	async function saveRule() {
 		if (creatingRule || applyingRules) return;
 		creatingRule = true;
-		const payload = buildCreateRulePayload({
-			kind,
-			name,
-			matchArtist,
-			matchTrack,
-			matchAlbum,
-			replaceArtist,
-			replaceTrack,
-			replaceAlbum,
-			replaceAlbumArtist,
-			regexPattern,
-			regexFields,
-			extractMode
-		});
+		const targetEditId = editingRuleId;
+		const formState = getFormState();
+		const payload = targetEditId
+			? buildUpdateRulePayload(formState)
+			: buildCreateRulePayload(formState);
+		const url = targetEditId
+			? `/api/edit-rules/${encodeURIComponent(targetEditId)}`
+			: '/api/edit-rules';
+		const method = targetEditId ? 'PATCH' : 'POST';
 		try {
-			const res = await fetch('/api/edit-rules', {
-				method: 'POST',
+			const res = await fetch(url, {
+				method,
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
@@ -201,18 +273,16 @@
 				setBanner(body.error ?? 'Could not save edit rule.', 'error');
 				return;
 			}
-			previewEpoch += 1;
-			applyPreview = null;
-			regexPattern = '';
-			name = '';
-			matchArtist = '';
-			matchTrack = '';
-			matchAlbum = '';
-			replaceArtist = '';
-			replaceAlbumArtist = '';
-			replaceTrack = '';
-			replaceAlbum = '';
-			setBanner('Rule saved.', 'success');
+			invalidateApplyPreview();
+			resetForm();
+			setBanner(
+				targetEditId
+					? body.rule?.name
+						? `Updated "${body.rule.name}".`
+						: 'Rule updated.'
+					: 'Rule saved.',
+				'success'
+			);
 			await loadRules();
 		} catch {
 			setBanner('Network error while saving edit rule.', 'error');
@@ -236,8 +306,7 @@
 				setBanner(body.error ?? 'Could not update edit rule.', 'error');
 				return;
 			}
-			previewEpoch += 1;
-			applyPreview = null;
+			invalidateApplyPreview();
 			setBanner(nextEnabled ? `Enabled "${rule.name}".` : `Disabled "${rule.name}".`, 'success');
 			await loadRules();
 		} catch {
@@ -269,8 +338,10 @@
 				setBanner(body.error ?? 'Could not delete edit rule.', 'error');
 				return;
 			}
-			previewEpoch += 1;
-			applyPreview = null;
+			invalidateApplyPreview();
+			if (editingRuleId === rule.id) {
+				resetForm();
+			}
 			setBanner(`Deleted "${rule.name}".`, 'success');
 			await loadRules();
 		} catch {
@@ -280,18 +351,30 @@
 		}
 	}
 
-	async function testRules() {
+	async function testRules(scopeOverride?: 'draft' | 'saved') {
 		if (testingRules) return;
+		const scope = scopeOverride ?? testScope;
+		if (scopeOverride) {
+			testScope = scopeOverride;
+		}
 		testingRules = true;
 		testResult = null;
+		const requestBody =
+			scope === 'draft'
+				? {
+						rule: buildCreateRulePayload(getFormState()),
+						use_saved_rules: false,
+						sample: { artist: sampleArtist, track: sampleTrack, album: sampleAlbum }
+					}
+				: {
+						use_saved_rules: true,
+						sample: { artist: sampleArtist, track: sampleTrack, album: sampleAlbum }
+					};
 		try {
 			const res = await fetch('/api/edit-rules/test', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					use_saved_rules: true,
-					sample: { artist: sampleArtist, track: sampleTrack, album: sampleAlbum }
-				})
+				body: JSON.stringify(requestBody)
 			});
 			const body = await parseJsonSafe<{
 				matched?: boolean;
@@ -302,7 +385,12 @@
 				setBanner(body.error ?? 'Could not test edit rules.', 'error');
 				return;
 			}
-			testResult = { matched: Boolean(body.matched), before: body.before, after: body.after };
+			testResult = {
+				matched: Boolean(body.matched),
+				scope,
+				before: body.before,
+				after: body.after
+			};
 		} catch {
 			setBanner('Network error while testing edit rules.', 'error');
 		} finally {
@@ -310,15 +398,22 @@
 		}
 	}
 
-	async function previewApplyRules() {
+	async function previewApplyRules(rule?: EditRuleItem) {
 		if (previewingApply || applyingRules) return;
+		if (rule && pendingRuleActions[rule.id]) return;
+		invalidateApplyPreview();
 		const epoch = previewEpoch;
 		previewingApply = true;
+		if (rule) {
+			setRulePending(rule.id, 'preview');
+		}
 		try {
 			const res = await fetch('/api/edit-rules/apply', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ dry_run: true, limit: 2000 })
+				body: JSON.stringify(
+					rule ? { dry_run: true, limit: 2000, rule_id: rule.id } : { dry_run: true, limit: 2000 }
+				)
 			});
 			const body = await parseJsonSafe<{
 				scanned?: number;
@@ -333,13 +428,25 @@
 			const scanned = body.scanned ?? 0;
 			const matched = body.matched ?? 0;
 			const samples = Array.isArray(body.samples) ? body.samples : [];
-			applyPreview = { scanned, matched, samples };
-			setBanner(formatDryRunPreviewBanner(scanned, matched), matched > 0 ? 'success' : 'warning');
+			applyPreview = {
+				scanned,
+				matched,
+				samples,
+				ruleId: rule?.id ?? null,
+				ruleName: rule?.name ?? null
+			};
+			setBanner(
+				formatDryRunPreviewBanner(scanned, matched, rule?.name),
+				matched > 0 ? 'success' : 'warning'
+			);
 		} catch {
 			if (epoch !== previewEpoch) return;
 			setBanner('Network error while previewing rule matches.', 'error');
 		} finally {
 			previewingApply = false;
+			if (rule) {
+				setRulePending(rule.id, null);
+			}
 		}
 	}
 
@@ -347,9 +454,10 @@
 		if (!applyPreview || applyPreview.matched === 0 || applyingRules || previewingApply) return;
 		const matchedLabel = applyPreview.matched.toLocaleString();
 		const scannedLabel = applyPreview.scanned.toLocaleString();
+		const scopeText = applyPreview.ruleName ? `"${applyPreview.ruleName}"` : 'your active rules';
 		confirmAction = {
 			title: 'Apply edit rules to existing scrobbles?',
-			body: `Rewrite ${matchedLabel} matched ${applyPreview.matched === 1 ? 'scrobble' : 'scrobbles'} out of ${scannedLabel} recent scrobbles using your active rules. This updates your listening history in place.`,
+			body: `Rewrite ${matchedLabel} matched ${applyPreview.matched === 1 ? 'scrobble' : 'scrobbles'} out of ${scannedLabel} recent scrobbles using ${scopeText}. This updates your listening history in place.`,
 			confirmLabel: `Apply ${matchedLabel} ${applyPreview.matched === 1 ? 'change' : 'changes'}`,
 			confirmClass: 'fs-btn-primary',
 			onConfirm: () => applyRules()
@@ -358,13 +466,19 @@
 
 	async function applyRules() {
 		if (applyingRules || !applyPreview || applyPreview.matched === 0) return;
+		const targetRuleId = applyPreview.ruleId ?? null;
+		const targetRuleName = applyPreview.ruleName ?? null;
 		applyingRules = true;
 		previewEpoch += 1;
 		try {
 			const res = await fetch('/api/edit-rules/apply', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ dry_run: false, limit: 2000 })
+				body: JSON.stringify(
+					targetRuleId
+						? { dry_run: false, limit: 2000, rule_id: targetRuleId }
+						: { dry_run: false, limit: 2000 }
+				)
 			});
 			const body = await parseJsonSafe<{
 				scanned?: number;
@@ -377,7 +491,12 @@
 			}
 			applyPreview = null;
 			setBanner(
-				formatApplySummaryBanner(body.scanned ?? 0, body.matched ?? 0, body.updated ?? 0),
+				formatApplySummaryBanner(
+					body.scanned ?? 0,
+					body.matched ?? 0,
+					body.updated ?? 0,
+					targetRuleName
+				),
 				'success'
 			);
 			await loadRules();
@@ -468,7 +587,12 @@
 			>
 				{#each rules as rule (rule.id)}
 					{@const ruleAction = pendingRuleActions[rule.id] ?? null}
-					<li class="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
+					{@const isEditingRow = editingRuleId === rule.id}
+					<li
+						class="flex flex-col justify-between gap-3 p-4 transition-colors sm:flex-row sm:items-center {isEditingRow
+							? 'border-l-2 border-l-[var(--fs-accent)] bg-[var(--fs-surface-raised)]/45'
+							: ''}"
+					>
 						<div class="min-w-0 space-y-1.5">
 							<div class="flex flex-wrap items-center gap-2">
 								{#if rule.kind === 'regex' && rule.regex_pattern}
@@ -479,9 +603,9 @@
 									</code>
 									{#each rule.regex_fields as field (field)}
 										<span
-											class="rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-2 py-0.5 font-mono text-[0.75rem] text-[var(--fs-muted)]"
+											class="rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-2.5 py-0.5 text-[0.75rem] font-medium text-[var(--fs-muted)]"
 										>
-											{field}
+											{formatRegexTargetField(field)}
 										</span>
 									{/each}
 								{:else}
@@ -489,9 +613,9 @@
 										{rule.match_artist} — {rule.match_track}
 									</span>
 									<span
-										class="rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-2 py-0.5 text-[0.75rem] text-[var(--fs-muted)] uppercase"
+										class="rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] px-2.5 py-0.5 text-[0.75rem] font-medium text-[var(--fs-muted)]"
 									>
-										exact
+										Exact
 									</span>
 								{/if}
 								{#if !rule.enabled}
@@ -511,7 +635,30 @@
 								</span>
 							</p>
 						</div>
-						<div class="flex shrink-0 items-center gap-2">
+						<div class="flex shrink-0 flex-wrap items-center gap-2">
+							<button
+								type="button"
+								aria-label={`Edit ${rule.name}`}
+								aria-pressed={isEditingRow}
+								disabled={ruleAction !== null || creatingRule || applyingRules}
+								onclick={() => startEditRule(rule)}
+								class="fs-btn-ghost min-h-9 text-sm {isEditingRow
+									? 'border-[var(--fs-accent)] text-[var(--fs-accent)]'
+									: ''}"
+							>
+								Edit
+							</button>
+							<ActionButton
+								type="button"
+								aria-label={`Preview ${rule.name}`}
+								pending={ruleAction === 'preview'}
+								pendingLabel="Previewing…"
+								disabled={ruleAction !== null || previewingApply || applyingRules}
+								onclick={() => void previewApplyRules(rule)}
+								class="fs-btn-ghost min-h-9 text-sm"
+							>
+								Preview
+							</ActionButton>
 							<ActionButton
 								type="button"
 								pending={ruleAction === 'toggle'}
@@ -539,15 +686,35 @@
 		{/if}
 	</section>
 
-	<!-- New rule form -->
-	<section class="border-t border-[var(--fs-line)] pt-6">
+	<!-- New / Edit rule form -->
+	<section bind:this={editorSectionEl} class="border-t border-[var(--fs-line)] pt-6">
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-			<h2 class="fs-h2">New rule</h2>
+			<h2 class="fs-h2">
+				{#if editingRule}
+					Edit rule: {editingRule.name}
+				{:else}
+					New rule
+				{/if}
+			</h2>
 			<div
 				class="inline-flex self-start rounded-lg border border-[var(--fs-line)] bg-[#090c11] p-1"
 				role="group"
 				aria-label="Rule type"
 			>
+				<button
+					type="button"
+					aria-pressed={kind === 'exact'}
+					onclick={() => {
+						kind = 'exact';
+						selectedPresetId = null;
+					}}
+					class="fs-meta cursor-pointer rounded-md px-3 py-1 font-medium transition-colors {kind ===
+					'exact'
+						? 'bg-[var(--fs-surface-raised)] text-[var(--fs-accent)]'
+						: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+				>
+					Exact replace
+				</button>
 				<button
 					type="button"
 					aria-pressed={kind === 'regex'}
@@ -561,27 +728,30 @@
 				>
 					Regex cleanup
 				</button>
+			</div>
+		</div>
+
+		<div class="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Starter presets">
+			{#each EDIT_RULE_PRESETS as preset (preset.id)}
 				<button
 					type="button"
-					aria-pressed={kind === 'exact'}
-					onclick={() => {
-						kind = 'exact';
-					}}
-					class="fs-meta cursor-pointer rounded-md px-3 py-1 font-medium transition-colors {kind ===
-					'exact'
-						? 'bg-[var(--fs-surface-raised)] text-[var(--fs-accent)]'
-						: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+					aria-pressed={selectedPresetId === preset.id}
+					onclick={() => applyPreset(preset)}
+					class="fs-meta cursor-pointer rounded-full border px-3 py-1 font-medium transition-colors {selectedPresetId ===
+					preset.id
+						? 'border-[var(--fs-accent)]/60 bg-[var(--fs-accent)]/15 text-[var(--fs-accent)]'
+						: 'border-[var(--fs-line)] bg-[#090c11] text-[var(--fs-muted)] hover:border-[var(--fs-control-border)] hover:text-[var(--fs-ink)]'}"
 				>
-					Exact replace
+					{preset.label}
 				</button>
-			</div>
+			{/each}
 		</div>
 
 		<form
 			class="mt-4 grid gap-4 sm:grid-cols-2"
 			onsubmit={(event) => {
 				event.preventDefault();
-				void createRule();
+				void saveRule();
 			}}
 		>
 			<label class="fs-label sm:col-span-2">
@@ -610,19 +780,39 @@
 				</label>
 				<label class="fs-label">
 					Replace artist
-					<input type="text" bind:value={replaceArtist} class="fs-input mt-1 w-full" />
+					<input
+						type="text"
+						bind:value={replaceArtist}
+						placeholder="Keep original value"
+						class="fs-input mt-1 w-full"
+					/>
 				</label>
 				<label class="fs-label">
 					Replace album artist
-					<input type="text" bind:value={replaceAlbumArtist} class="fs-input mt-1 w-full" />
+					<input
+						type="text"
+						bind:value={replaceAlbumArtist}
+						placeholder="Keep original value"
+						class="fs-input mt-1 w-full"
+					/>
 				</label>
 				<label class="fs-label">
 					Replace track
-					<input type="text" bind:value={replaceTrack} class="fs-input mt-1 w-full" />
+					<input
+						type="text"
+						bind:value={replaceTrack}
+						placeholder="Keep original value"
+						class="fs-input mt-1 w-full"
+					/>
 				</label>
 				<label class="fs-label">
 					Replace album
-					<input type="text" bind:value={replaceAlbum} class="fs-input mt-1 w-full" />
+					<input
+						type="text"
+						bind:value={replaceAlbum}
+						placeholder="Keep original value"
+						class="fs-input mt-1 w-full"
+					/>
 				</label>
 			{:else}
 				<label class="fs-label sm:col-span-2">
@@ -651,7 +841,7 @@
 										onchange={() => toggleField(field)}
 										class="accent-[var(--fs-accent)]"
 									/>
-									<span class="font-mono">{field}</span>
+									<span>{formatRegexTargetField(field)}</span>
 								</label>
 							{/each}
 						</div>
@@ -713,7 +903,27 @@
 				</label>
 			{/if}
 
-			<div class="flex justify-end sm:col-span-2">
+			<div class="flex flex-wrap items-center justify-end gap-2 sm:col-span-2">
+				{#if editingRuleId}
+					<button
+						type="button"
+						disabled={creatingRule}
+						onclick={cancelEditRule}
+						class="fs-btn-ghost min-h-10"
+					>
+						Cancel
+					</button>
+				{/if}
+				<ActionButton
+					type="button"
+					pending={testingRules && testScope === 'draft'}
+					pendingLabel="Testing…"
+					disabled={creatingRule || applyingRules}
+					onclick={() => void testRules('draft')}
+					class="fs-btn-ghost min-h-10"
+				>
+					Test draft rule
+				</ActionButton>
 				<ActionButton
 					type="submit"
 					pending={creatingRule}
@@ -721,7 +931,7 @@
 					disabled={applyingRules}
 					class="fs-btn-primary min-h-10"
 				>
-					Save rule
+					{editingRuleId ? 'Save changes' : 'Save rule'}
 				</ActionButton>
 			</div>
 		</form>
@@ -729,12 +939,46 @@
 
 	<!-- Test & apply rules -->
 	<section class="space-y-5 border-t border-[var(--fs-line)] pt-6">
-		<div>
-			<h2 class="fs-h2">Test &amp; apply rules</h2>
-			<p class="fs-meta mt-1 text-[var(--fs-muted)]">
-				Test saved rules against a sample track or preview retroactive changes against your recent
-				listening history before committing.
-			</p>
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+			<div>
+				<h2 class="fs-h2">Test &amp; preview</h2>
+				<p class="fs-meta mt-1 text-[var(--fs-muted)]">
+					Test your draft rule or all saved rules against a sample track, or preview retroactive
+					changes before applying.
+				</p>
+			</div>
+			<div
+				class="inline-flex self-start rounded-lg border border-[var(--fs-line)] bg-[#090c11] p-1"
+				role="group"
+				aria-label="Test scope"
+			>
+				<button
+					type="button"
+					aria-pressed={testScope === 'draft'}
+					onclick={() => {
+						testScope = 'draft';
+					}}
+					class="fs-meta cursor-pointer rounded-md px-3 py-1 font-medium transition-colors {testScope ===
+					'draft'
+						? 'bg-[var(--fs-surface-raised)] text-[var(--fs-accent)]'
+						: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+				>
+					Draft rule
+				</button>
+				<button
+					type="button"
+					aria-pressed={testScope === 'saved'}
+					onclick={() => {
+						testScope = 'saved';
+					}}
+					class="fs-meta cursor-pointer rounded-md px-3 py-1 font-medium transition-colors {testScope ===
+					'saved'
+						? 'bg-[var(--fs-surface-raised)] text-[var(--fs-accent)]'
+						: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
+				>
+					All saved rules
+				</button>
+			</div>
 		</div>
 
 		<form
@@ -763,23 +1007,49 @@
 					pendingLabel="Testing…"
 					class="fs-btn-ghost min-h-10"
 				>
-					Run sample test
+					{testScope === 'draft' ? 'Test draft rule' : 'Run sample test'}
 				</ActionButton>
 			</div>
 		</form>
 
 		{#if testResult}
 			<div class="rounded-xl border border-[var(--fs-line)] bg-[#090c11]/80 p-3.5">
-				<p class="fs-meta text-[var(--fs-muted)]">
-					{testResult.matched ? 'Rules matched.' : 'No rules matched.'}
-				</p>
-				<p class="fs-meta mt-1.5 font-mono text-[var(--fs-muted)]">
-					{formatSampleLine(testResult.before)}
-				</p>
-				<p class="fs-meta mt-1 font-mono text-[var(--fs-accent)]">
-					<span aria-hidden="true">→</span>
-					{formatSampleLine(testResult.after)}
-				</p>
+				<div class="flex items-center gap-2">
+					<span
+						class="inline-block h-2 w-2 rounded-full {testResult.matched
+							? 'bg-[var(--fs-accent)]'
+							: 'bg-[var(--fs-muted)]'}"
+						aria-hidden="true"
+					></span>
+					<p
+						class="text-[0.75rem] font-semibold tracking-wider uppercase {testResult.matched
+							? 'text-[var(--fs-accent)]'
+							: 'text-[var(--fs-muted)]'}"
+					>
+						{#if testResult.scope === 'draft'}
+							{testResult.matched ? 'Draft rule matched' : 'Draft rule did not match'}
+						{:else}
+							{testResult.matched ? 'Saved rules matched' : 'No saved rules matched'}
+						{/if}
+					</p>
+				</div>
+				<div class="fs-meta mt-2 flex flex-wrap items-center gap-2 font-mono">
+					<span
+						class="rounded px-2 py-0.5 {testResult.matched
+							? 'bg-[var(--fs-danger)]/15 text-[var(--fs-danger)] line-through'
+							: 'text-[var(--fs-muted)]'}"
+					>
+						{formatSampleLine(testResult.before)}
+					</span>
+					<span class="font-semibold text-[var(--fs-accent)]" aria-hidden="true">→</span>
+					<span
+						class="rounded px-2 py-0.5 {testResult.matched
+							? 'bg-[var(--fs-accent)]/15 text-[var(--fs-accent)]'
+							: 'text-[var(--fs-ink)]'}"
+					>
+						{formatSampleLine(testResult.after)}
+					</span>
+				</div>
 			</div>
 		{/if}
 
@@ -793,7 +1063,12 @@
 					<div
 						class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/40 px-4 py-2.5"
 					>
-						<span class="fs-meta font-medium text-[var(--fs-muted)]">Dry-run preview</span>
+						<span class="fs-meta font-medium text-[var(--fs-muted)]">
+							Dry-run preview ·
+							<span class="text-[var(--fs-ink)]">
+								{applyPreview.ruleName ? `Rule: ${applyPreview.ruleName}` : 'All active rules'}
+							</span>
+						</span>
 						<span class="fs-meta fs-tabular font-mono text-[var(--fs-accent)]">
 							Scanned {applyPreview.scanned.toLocaleString()} · Matched
 							{applyPreview.matched.toLocaleString()}
@@ -802,7 +1077,8 @@
 
 					{#if applyPreview.matched === 0}
 						<p class="fs-meta px-4 py-3 text-[var(--fs-muted)]">
-							No recent scrobbles matched your active rules.
+							No recent scrobbles matched
+							{applyPreview.ruleName ? `"${applyPreview.ruleName}"` : 'your active rules'}.
 						</p>
 					{:else}
 						<ul class="divide-y divide-[var(--fs-line)]/70">
