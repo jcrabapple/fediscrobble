@@ -11,10 +11,12 @@ import {
 	ATPROTO_OAUTH_COOKIE_NAME,
 	discoverAtProtoOAuthServer,
 	exchangeAtProtoOAuthCode,
+	isAtProtoOAuthEnabled,
 	parseAtProtoOAuthCookie
 } from '#lib/server/atproto-oauth';
 import { db } from '#lib/server/db';
 import { mirrors } from '#lib/server/db/schema';
+import { getPublicOrigin } from '#lib/server/url';
 
 function redirectWithError(message: string): never {
 	const params = new URLSearchParams({
@@ -40,6 +42,12 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 	const payload = parseAtProtoOAuthCookie(cookieRaw);
 	if (!payload) {
 		redirectWithError('Bluesky authorization session expired — please try connecting again.');
+	}
+
+	if (!isAtProtoOAuthEnabled(getPublicOrigin(url.origin))) {
+		redirectWithError(
+			'ATProto OAuth requires a public HTTPS origin. Use the App Password fallback for local or HTTP servers.'
+		);
 	}
 
 	const stateMatches =
