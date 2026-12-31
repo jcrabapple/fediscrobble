@@ -8,11 +8,10 @@
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
-	import FormField from '#lib/components/FormField.svelte';
+	import InlineScrobbleEditor from '#lib/components/InlineScrobbleEditor.svelte';
 	import ObsessionModal from '#lib/components/ObsessionModal.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import { albumHref, artistHref, formatRelativeTime, trackHref } from '#lib/entity-urls';
-	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import { formatScrobbleSource } from '#lib/format-source';
 	import {
 		isSameObsessionTrack,
@@ -507,142 +506,24 @@
 						};
 					}}
 				>
-					<div class="mb-4">
-						<MusicBrainzLinker
-							initialQuery={`${editArtist} ${editTrack}`.trim()}
-							onapply={(meta: {
-								track?: string;
-								artist?: string;
-								album?: string;
-								recordingMbid?: string;
-								releaseMbid?: string;
-								isrc?: string;
-							}) => {
-								if (meta.track) editTrack = meta.track;
-								if (meta.artist) editArtist = meta.artist;
-								if (meta.album) editAlbum = meta.album;
-								if (meta.recordingMbid) editRecordingMbid = meta.recordingMbid;
-								if (meta.releaseMbid) editReleaseMbid = meta.releaseMbid;
-								if (meta.isrc) editIsrc = meta.isrc;
-							}}
-						/>
-					</div>
-					<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-						<FormField id="listen-edit-track" label="Track">
-							<input
-								bind:this={editTrackInputEl}
-								id="listen-edit-track"
-								name="trackName"
-								type="text"
-								maxlength="300"
-								required
-								bind:value={editTrack}
-								disabled={savingEdit}
-								class="fs-input w-full"
-							/>
-						</FormField>
-						<FormField id="listen-edit-artist" label="Artist">
-							<input
-								id="listen-edit-artist"
-								name="artistName"
-								type="text"
-								maxlength="300"
-								required
-								bind:value={editArtist}
-								disabled={savingEdit}
-								class="fs-input w-full"
-							/>
-						</FormField>
-						<FormField id="listen-edit-album" label="Album">
-							<input
-								id="listen-edit-album"
-								name="albumName"
-								type="text"
-								maxlength="300"
-								bind:value={editAlbum}
-								disabled={savingEdit}
-								class="fs-input w-full"
-							/>
-						</FormField>
-						<FormField id="listen-edit-album-artist" label="Album artist">
-							<input
-								id="listen-edit-album-artist"
-								name="albumArtist"
-								type="text"
-								maxlength="300"
-								bind:value={editAlbumArtist}
-								disabled={savingEdit}
-								class="fs-input w-full"
-							/>
-						</FormField>
-						<FormField id="listen-edit-recording-mbid" label="Recording MBID">
-							<input
-								id="listen-edit-recording-mbid"
-								name="recordingMbid"
-								type="text"
-								maxlength="36"
-								bind:value={editRecordingMbid}
-								disabled={savingEdit}
-								class="fs-input w-full font-mono text-sm"
-							/>
-						</FormField>
-						<FormField id="listen-edit-release-mbid" label="Release MBID">
-							<input
-								id="listen-edit-release-mbid"
-								name="releaseMbid"
-								type="text"
-								maxlength="36"
-								bind:value={editReleaseMbid}
-								disabled={savingEdit}
-								class="fs-input w-full font-mono text-sm"
-							/>
-						</FormField>
-						<FormField id="listen-edit-isrc" label="ISRC">
-							<input
-								id="listen-edit-isrc"
-								name="isrc"
-								type="text"
-								maxlength="12"
-								bind:value={editIsrc}
-								disabled={savingEdit}
-								class="fs-input w-full font-mono text-sm"
-							/>
-						</FormField>
-					</div>
-					<div class="mt-3 flex flex-wrap gap-4">
-						<label class="fs-meta flex items-center gap-2">
-							<input type="checkbox" name="rememberRule" bind:checked={rememberRule} />
-							Remember edit rule
-						</label>
-						<label class="fs-meta flex items-center gap-2">
-							<input type="checkbox" name="applyToMatching" bind:checked={applyToMatching} />
-							Apply to all matching listens
-						</label>
-					</div>
-					{#if editError}
-						<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{editError}</p>
-					{/if}
-					<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
-						<p class="fs-meta text-[var(--fs-muted)]">Original listen timestamp is preserved.</p>
-						<div class="flex items-center gap-2">
-							<button
-								type="button"
-								disabled={savingEdit}
-								onclick={() => void closeEditor()}
-								class="fs-btn-ghost"
-							>
-								Cancel
-							</button>
-							<ActionButton
-								type="submit"
-								pending={savingEdit}
-								pendingLabel="Saving…"
-								class="fs-btn-primary"
-							>
-								Save changes
-							</ActionButton>
-						</div>
-					</div>
+					<InlineScrobbleEditor
+						mode="single"
+						idPrefix="listen-edit"
+						bind:track={editTrack}
+						bind:artist={editArtist}
+						bind:album={editAlbum}
+						bind:albumArtist={editAlbumArtist}
+						bind:recordingMbid={editRecordingMbid}
+						bind:releaseMbid={editReleaseMbid}
+						bind:isrc={editIsrc}
+						bind:applyToMatching
+						bind:rememberRule
+						bind:trackInputEl={editTrackInputEl}
+						saving={savingEdit}
+						error={editError}
+						errorId="listen-edit-error"
+						oncancel={() => void closeEditor()}
+					/>
 				</form>
 			</div>
 		{/if}

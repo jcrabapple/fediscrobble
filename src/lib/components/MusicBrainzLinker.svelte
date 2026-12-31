@@ -29,9 +29,13 @@
 
 	let {
 		initialQuery = '',
+		idPrefix = 'mb-linker',
+		defaultSearchType = 'recording',
 		onapply
 	}: {
 		initialQuery?: string;
+		idPrefix?: string;
+		defaultSearchType?: 'recording' | 'release' | 'artist';
 		onapply: (meta: {
 			track?: string;
 			artist?: string;
@@ -43,12 +47,20 @@
 	} = $props();
 
 	let searchType = $state<'recording' | 'release' | 'artist'>('recording');
+	let searchTypeInitialized = false;
 	let query = $state('');
 	let pasteValue = $state('');
 	let loading = $state(false);
 	let errorMessage = $state<string | null>(null);
 	let results = $state<SearchItem[]>([]);
 	let lookup = $state<LookupResult | null>(null);
+
+	$effect(() => {
+		if (!searchTypeInitialized) {
+			searchType = defaultSearchType;
+			searchTypeInitialized = true;
+		}
+	});
 
 	$effect(() => {
 		if (initialQuery && !query) query = initialQuery;
@@ -107,7 +119,7 @@
 
 	function applyLookup(result: LookupResult, releaseMbid: string | null) {
 		onapply({
-			track: result.type === 'artist' ? undefined : result.title,
+			track: result.type === 'recording' ? result.title : undefined,
 			artist: result.artist,
 			album:
 				result.type === 'release'
@@ -146,15 +158,15 @@
 	</p>
 
 	<div class="mt-3 flex flex-wrap items-end gap-2">
-		<label class="sr-only" for="mb-linker-type">Entity type</label>
-		<select id="mb-linker-type" bind:value={searchType} class="fs-input">
+		<label class="sr-only" for={`${idPrefix}-type`}>Entity type</label>
+		<select id={`${idPrefix}-type`} bind:value={searchType} class="fs-input">
 			<option value="recording">Recording</option>
 			<option value="release">Release</option>
 			<option value="artist">Artist</option>
 		</select>
-		<label class="sr-only" for="mb-linker-query">Search MusicBrainz</label>
+		<label class="sr-only" for={`${idPrefix}-query`}>Search MusicBrainz</label>
 		<input
-			id="mb-linker-query"
+			id={`${idPrefix}-query`}
 			type="text"
 			bind:value={query}
 			placeholder="Artist, album, or track"
@@ -171,9 +183,9 @@
 	</div>
 
 	<div class="mt-2 flex flex-wrap items-end gap-2">
-		<label class="sr-only" for="mb-linker-paste">Paste MBID, ISRC, or MusicBrainz URL</label>
+		<label class="sr-only" for={`${idPrefix}-paste`}>Paste MBID, ISRC, or MusicBrainz URL</label>
 		<input
-			id="mb-linker-paste"
+			id={`${idPrefix}-paste`}
 			type="text"
 			bind:value={pasteValue}
 			placeholder="MBID, ISRC (e.g. GBBPW9800012), or musicbrainz.org URL"

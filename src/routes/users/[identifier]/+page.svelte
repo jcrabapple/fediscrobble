@@ -8,9 +8,9 @@
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
+	import InlineScrobbleEditor from '#lib/components/InlineScrobbleEditor.svelte';
 	import ListeningActivityChart from '#lib/components/ListeningActivityChart.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
-	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
@@ -26,6 +26,7 @@
 		type ProfileChartCategory
 	} from '#lib/listening-activity';
 	import { isFeaturedMirrorOfObsession, type ObsessionView } from '#lib/obsession';
+	import { buildBulkEditUpdatePayload } from '#lib/scrobble-edit';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
@@ -103,6 +104,26 @@
 				row.artistName.trim().toLowerCase() === firstArtist &&
 				row.trackName.trim().toLowerCase() === firstTrack
 		);
+	});
+	let bulkLinkerInitialQuery = $derived.by(() => {
+		const typedQuery = selectedShareMatchingTrack
+			? `${bulkEditArtist} ${bulkEditTrack}`.trim()
+			: `${bulkEditArtist} ${bulkEditAlbum}`.trim();
+		if (typedQuery) return typedQuery;
+		const firstSelected = data.stats.recentScrobbles.find((item) => selectedSet.has(item.id));
+		if (!firstSelected) return '';
+		return selectedShareMatchingTrack
+			? `${firstSelected.artistName} ${firstSelected.trackName}`.trim()
+			: `${firstSelected.artistName} ${firstSelected.albumName}`.trim();
+	});
+	let bulkRememberRuleDisabledReason = $derived.by(() => {
+		if (!selectedShareMatchingTrack) {
+			return 'Unavailable across mixed tracks — select spins of the same artist and track to save a reusable rule.';
+		}
+		if (!bulkEditHasTextField) {
+			return 'Enter a track, artist, album, or album artist change to save a reusable rule.';
+		}
+		return null;
 	});
 
 	let manualScrobbleOpen = $state(false);
@@ -332,13 +353,6 @@
 		bulkEditTriggerEl?.focus();
 	}
 
-	function handleBulkEditKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && !bulkEditing) {
-			e.preventDefault();
-			void cancelBulkEdit();
-		}
-	}
-
 	async function submitBulkEdit(e: SubmitEvent) {
 		e.preventDefault();
 		if (bulkEditing) return;
@@ -351,14 +365,18 @@
 			return;
 		}
 
-		const updatePayload: Record<string, string> = {};
-		if (bulkEditTrack.trim()) updatePayload.track = bulkEditTrack.trim();
-		if (bulkEditArtist.trim()) updatePayload.artist = bulkEditArtist.trim();
-		if (bulkEditAlbum.trim()) updatePayload.album = bulkEditAlbum.trim();
-		if (bulkEditAlbumArtist.trim()) updatePayload.album_artist = bulkEditAlbumArtist.trim();
-		if (bulkEditRecordingMbid.trim()) updatePayload.recording_mbid = bulkEditRecordingMbid.trim();
-		if (bulkEditReleaseMbid.trim()) updatePayload.release_mbid = bulkEditReleaseMbid.trim();
-		if (bulkEditIsrc.trim()) updatePayload.isrc = bulkEditIsrc.trim();
+		const updatePayload = buildBulkEditUpdatePayload(
+			{
+				track: bulkEditTrack,
+				artist: bulkEditArtist,
+				album: bulkEditAlbum,
+				albumArtist: bulkEditAlbumArtist,
+				recordingMbid: bulkEditRecordingMbid,
+				releaseMbid: bulkEditReleaseMbid,
+				isrc: bulkEditIsrc
+			},
+			{ allowTrackSpecificCatalogIds: selectedShareMatchingTrack }
+		);
 
 		if (Object.keys(updatePayload).length === 0) {
 			const msg = 'Enter at least one field to update.';
@@ -475,13 +493,6 @@
 		editError = null;
 		await tick();
 		editButtonEls.get(id)?.focus();
-	}
-
-	function handleEditKeydown(e: KeyboardEvent, id: string) {
-		if (e.key === 'Escape' && savingEditId !== id) {
-			e.preventDefault();
-			void cancelEdit(id);
-		}
 	}
 
 	let collageSize = $state<3 | 4 | 5>(3);
@@ -2085,131 +2096,27 @@
 									Leave a field blank to keep each spin’s existing value.
 								</p>
 							</div>
-							<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-								<FormField id="bulk-edit-track" label="Track">
-									<input
-										bind:this={bulkEditTrackInputEl}
-										id="bulk-edit-track"
-										type="text"
-										maxlength="300"
-										placeholder="Keep existing"
-										bind:value={bulkEditTrack}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-artist" label="Artist">
-									<input
-										id="bulk-edit-artist"
-										type="text"
-										maxlength="300"
-										placeholder="Keep existing"
-										bind:value={bulkEditArtist}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-album" label="Album">
-									<input
-										id="bulk-edit-album"
-										type="text"
-										maxlength="300"
-										placeholder="Keep existing"
-										bind:value={bulkEditAlbum}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-album-artist" label="Album artist">
-									<input
-										id="bulk-edit-album-artist"
-										type="text"
-										maxlength="300"
-										placeholder="Keep existing"
-										bind:value={bulkEditAlbumArtist}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-recording-mbid" label="Recording MBID">
-									<input
-										id="bulk-edit-recording-mbid"
-										type="text"
-										maxlength="36"
-										placeholder="Keep existing"
-										bind:value={bulkEditRecordingMbid}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full font-mono text-sm"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-release-mbid" label="Release MBID">
-									<input
-										id="bulk-edit-release-mbid"
-										type="text"
-										maxlength="36"
-										placeholder="Keep existing"
-										bind:value={bulkEditReleaseMbid}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full font-mono text-sm"
-									/>
-								</FormField>
-								<FormField id="bulk-edit-isrc" label="ISRC">
-									<input
-										id="bulk-edit-isrc"
-										type="text"
-										maxlength="15"
-										placeholder="Keep existing"
-										bind:value={bulkEditIsrc}
-										disabled={bulkEditing}
-										onkeydown={handleBulkEditKeydown}
-										class="fs-input w-full font-mono text-sm"
-									/>
-								</FormField>
-							</div>
-							{#if selectedShareMatchingTrack}
-								<div class="mt-3 flex flex-wrap items-center gap-6">
-									<label
-										class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
-									>
-										<input
-											type="checkbox"
-											bind:checked={bulkRememberRule}
-											disabled={bulkEditing || !bulkEditHasTextField}
-											class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-										/>
-										<span>Remember edit rule</span>
-									</label>
-								</div>
-							{/if}
-							{#if bulkError}
-								<p role="alert" class="fs-meta mt-3 text-[var(--fs-danger)]">{bulkError}</p>
-							{/if}
-							<div
-								class="mt-4 flex flex-col gap-3 border-t border-[var(--fs-line)] pt-3 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<p class="fs-meta text-[var(--fs-muted)]">
-									Original listen timestamps are preserved
-								</p>
-								<div class="flex items-center justify-end gap-2.5">
-									<button
-										type="button"
-										disabled={bulkEditing}
-										onclick={() => void cancelBulkEdit()}
-										class="fs-btn-ghost"
-									>
-										Cancel
-									</button>
-									<button type="submit" disabled={bulkEditing} class="fs-btn-primary">
-										{bulkEditing ? 'Saving…' : 'Apply bulk edit'}
-									</button>
-								</div>
-							</div>
+							<InlineScrobbleEditor
+								mode="bulk"
+								idPrefix="bulk-edit"
+								bind:track={bulkEditTrack}
+								bind:artist={bulkEditArtist}
+								bind:album={bulkEditAlbum}
+								bind:albumArtist={bulkEditAlbumArtist}
+								bind:recordingMbid={bulkEditRecordingMbid}
+								bind:releaseMbid={bulkEditReleaseMbid}
+								bind:isrc={bulkEditIsrc}
+								bind:rememberRule={bulkRememberRule}
+								bind:trackInputEl={bulkEditTrackInputEl}
+								saving={bulkEditing}
+								error={bulkError}
+								errorId="bulk-edit-error"
+								disableTrackSpecificCatalogIds={!selectedShareMatchingTrack}
+								rememberRuleDisabled={!selectedShareMatchingTrack || !bulkEditHasTextField}
+								rememberRuleDisabledReason={bulkRememberRuleDisabledReason}
+								linkerInitialQuery={bulkLinkerInitialQuery}
+								oncancel={() => void cancelBulkEdit()}
+							/>
 						</form>
 					</div>
 				{/if}
@@ -2474,26 +2381,6 @@
 								id={`edit-scrobble-panel-${item.id}`}
 								class="mt-3.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-4"
 							>
-								<div class="mb-4">
-									<MusicBrainzLinker
-										initialQuery={`${editArtist} ${editTrack}`.trim()}
-										onapply={(meta: {
-											track?: string;
-											artist?: string;
-											album?: string;
-											recordingMbid?: string;
-											releaseMbid?: string;
-											isrc?: string;
-										}) => {
-											if (meta.track) editTrack = meta.track;
-											if (meta.artist) editArtist = meta.artist;
-											if (meta.album) editAlbum = meta.album;
-											if (meta.recordingMbid) editRecordingMbid = meta.recordingMbid;
-											if (meta.releaseMbid) editReleaseMbid = meta.releaseMbid;
-											if (meta.isrc) editIsrc = meta.isrc;
-										}}
-									/>
-								</div>
 								<form
 									method="POST"
 									action={buildActionHref('editScrobble')}
@@ -2581,166 +2468,25 @@
 									}}
 								>
 									<input type="hidden" name="scrobbleId" value={item.id} />
-									<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-										<FormField id={`edit-track-${item.id}`} label="Track">
-											<input
-												bind:this={editTrackInputEl}
-												id={`edit-track-${item.id}`}
-												name="trackName"
-												type="text"
-												maxlength="300"
-												aria-required="true"
-												aria-invalid={editError && !editTrack.trim() ? 'true' : undefined}
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editTrack}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full"
-											/>
-										</FormField>
-										<FormField id={`edit-artist-${item.id}`} label="Artist">
-											<input
-												bind:this={editArtistInputEl}
-												id={`edit-artist-${item.id}`}
-												name="artistName"
-												type="text"
-												maxlength="300"
-												aria-required="true"
-												aria-invalid={editError && !editArtist.trim() ? 'true' : undefined}
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editArtist}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full"
-											/>
-										</FormField>
-										<FormField id={`edit-album-${item.id}`} label="Album">
-											<input
-												id={`edit-album-${item.id}`}
-												name="albumName"
-												type="text"
-												maxlength="300"
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editAlbum}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full"
-											/>
-										</FormField>
-										<FormField id={`edit-album-artist-${item.id}`} label="Album artist">
-											<input
-												id={`edit-album-artist-${item.id}`}
-												name="albumArtist"
-												type="text"
-												maxlength="300"
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editAlbumArtist}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full"
-											/>
-										</FormField>
-										<FormField id={`edit-recording-mbid-${item.id}`} label="Recording MBID">
-											<input
-												id={`edit-recording-mbid-${item.id}`}
-												name="recordingMbid"
-												type="text"
-												maxlength="36"
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editRecordingMbid}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full font-mono text-sm"
-											/>
-										</FormField>
-										<FormField id={`edit-release-mbid-${item.id}`} label="Release MBID">
-											<input
-												id={`edit-release-mbid-${item.id}`}
-												name="releaseMbid"
-												type="text"
-												maxlength="36"
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editReleaseMbid}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full font-mono text-sm"
-											/>
-										</FormField>
-										<FormField id={`edit-isrc-${item.id}`} label="ISRC">
-											<input
-												id={`edit-isrc-${item.id}`}
-												name="isrc"
-												type="text"
-												maxlength="15"
-												aria-describedby={editError ? `edit-error-${item.id}` : undefined}
-												bind:value={editIsrc}
-												disabled={savingEditId === item.id}
-												onkeydown={(e) => handleEditKeydown(e, item.id)}
-												class="fs-input w-full font-mono text-sm"
-											/>
-										</FormField>
-									</div>
-									<div class="mt-3 flex flex-wrap items-center gap-6">
-										<label
-											class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
-										>
-											<input
-												type="checkbox"
-												name="applyToMatching"
-												bind:checked={editApplyToMatching}
-												disabled={savingEditId === item.id}
-												class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-											/>
-											<span>Apply to all matching listens</span>
-										</label>
-										<label
-											class="fs-meta inline-flex cursor-pointer items-center gap-2 text-[var(--fs-ink)] select-none"
-										>
-											<input
-												type="checkbox"
-												name="rememberRule"
-												bind:checked={editRememberRule}
-												disabled={savingEditId === item.id}
-												class="h-4 w-4 rounded accent-[var(--fs-accent)]"
-											/>
-											<span>Remember edit rule</span>
-										</label>
-									</div>
-									{#if editError}
-										<p
-											id={`edit-error-${item.id}`}
-											role="alert"
-											class="fs-meta mt-3 text-[var(--fs-danger)]"
-										>
-											{editError}
-										</p>
-									{/if}
-									<div
-										class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-									>
-										<p class="fs-meta text-[var(--fs-muted)]">
-											Original listen timestamp is preserved
-										</p>
-										<div class="flex items-center justify-end gap-2.5">
-											<button
-												type="button"
-												disabled={savingEditId === item.id}
-												onclick={() => {
-													void cancelEdit(item.id);
-												}}
-												class="fs-btn-ghost"
-											>
-												Cancel
-											</button>
-											<button
-												type="submit"
-												disabled={savingEditId === item.id}
-												class="fs-btn-primary"
-											>
-												{savingEditId === item.id ? 'Saving…' : 'Save changes'}
-											</button>
-										</div>
-									</div>
+									<InlineScrobbleEditor
+										mode="single"
+										idPrefix={`edit-${item.id}`}
+										bind:track={editTrack}
+										bind:artist={editArtist}
+										bind:album={editAlbum}
+										bind:albumArtist={editAlbumArtist}
+										bind:recordingMbid={editRecordingMbid}
+										bind:releaseMbid={editReleaseMbid}
+										bind:isrc={editIsrc}
+										bind:applyToMatching={editApplyToMatching}
+										bind:rememberRule={editRememberRule}
+										bind:trackInputEl={editTrackInputEl}
+										bind:artistInputEl={editArtistInputEl}
+										saving={savingEditId === item.id}
+										error={editError}
+										errorId={`edit-error-${item.id}`}
+										oncancel={() => void cancelEdit(item.id)}
+									/>
 								</form>
 							</div>
 						{/if}
