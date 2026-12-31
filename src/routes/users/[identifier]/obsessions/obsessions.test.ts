@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { render } from 'svelte/server';
 import { eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
-import { actors, apFollows, localAccounts, obsessions } from '#lib/server/db/schema';
+import { actors, apFollows, localAccounts, obsessions, scrobbles } from '#lib/server/db/schema';
 import { clearActorObsession, setActorObsession } from '#lib/server/reports';
 import { _loadProfilePageData } from '../+page.server';
 import ProfilePage from '../+page.svelte';
@@ -122,21 +122,88 @@ describe('Profile obsession card and /obsessions history route', () => {
 		});
 		expect(ownerData.active).toBeNull();
 		expect(ownerData.history).toEqual([]);
+		expect(ownerData.defaultVisibility).toBe('public');
+		expect(ownerData.recentTracks).toEqual([]);
 
 		const ownerHtml = render(ObsessionsPage, {
 			props: { data: { ...ownerData, viewer: null, publicOrigin: 'https://fediscrobble.app' } }
 		}).body;
 		expect(ownerHtml).toContain('You have not set any track obsessions yet.');
 		expect(ownerHtml).toContain('Set as obsession');
+		expect(ownerHtml).toContain('Browse your recent spins');
 
 		const anonData = await _loadObsessionsPageData({
 			identifier: 'obsession_owner',
 			locals: anonLocals
 		});
+		expect(anonData.defaultVisibility).toBeNull();
+		expect(anonData.recentTracks).toEqual([]);
 		const anonHtml = render(ObsessionsPage, {
 			props: { data: { ...anonData, viewer: null, publicOrigin: 'https://fediscrobble.app' } }
 		}).body;
 		expect(anonHtml).toContain('Obsession Owner has no visible obsessions yet.');
+	});
+
+	it('returns up to 10 unique recent tracks for owners and renders an inline picker in the empty state', async () => {
+		await db.delete(obsessions).where(eq(obsessions.actorId, ownerActorId));
+		await db.delete(scrobbles).where(eq(scrobbles.actorId, ownerActorId));
+
+		const baseMs = Date.now() - 20 * 60 * 1000;
+		const rows = Array.from({ length: 12 }, (_, idx) => ({
+			actorId: ownerActorId,
+			trackName: `Picker Track ${idx + 1}`,
+			artistName: `Picker Artist ${idx + 1}`,
+			albumName: `Picker Album ${idx + 1}`,
+			normalizedArtistKey: `picker artist ${idx + 1}`,
+			normalizedTrackKey: `picker artist ${idx + 1}::picker track ${idx + 1}`,
+			visibility: idx === 11 ? 'followers' : 'public',
+			source: 'web',
+			listenedAt: new Date(baseMs + idx * 60 * 1000)
+		}));
+		// Add a duplicate play of Track 12 at an earlier timestamp to verify deduplication
+		rows.push({
+			actorId: ownerActorId,
+			trackName: 'Picker Track 12',
+			artistName: 'Picker Artist 12',
+			albumName: 'Picker Album 12',
+			normalizedArtistKey: 'picker artist 12',
+			normalizedTrackKey: 'picker artist 12::picker track 12',
+			visibility: 'public',
+			source: 'web',
+			listenedAt: new Date(baseMs - 5 * 60 * 1000)
+		});
+		await db.insert(scrobbles).values(rows);
+
+		const ownerData = await _loadObsessionsPageData({
+			identifier: 'obsession_owner',
+			locals: ownerLocals
+		});
+		expect(ownerData.recentTracks).toHaveLength(10);
+		expect(ownerData.recentTracks[0]?.track).toBe('Picker Track 12');
+		expect(ownerData.recentTracks[9]?.track).toBe('Picker Track 3');
+
+		const ownerHtml = render(ObsessionsPage, {
+			props: { data: { ...ownerData, viewer: null, publicOrigin: 'https://fediscrobble.app' } }
+		}).body;
+		expect(ownerHtml).toContain('Picker Track 12');
+		expect(ownerHtml).toContain('Set Picker Track 12 by Picker Artist 12 as obsession');
+		expect(ownerHtml).not.toContain('Browse your recent spins');
+
+		// Non-owners do not receive recentTracks or picker controls
+		const anonData = await _loadObsessionsPageData({
+			identifier: 'obsession_owner',
+			locals: anonLocals
+		});
+		expect(anonData.recentTracks).toEqual([]);
+		expect(anonData.defaultVisibility).toBeNull();
+		const anonHtml = render(ObsessionsPage, {
+			props: { data: { ...anonData, viewer: null, publicOrigin: 'https://fediscrobble.app' } }
+		}).body;
+		expect(anonHtml).not.toContain('Picker Track 12');
+		expect(anonHtml).not.toContain('Set as obsession');
+
+		// Clean up seeded scrobbles for subsequent tests
+		await db.delete(scrobbles).where(eq(scrobbles.actorId, ownerActorId));
 	});
 
 	it('keeps the profile obsession card visible alongside a manual featured pin without duplicating mirrored pins', async () => {
@@ -176,6 +243,7 @@ describe('Profile obsession card and /obsessions history route', () => {
 		expect(htmlWithManualPin).toContain('Current obsession');
 		expect(htmlWithManualPin).toContain('Jigsaw Falling Into Place');
 		expect(htmlWithManualPin).toContain('Late-night drive staple');
+		expect(htmlWithManualPin).toContain('aria-label="Edit current obsession"');
 		expect(htmlWithManualPin).toContain('End obsession');
 		expect(htmlWithManualPin).toContain('View history');
 
@@ -296,6 +364,82 @@ describe('Profile obsession card and /obsessions history route', () => {
 		expect(renderedHistory).toContain('I Believe in You');
 		expect(renderedHistory).toContain('Roads');
 		expect(renderedHistory).toContain('Ended early');
+		expect(renderedHistory).toContain('aria-label="Edit current obsession"');
+		expect(renderedHistory).toContain('Pin again');
+		expect(renderedHistory).toContain('Pin Roads by Portishead as obsession again');
+
+		// Visitor rendering of history hides Edit and Pin again
+		const visitorHistoryHtml = render(ObsessionsPage, {
+			props: { data: { ...anonHistory, viewer: null, publicOrigin: 'https://fediscrobble.app' } }
+		}).body;
+		expect(visitorHistoryHtml).toContain('Roads');
+		expect(visitorHistoryHtml).not.toContain('Edit current obsession');
+		expect(visitorHistoryHtml).not.toContain('Pin again');
+	});
+
+	it('renders per-row Obsession buttons in Recent spins for owners with active highlight and hides them for visitors', async () => {
+		await db.delete(obsessions).where(eq(obsessions.actorId, ownerActorId));
+		await db.delete(scrobbles).where(eq(scrobbles.actorId, ownerActorId));
+
+		await db.insert(scrobbles).values([
+			{
+				actorId: ownerActorId,
+				trackName: 'Midnight City',
+				artistName: 'M83',
+				albumName: "Hurry Up, We're Dreaming",
+				normalizedArtistKey: 'm83',
+				normalizedTrackKey: 'm83::midnight city',
+				visibility: 'public',
+				source: 'web',
+				listenedAt: new Date(Date.now() - 4 * 60 * 1000)
+			},
+			{
+				actorId: ownerActorId,
+				trackName: 'Genesis',
+				artistName: 'Grimes',
+				albumName: 'Visions',
+				normalizedArtistKey: 'grimes',
+				normalizedTrackKey: 'grimes::genesis',
+				visibility: 'public',
+				source: 'web',
+				listenedAt: new Date(Date.now() - 18 * 60 * 1000)
+			}
+		]);
+
+		setActorObsession(ownerActorId, {
+			artist: 'M83',
+			track: 'Midnight City',
+			album: "Hurry Up, We're Dreaming",
+			reason: 'Late-night synth hook',
+			visibility: 'public'
+		});
+
+		const ownerProfile = await _loadProfilePageData({
+			identifier: 'obsession_owner',
+			url: new URL('https://fediscrobble.app/users/obsession_owner'),
+			locals: ownerLocals
+		});
+		const ownerHtml = render(ProfilePage, {
+			props: { data: { ...ownerProfile, viewer: null } }
+		}).body;
+
+		expect(ownerHtml).toContain('aria-label="Edit current obsession Midnight City by M83"');
+		expect(ownerHtml).toContain('aria-label="Set Genesis by Grimes as obsession"');
+		expect(ownerHtml).toContain('aria-pressed="true"');
+		expect(ownerHtml).toContain('★');
+		expect(ownerHtml).toContain('☆');
+
+		const visitorProfile = await _loadProfilePageData({
+			identifier: 'obsession_owner',
+			url: new URL('https://fediscrobble.app/users/obsession_owner'),
+			locals: anonLocals
+		});
+		const visitorHtml = render(ProfilePage, {
+			props: { data: { ...visitorProfile, viewer: null } }
+		}).body;
+
+		expect(visitorHtml).not.toContain('Edit current obsession');
+		expect(visitorHtml).not.toContain('Set Genesis by Grimes as obsession');
 	});
 
 	it('wires active obsession state into ListenDetailCard with modal trigger instead of bare PUT', async () => {

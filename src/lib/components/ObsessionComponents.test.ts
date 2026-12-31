@@ -43,6 +43,33 @@ describe('ObsessionCard', () => {
 		expect(html).toContain('/users/jason/obsessions');
 	});
 
+	it('renders the Edit button for owners when onedit is provided and hides it for visitors', () => {
+		const ownerHtml = render(ObsessionCard, {
+			props: {
+				obsession: SAMPLE_OBSESSION,
+				isOwner: true,
+				historyHref: '/users/jason/obsessions',
+				onedit: () => {}
+			}
+		}).body;
+
+		expect(ownerHtml).toContain('aria-label="Edit current obsession"');
+		expect(ownerHtml).toContain('>Edit</button>');
+		expect(ownerHtml).toContain('End obsession');
+
+		const visitorHtml = render(ObsessionCard, {
+			props: {
+				obsession: SAMPLE_OBSESSION,
+				isOwner: false,
+				historyHref: '/users/jason/obsessions',
+				onedit: () => {}
+			}
+		}).body;
+
+		expect(visitorHtml).not.toContain('Edit current obsession');
+		expect(visitorHtml).not.toContain('End obsession');
+	});
+
 	it('hides the End obsession button for non-owner visitors', () => {
 		const html = render(ObsessionCard, {
 			props: {
