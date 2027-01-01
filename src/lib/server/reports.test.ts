@@ -9,6 +9,7 @@ import { federation } from './federation';
 import { _loadProfilePageData } from '../../routes/users/[identifier]/+page.server';
 import ProfilePage from '../../routes/users/[identifier]/+page.svelte';
 import {
+	buildTimelineBuckets,
 	clearNeighborsCacheForTest,
 	clearActorObsession,
 	getActorActivity,
@@ -777,5 +778,281 @@ describe('obsession privacy and featured-pin preservation', () => {
 		expect(afterShow.neighbors.some((n) => n.handle === '@rep_neighbor@fediscrobble.app')).toBe(
 			true
 		);
+	});
+});
+
+describe('period-scoped discovery and SQL bucket aggregation', () => {
+	it('scopes discovery totals and new counts to the requested window and all-time period', async () => {
+		const { actor } = await seedActor(
+			'rep_scoped',
+			'@rep_scoped@fediscrobble.app',
+			'Report Scoped'
+		);
+
+		// Before 2025-02 window
+		await addPlay(
+			actor.id,
+			'Artist A',
+			'Track A1',
+			'Album A1',
+			new Date('2025-01-10T12:00:00.000Z')
+		);
+		await addPlay(
+			actor.id,
+			'Old Only',
+			'Old Track',
+			'Old Album',
+			new Date('2025-01-12T12:00:00.000Z')
+		);
+
+		// Inside 2025-02 window: returning A/A1/A1, returning A with new A2/A2, and brand-new B/B1/B1
+		await addPlay(
+			actor.id,
+			'Artist A',
+			'Track A1',
+			'Album A1',
+			new Date('2025-02-05T12:00:00.000Z')
+		);
+		await addPlay(
+			actor.id,
+			'Artist A',
+			'Track A2',
+			'Album A2',
+			new Date('2025-02-06T12:00:00.000Z')
+		);
+		await addPlay(
+			actor.id,
+			'Artist B',
+			'Track B1',
+			'Album B1',
+			new Date('2025-02-07T12:00:00.000Z')
+		);
+
+		// After 2025-02 window (must be excluded from 2025-02 report discovery)
+		await addPlay(
+			actor.id,
+			'Future Artist',
+			'Future Track',
+			'Future Album',
+			new Date('2025-03-05T12:00:00.000Z')
+		);
+
+		const febReport = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2025-02',
+			tzOffsetMinutes: 0,
+			now: new Date('2025-03-10T00:00:00.000Z')
+		});
+		expect(febReport.discovery).toEqual({
+			new_artists: 1,
+			total_artists: 2,
+			new_albums: 2,
+			total_albums: 3,
+			new_tracks: 2,
+			total_tracks: 3,
+			artist_discovery_pct: 50
+		});
+
+		const allActivity = await getActorActivity(actor.id, {
+			period: 'all',
+			tzOffsetMinutes: 0,
+			now: new Date('2025-03-10T00:00:00.000Z')
+		});
+		expect(allActivity.discovery).toEqual({
+			new_artists: 4,
+			total_artists: 4,
+			new_albums: 5,
+			total_albums: 5,
+			new_tracks: 5,
+			total_tracks: 5,
+			artist_discovery_pct: 100
+		});
+		expect(allActivity.total_scrobbles).toBe(6);
+		expect(allActivity.timeline.map((b) => [b.key, b.count])).toEqual([
+			['2025-01', 2],
+			['2025-02', 3],
+			['2025-03', 1]
+		]);
+	});
+
+	it('isolates followers-only plays in discovery and bucket counts', async () => {
+		const { actor } = await seedActor('rep_vis', '@rep_vis@fediscrobble.app', 'Report Visibility');
+
+		// Prior followers-only play should not hide public discovery for non-followers
+		await addPlay(
+			actor.id,
+			'Secret Prior',
+			'Secret Prior Track',
+			'Secret Prior Album',
+			new Date('2025-01-15T10:00:00.000Z'),
+			'followers'
+		);
+		await addPlay(
+			actor.id,
+			'Secret Prior',
+			'Secret Prior Track',
+			'Secret Prior Album',
+			new Date('2025-02-10T10:00:00.000Z'),
+			'public'
+		);
+		await addPlay(
+			actor.id,
+			'Followers Only Window',
+			'Followers Track',
+			'Followers Album',
+			new Date('2025-02-11T10:00:00.000Z'),
+			'followers'
+		);
+
+		const pubReport = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2025-02',
+			tzOffsetMinutes: 0,
+			includeFollowersOnly: false,
+			now: new Date('2025-03-01T00:00:00.000Z')
+		});
+		expect(pubReport.total_scrobbles).toBe(1);
+		expect(pubReport.discovery.total_artists).toBe(1);
+		expect(pubReport.discovery.new_artists).toBe(1);
+		expect(pubReport.discovery.artist_discovery_pct).toBe(100);
+
+		const ownReport = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2025-02',
+			tzOffsetMinutes: 0,
+			includeFollowersOnly: true,
+			now: new Date('2025-03-01T00:00:00.000Z')
+		});
+		expect(ownReport.total_scrobbles).toBe(2);
+		expect(ownReport.discovery.total_artists).toBe(2);
+		expect(ownReport.discovery.new_artists).toBe(1);
+		expect(ownReport.discovery.artist_discovery_pct).toBe(50);
+	});
+
+	it('preserves exact timezone, duration, streak, and timeline parity across positive, negative, and fractional offsets', async () => {
+		const { actor } = await seedActor('rep_tz', '@rep_tz@fediscrobble.app', 'Report Timezone');
+
+		const plays = [
+			{ ts: new Date('2025-05-01T00:30:00.000Z'), durationMs: 180_000 }, // Thu 00:30Z
+			{ ts: new Date('2025-05-01T23:45:00.000Z'), durationMs: 240_000 }, // Thu 23:45Z
+			{ ts: new Date('2025-05-02T23:45:00.000Z'), durationMs: 0 }, // Fri 23:45Z (0 duration ignored)
+			{ ts: new Date('2025-05-03T12:15:00.000Z'), durationMs: -500 } // Sat 12:15Z (negative ignored)
+		];
+
+		await recordScrobblesBatch(
+			actor.id,
+			plays.map((p, idx) => ({
+				artistName: 'TZ Band',
+				trackName: `TZ Song ${idx}`,
+				albumName: 'TZ Album',
+				listenedAt: p.ts,
+				durationMs: p.durationMs,
+				visibility: 'public' as const,
+				skipFederation: true,
+				skipStream: true,
+				skipEditRules: true
+			})),
+			{ skipArtworkLookup: true }
+		);
+
+		const now = new Date('2025-05-04T00:00:00.000Z');
+		const timestamps = plays.map((p) => p.ts.getTime());
+
+		for (const tzOffsetMinutes of [-300, -120, 0, 60, 330, 600]) {
+			const report = await getActorReport(actor.id, {
+				period: 'month',
+				ref: '2025-05',
+				tzOffsetMinutes,
+				now
+			});
+			expect(report.total_scrobbles).toBe(4);
+			expect(report.total_duration_ms).toBe(420_000);
+			expect(report.hour_of_day.reduce((a, b) => a + b, 0)).toBe(4);
+			expect(report.day_of_week.reduce((a, b) => a + b, 0)).toBe(4);
+			expect(report.timeline).toEqual(
+				buildTimelineBuckets(timestamps, {
+					period: '30d',
+					tzOffsetMinutes,
+					now: new Date('2025-06-01T00:00:00.000Z')
+				})
+			);
+
+			const activity = await getActorActivity(actor.id, {
+				period: '7d',
+				tzOffsetMinutes,
+				now
+			});
+			expect(activity.total_scrobbles).toBe(4);
+			expect(activity.hour_of_day).toEqual(report.hour_of_day);
+			expect(activity.day_of_week).toEqual(report.day_of_week);
+			expect(activity.timeline).toEqual(
+				buildTimelineBuckets(timestamps, { period: '7d', tzOffsetMinutes, now })
+			);
+		}
+
+		// Fractional offset +330 (UTC+5:30): 2025-05-01T00:30Z -> 06:00 local, 23:45Z -> 05:15 next day
+		const istReport = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2025-05',
+			tzOffsetMinutes: 330,
+			now
+		});
+		expect(istReport.peak_hour_utc).toBe(23);
+		expect(istReport.peak_hour_local).toBe(5);
+		expect(istReport.active_days).toBe(3);
+		expect(istReport.longest_streak_days).toBe(3);
+
+		// Negative offset -120 (UTC-2): 2025-05-01T00:30Z shifts to 2025-04-30 22:30 local
+		const minusTwoReport = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2025-05',
+			tzOffsetMinutes: -120,
+			now
+		});
+		expect(minusTwoReport.active_days).toBe(4);
+		expect(minusTwoReport.longest_streak_days).toBe(4);
+		expect(minusTwoReport.timeline.find((b) => b.key === '2025-04-30')?.count).toBe(1);
+	});
+
+	it('handles empty windows cleanly for both reports and activity', async () => {
+		const { actor } = await seedActor('rep_empty', '@rep_empty@fediscrobble.app', 'Report Empty');
+
+		const report = await getActorReport(actor.id, {
+			period: 'month',
+			ref: '2024-01',
+			tzOffsetMinutes: 60,
+			now: new Date('2024-02-01T00:00:00.000Z')
+		});
+		expect(report.total_scrobbles).toBe(0);
+		expect(report.total_duration_ms).toBe(0);
+		expect(report.active_days).toBe(0);
+		expect(report.longest_streak_days).toBe(0);
+		expect(report.peak_hour_utc).toBeNull();
+		expect(report.peak_day_of_week).toBeNull();
+		expect(report.peak_hour_local).toBeNull();
+		expect(report.peak_day_of_week_local).toBeNull();
+		expect(report.hour_of_day).toEqual(new Array(24).fill(0));
+		expect(report.day_of_week).toEqual(new Array(7).fill(0));
+		expect(report.timeline).toEqual([]);
+		expect(report.discovery).toEqual({
+			new_artists: 0,
+			total_artists: 0,
+			new_albums: 0,
+			total_albums: 0,
+			new_tracks: 0,
+			total_tracks: 0,
+			artist_discovery_pct: 0
+		});
+
+		const activity = await getActorActivity(actor.id, {
+			period: '7d',
+			tzOffsetMinutes: -120,
+			now: new Date('2024-02-01T00:00:00.000Z')
+		});
+		expect(activity.total_scrobbles).toBe(0);
+		expect(activity.timeline).toEqual([]);
+		expect(activity.hour_of_day).toEqual(new Array(24).fill(0));
+		expect(activity.day_of_week).toEqual(new Array(7).fill(0));
+		expect(activity.discovery.total_artists).toBe(0);
 	});
 });
