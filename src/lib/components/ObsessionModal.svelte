@@ -7,17 +7,10 @@
 	import {
 		isSameObsessionTrack,
 		OBSESSION_REASON_MAX_LENGTH,
+		type ObsessionTrackInput,
 		type ObsessionView,
 		type ObsessionVisibility
 	} from '#lib/obsession';
-
-	export interface ObsessionTrackInput {
-		artist: string;
-		track: string;
-		album?: string | null;
-		recordingMbid?: string | null;
-		coverUrl?: string | null;
-	}
 
 	interface Props {
 		open: boolean;

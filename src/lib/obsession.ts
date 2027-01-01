@@ -2,6 +2,14 @@ export const OBSESSION_REASON_MAX_LENGTH = 200;
 
 export type ObsessionVisibility = 'public' | 'unlisted' | 'followers';
 
+export interface ObsessionTrackInput {
+	artist: string;
+	track: string;
+	album?: string | null;
+	recordingMbid?: string | null;
+	coverUrl?: string | null;
+}
+
 export interface ObsessionView {
 	id: string;
 	track: string;

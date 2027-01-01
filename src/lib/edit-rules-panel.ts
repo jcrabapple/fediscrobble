@@ -35,6 +35,8 @@ export interface DryRunPreviewResult {
 	scanned: number;
 	matched: number;
 	samples: RetroactiveApplySample[];
+	ruleId?: string | null;
+	ruleName?: string | null;
 }
 
 export interface CreateRuleFormState {
@@ -55,6 +57,130 @@ export interface CreateRuleFormState {
 export const SUPPORTED_NAMED_GROUPS = ['artist', 'track', 'album', 'albumArtist'] as const;
 
 export const REGEX_TARGET_FIELDS = ['track', 'artist', 'album', 'album_artist'] as const;
+
+export type RegexTargetField = (typeof REGEX_TARGET_FIELDS)[number];
+
+export const REGEX_TARGET_FIELD_LABELS: Record<RegexTargetField, string> = {
+	track: 'Track',
+	artist: 'Artist',
+	album: 'Album',
+	album_artist: 'Album artist'
+};
+
+export function formatRegexTargetField(field: string): string {
+	return REGEX_TARGET_FIELD_LABELS[field as RegexTargetField] ?? field;
+}
+
+export interface EditRulePreset {
+	id: string;
+	label: string;
+	name: string;
+	regexPattern: string;
+	regexFields: RegexTargetField[];
+	replaceArtist: string;
+	replaceAlbumArtist: string;
+	replaceTrack: string;
+	replaceAlbum: string;
+}
+
+export const EDIT_RULE_PRESETS: readonly EditRulePreset[] = [
+	{
+		id: 'strip-remaster',
+		label: 'Strip remaster tags',
+		name: 'Strip remaster suffixes',
+		regexPattern:
+			'\\s+(?:- (?:19|20)\\d{2} Remaster(?:ed)?|\\((?:19|20)\\d{2} Remaster(?:ed)?\\)|\\(Remaster(?:ed)?\\))$',
+		regexFields: ['track', 'album'],
+		replaceArtist: '',
+		replaceAlbumArtist: '',
+		replaceTrack: '',
+		replaceAlbum: ''
+	},
+	{
+		id: 'strip-featuring',
+		label: 'Strip featuring artists',
+		name: 'Strip featuring credits',
+		regexPattern: '\\s+[\\(\\[]?(?:feat|ft|featuring)\\.? [^\\)\\]]+[\\)\\]]?$',
+		regexFields: ['track'],
+		replaceArtist: '',
+		replaceAlbumArtist: '',
+		replaceTrack: '',
+		replaceAlbum: ''
+	},
+	{
+		id: 'strip-live',
+		label: 'Strip live suffix',
+		name: 'Strip live tags',
+		regexPattern: '\\s+(?:- Live|\\(Live\\))$',
+		regexFields: ['track'],
+		replaceArtist: '',
+		replaceAlbumArtist: '',
+		replaceTrack: '',
+		replaceAlbum: ''
+	},
+	{
+		id: 'strip-deluxe',
+		label: 'Strip deluxe edition',
+		name: 'Strip deluxe edition tags',
+		regexPattern: '\\s+(?:- Deluxe(?: Edition)?|\\(Deluxe(?: Edition)?\\))$',
+		regexFields: ['album'],
+		replaceArtist: '',
+		replaceAlbumArtist: '',
+		replaceTrack: '',
+		replaceAlbum: ''
+	}
+];
+
+export function createEmptyRuleFormState(): CreateRuleFormState {
+	return {
+		kind: 'exact',
+		name: '',
+		matchArtist: '',
+		matchTrack: '',
+		matchAlbum: '',
+		replaceArtist: '',
+		replaceTrack: '',
+		replaceAlbum: '',
+		replaceAlbumArtist: '',
+		regexPattern: '',
+		regexFields: ['track'],
+		extractMode: false
+	};
+}
+
+export function ruleToFormState(rule: EditRuleItem): CreateRuleFormState {
+	return {
+		kind: rule.kind,
+		name: rule.name ?? '',
+		matchArtist: rule.match_artist ?? '',
+		matchTrack: rule.match_track ?? '',
+		matchAlbum: rule.match_album ?? '',
+		replaceArtist: rule.replace_artist ?? '',
+		replaceTrack: rule.replace_track ?? '',
+		replaceAlbum: rule.replace_album ?? '',
+		replaceAlbumArtist: rule.replace_album_artist ?? '',
+		regexPattern: rule.regex_pattern ?? '',
+		regexFields: rule.regex_fields.length > 0 ? [...rule.regex_fields] : ['track'],
+		extractMode: Boolean(rule.extract_mode)
+	};
+}
+
+export function presetToFormState(preset: EditRulePreset): CreateRuleFormState {
+	return {
+		kind: 'regex',
+		name: preset.name,
+		matchArtist: '',
+		matchTrack: '',
+		matchAlbum: '',
+		replaceArtist: preset.replaceArtist,
+		replaceTrack: preset.replaceTrack,
+		replaceAlbum: preset.replaceAlbum,
+		replaceAlbumArtist: preset.replaceAlbumArtist,
+		regexPattern: preset.regexPattern,
+		regexFields: [...preset.regexFields],
+		extractMode: false
+	};
+}
 
 export function buildCreateRulePayload(form: CreateRuleFormState): Record<string, unknown> {
 	if (form.kind === 'exact') {
@@ -79,6 +205,34 @@ export function buildCreateRulePayload(form: CreateRuleFormState): Record<string
 		extract_mode: form.extractMode,
 		replace_artist: form.replaceArtist || undefined,
 		replace_album_artist: form.replaceAlbumArtist || undefined,
+		replace_track: form.replaceTrack,
+		replace_album: form.replaceAlbum
+	};
+}
+
+export function buildUpdateRulePayload(form: CreateRuleFormState): Record<string, unknown> {
+	if (form.kind === 'exact') {
+		return {
+			kind: 'exact',
+			name: form.name.trim(),
+			match_artist: form.matchArtist,
+			match_track: form.matchTrack,
+			match_album: form.matchAlbum.trim() || null,
+			replace_artist: form.replaceArtist.trim() || null,
+			replace_track: form.replaceTrack.trim() || null,
+			replace_album: form.replaceAlbum.trim() || null,
+			replace_album_artist: form.replaceAlbumArtist.trim() || null
+		};
+	}
+
+	return {
+		kind: 'regex',
+		name: form.name.trim(),
+		regex_pattern: form.regexPattern,
+		regex_fields: form.regexFields,
+		extract_mode: form.extractMode,
+		replace_artist: form.replaceArtist.trim() || null,
+		replace_album_artist: form.replaceAlbumArtist.trim() || null,
 		replace_track: form.replaceTrack,
 		replace_album: form.replaceAlbum
 	};
@@ -146,19 +300,26 @@ export function formatSampleLine(fields: RuleSampleFields): string {
 	return parts.join(' · ');
 }
 
-export function formatDryRunPreviewBanner(scanned: number, matched: number): string {
+export function formatDryRunPreviewBanner(
+	scanned: number,
+	matched: number,
+	ruleName?: string | null
+): string {
 	const scannedLabel = scanned.toLocaleString();
 	const matchedLabel = matched.toLocaleString();
+	const scopeLabel = ruleName ? `"${ruleName}"` : 'your active rules';
 	if (matched === 0) {
-		return `Dry-run preview: 0 of ${scannedLabel} recent scrobbles matched your active rules.`;
+		return `Dry-run preview: 0 of ${scannedLabel} recent scrobbles matched ${scopeLabel}.`;
 	}
-	return `Dry-run preview ready: ${matchedLabel} of ${scannedLabel} recent scrobbles matched your active rules.`;
+	return `Dry-run preview ready: ${matchedLabel} of ${scannedLabel} recent scrobbles matched ${scopeLabel}.`;
 }
 
 export function formatApplySummaryBanner(
 	scanned: number,
 	matched: number,
-	updated: number
+	updated: number,
+	ruleName?: string | null
 ): string {
-	return `Applied rules: scanned ${scanned.toLocaleString()}, matched ${matched.toLocaleString()}, updated ${updated.toLocaleString()}.`;
+	const prefix = ruleName ? `Applied "${ruleName}"` : 'Applied rules';
+	return `${prefix}: scanned ${scanned.toLocaleString()}, matched ${matched.toLocaleString()}, updated ${updated.toLocaleString()}.`;
 }

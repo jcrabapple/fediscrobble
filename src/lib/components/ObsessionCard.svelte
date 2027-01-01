@@ -14,6 +14,7 @@
 		isOwner?: boolean;
 		historyHref?: string | null;
 		headingId?: string;
+		onedit?: (triggerEl: HTMLButtonElement | null) => void;
 		onended?: (ended: ObsessionView) => void | Promise<void>;
 	}
 
@@ -22,6 +23,7 @@
 		isOwner = false,
 		historyHref = null,
 		headingId = 'current-obsession-heading',
+		onedit,
 		onended
 	}: Props = $props();
 
@@ -157,9 +159,20 @@
 
 		{#if isOwner || historyHref}
 			<div
-				class="flex shrink-0 flex-row items-center justify-between gap-3 border-t border-[var(--fs-line)] pt-3 sm:flex-col sm:items-end sm:justify-center sm:border-t-0 sm:pt-0"
+				class="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2.5 border-t border-[var(--fs-line)] pt-3 sm:flex-col sm:items-end sm:justify-center sm:border-t-0 sm:pt-0"
 			>
 				{#if isOwner}
+					{#if onedit}
+						<button
+							type="button"
+							disabled={ending}
+							aria-label="Edit current obsession"
+							onclick={(e) => onedit(e.currentTarget)}
+							class="fs-btn-ghost !px-3.5 !py-1.5 !text-sm"
+						>
+							Edit
+						</button>
+					{/if}
 					<ActionButton
 						type="button"
 						pending={ending}
