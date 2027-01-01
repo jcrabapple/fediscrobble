@@ -20,6 +20,9 @@ export const SPOTIFY_OAUTH_SCOPES = 'user-read-recently-played user-read-current
 const USER_AGENT = 'FediScrobble/0.4.0 (https://fediscrobble.app)';
 const REQUEST_TIMEOUT_MS = 12_000;
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
+const DEFAULT_STREAMING_POLL_CONCURRENCY = 8;
+const MIN_STREAMING_POLL_CONCURRENCY = 1;
+const MAX_STREAMING_POLL_CONCURRENCY = 32;
 const MAX_TRANSIENT_BACKOFF_MS = 30 * 60 * 1000;
 const MAX_AUTH_BACKOFF_MS = 6 * 60 * 60 * 1000;
 const BASE_TRANSIENT_BACKOFF_MS = 60 * 1000;
@@ -632,26 +635,48 @@ export const listenBrainzConnector: StreamingConnector = {
 			listensUrl.searchParams.set('min_ts', String(Math.floor(ctx.watermarkAt.getTime() / 1000)));
 		}
 
-		const listensRes = await fetch(listensUrl.href, {
+		const npUrl = `https://api.listenbrainz.org/1/user/${encodeURIComponent(username)}/playing-now`;
+		const listensFetch = fetch(listensUrl.href, {
+			headers,
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+		});
+		const npFetch = fetch(npUrl, {
 			headers,
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 		});
 
+		const [listensSettled, npSettled] = await Promise.allSettled([listensFetch, npFetch]);
+		const cancelUnusedPlayingNowBody = () => {
+			if (npSettled.status === 'fulfilled') {
+				void npSettled.value.body?.cancel().catch(() => {});
+			}
+		};
+
+		if (listensSettled.status === 'rejected') {
+			cancelUnusedPlayingNowBody();
+			throw listensSettled.reason;
+		}
+
+		const listensRes = listensSettled.value;
 		if (listensRes.status === 429) {
+			cancelUnusedPlayingNowBody();
 			throw new StreamingRateLimitError(
 				'ListenBrainz API rate limit exceeded',
 				parseRetryAfterSeconds(listensRes.headers, 30)
 			);
 		}
 		if (listensRes.status === 401 || listensRes.status === 403) {
+			cancelUnusedPlayingNowBody();
 			throw new StreamingAuthError(
 				'ListenBrainz token is invalid or unauthorized. Please reconnect ListenBrainz.'
 			);
 		}
 		if (listensRes.status === 404) {
+			cancelUnusedPlayingNowBody();
 			throw new Error(`ListenBrainz user "${username}" was not found`);
 		}
 		if (!listensRes.ok) {
+			cancelUnusedPlayingNowBody();
 			throw new Error(`ListenBrainz API returned HTTP ${listensRes.status}`);
 		}
 
@@ -707,13 +732,12 @@ export const listenBrainzConnector: StreamingConnector = {
 			}
 		}
 
-		// Poll playing-now endpoint
+		// Process playing-now response fetched concurrently above
+		if (npSettled.status === 'rejected') {
+			throw npSettled.reason;
+		}
+		const npRes = npSettled.value;
 		let nowPlaying: StreamingNowPlaying | null = null;
-		const npUrl = `https://api.listenbrainz.org/1/user/${encodeURIComponent(username)}/playing-now`;
-		const npRes = await fetch(npUrl, {
-			headers,
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-		});
 
 		if (npRes.status === 429) {
 			throw new StreamingRateLimitError(
@@ -791,7 +815,19 @@ export const spotifyConnector: StreamingConnector = {
 		}
 
 		let credentialsUpdated = false;
-		const ensureFreshToken = async (forceRefresh = false) => {
+		let inFlightRefresh: Promise<void> | null = null;
+		const ensureFreshToken = async (forceRefresh = false, failedAccessToken?: string) => {
+			if (inFlightRefresh) {
+				await inFlightRefresh;
+				return;
+			}
+			if (
+				forceRefresh &&
+				failedAccessToken !== undefined &&
+				creds.accessToken !== failedAccessToken
+			) {
+				return;
+			}
 			if (
 				!forceRefresh &&
 				creds.accessToken &&
@@ -799,30 +835,39 @@ export const spotifyConnector: StreamingConnector = {
 			) {
 				return;
 			}
-			const refreshed = await refreshSpotifyAccessToken(creds.refreshToken);
-			creds = {
-				...creds,
-				accessToken: refreshed.accessToken,
-				refreshToken: refreshed.refreshToken,
-				expiresAt: refreshed.expiresAt,
-				scope: refreshed.scope ?? creds.scope
-			};
-			credentialsUpdated = true;
+			const refreshPromise = (async () => {
+				const refreshed = await refreshSpotifyAccessToken(creds.refreshToken);
+				creds = {
+					...creds,
+					accessToken: refreshed.accessToken,
+					refreshToken: refreshed.refreshToken,
+					expiresAt: refreshed.expiresAt,
+					scope: refreshed.scope ?? creds.scope
+				};
+				credentialsUpdated = true;
+			})().finally(() => {
+				if (inFlightRefresh === refreshPromise) {
+					inFlightRefresh = null;
+				}
+			});
+			inFlightRefresh = refreshPromise;
+			await refreshPromise;
 		};
 
 		await ensureFreshToken(false);
 
 		const fetchSpotifyWithRetry = async (url: string): Promise<Response> => {
+			const tokenUsed = creds.accessToken;
 			let res = await fetch(url, {
 				headers: {
-					Authorization: `Bearer ${creds.accessToken}`,
+					Authorization: `Bearer ${tokenUsed}`,
 					'User-Agent': USER_AGENT
 				},
 				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 			});
 
 			if (res.status === 401) {
-				await ensureFreshToken(true);
+				await ensureFreshToken(true, tokenUsed);
 				res = await fetch(url, {
 					headers: {
 						Authorization: `Bearer ${creds.accessToken}`,
@@ -854,8 +899,23 @@ export const spotifyConnector: StreamingConnector = {
 			recentUrl.searchParams.set('after', String(ctx.watermarkAt.getTime()));
 		}
 
-		const recentRes = await fetchSpotifyWithRetry(recentUrl.href);
+		const [recentSettled, cpSettled] = await Promise.allSettled([
+			fetchSpotifyWithRetry(recentUrl.href),
+			fetchSpotifyWithRetry('https://api.spotify.com/v1/me/player/currently-playing')
+		]);
+		const cancelUnusedCurrentlyPlayingBody = () => {
+			if (cpSettled.status === 'fulfilled') {
+				void cpSettled.value.body?.cancel().catch(() => {});
+			}
+		};
+
+		if (recentSettled.status === 'rejected') {
+			cancelUnusedCurrentlyPlayingBody();
+			throw recentSettled.reason;
+		}
+		const recentRes = recentSettled.value;
 		if (!recentRes.ok) {
+			cancelUnusedCurrentlyPlayingBody();
 			throw new Error(`Spotify recently-played returned HTTP ${recentRes.status}`);
 		}
 
@@ -899,10 +959,11 @@ export const spotifyConnector: StreamingConnector = {
 			}
 		}
 
+		if (cpSettled.status === 'rejected') {
+			throw cpSettled.reason;
+		}
+		const cpRes = cpSettled.value;
 		let nowPlaying: StreamingNowPlaying | null = null;
-		const cpRes = await fetchSpotifyWithRetry(
-			'https://api.spotify.com/v1/me/player/currently-playing'
-		);
 		if (cpRes.status === 200) {
 			const cpData = (await cpRes
 				.json()
@@ -969,13 +1030,21 @@ function recordMirrorFailureBackoff(mirrorId: string, err: unknown, nowMs = Date
 	});
 }
 
-export function syncActorStreamingMirror(
+interface PreloadedStreamingMirrorContext {
+	mirror: typeof mirrors.$inferSelect;
+	defaultVisibility: string | null;
+}
+
+interface InternalSyncActorStreamingMirrorOptions {
+	manual?: boolean;
+	now?: Date;
+	preloaded?: PreloadedStreamingMirrorContext;
+}
+
+function syncActorStreamingMirrorInternal(
 	actorId: string,
 	provider: StreamingProvider,
-	options?: {
-		manual?: boolean;
-		now?: Date;
-	}
+	options?: InternalSyncActorStreamingMirrorOptions
 ): Promise<StreamingSyncResult> {
 	const syncKey = `${actorId}:${provider}`;
 	const existing = inFlightMirrorSyncs.get(syncKey);
@@ -992,9 +1061,7 @@ export function syncActorStreamingMirror(
 	return promise;
 }
 
-const INITIAL_SEED_QUIET_AGE_MS = 15 * 60 * 1000;
-
-async function executeSyncActorStreamingMirror(
+export function syncActorStreamingMirror(
 	actorId: string,
 	provider: StreamingProvider,
 	options?: {
@@ -1002,11 +1069,25 @@ async function executeSyncActorStreamingMirror(
 		now?: Date;
 	}
 ): Promise<StreamingSyncResult> {
-	const [mirror] = await db
-		.select()
-		.from(mirrors)
-		.where(and(eq(mirrors.actorId, actorId), eq(mirrors.provider, provider)))
-		.limit(1);
+	return syncActorStreamingMirrorInternal(actorId, provider, options);
+}
+
+const INITIAL_SEED_QUIET_AGE_MS = 15 * 60 * 1000;
+
+async function executeSyncActorStreamingMirror(
+	actorId: string,
+	provider: StreamingProvider,
+	options?: InternalSyncActorStreamingMirrorOptions
+): Promise<StreamingSyncResult> {
+	let mirror = options?.preloaded?.mirror;
+	if (!mirror) {
+		const [loadedMirror] = await db
+			.select()
+			.from(mirrors)
+			.where(and(eq(mirrors.actorId, actorId), eq(mirrors.provider, provider)))
+			.limit(1);
+		mirror = loadedMirror;
+	}
 
 	if (!mirror) {
 		throw new Error(`No ${provider} streaming connection configured`);
@@ -1020,12 +1101,16 @@ async function executeSyncActorStreamingMirror(
 		clearStreamingMirrorBackoff(mirror.id);
 	}
 
-	const [localAcct] = await db
-		.select({ defaultVisibility: localAccounts.defaultVisibility })
-		.from(localAccounts)
-		.where(eq(localAccounts.actorId, actorId))
-		.limit(1);
-	const visibility = (localAcct?.defaultVisibility || 'public') as ScrobbleVisibility;
+	let defaultVisibility = options?.preloaded ? options.preloaded.defaultVisibility : undefined;
+	if (defaultVisibility === undefined) {
+		const [localAcct] = await db
+			.select({ defaultVisibility: localAccounts.defaultVisibility })
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, actorId))
+			.limit(1);
+		defaultVisibility = localAcct?.defaultVisibility ?? null;
+	}
+	const visibility = (defaultVisibility || 'public') as ScrobbleVisibility;
 
 	const credentials = decryptStreamingCredentials(mirror.credentialsEnc);
 	if (!credentials) {
@@ -1129,19 +1214,35 @@ async function executeSyncActorStreamingMirror(
 	}
 }
 
+function resolveStreamingPollConcurrency(requested?: number): number {
+	const envRaw = process.env.STREAMING_POLL_CONCURRENCY?.trim();
+	const envParsed = envRaw ? Number.parseInt(envRaw, 10) : NaN;
+	const candidate =
+		typeof requested === 'number' && Number.isFinite(requested)
+			? Math.floor(requested)
+			: Number.isFinite(envParsed)
+				? envParsed
+				: DEFAULT_STREAMING_POLL_CONCURRENCY;
+	return Math.min(
+		MAX_STREAMING_POLL_CONCURRENCY,
+		Math.max(MIN_STREAMING_POLL_CONCURRENCY, candidate)
+	);
+}
+
 export async function runStreamingPollPass(options?: {
 	now?: Date;
+	concurrency?: number;
 }): Promise<StreamingPollPassSummary> {
 	const now = options?.now ?? new Date();
 	const nowMs = now.getTime();
 
 	const activeMirrors = await db
 		.select({
-			id: mirrors.id,
-			actorId: mirrors.actorId,
-			provider: mirrors.provider
+			mirror: mirrors,
+			defaultVisibility: localAccounts.defaultVisibility
 		})
 		.from(mirrors)
+		.leftJoin(localAccounts, eq(localAccounts.actorId, mirrors.actorId))
 		.where(
 			and(
 				inArray(mirrors.provider, [...STREAMING_PROVIDERS]),
@@ -1157,22 +1258,63 @@ export async function runStreamingPollPass(options?: {
 		errors: 0
 	};
 
-	for (const m of activeMirrors) {
-		if (!isStreamingProvider(m.provider)) continue;
+	const dueMirrors: Array<{
+		mirror: typeof mirrors.$inferSelect;
+		provider: StreamingProvider;
+		defaultVisibility: string | null;
+	}> = [];
 
-		const backoff = mirrorBackoffState.get(m.id);
+	for (const row of activeMirrors) {
+		if (!isStreamingProvider(row.mirror.provider)) continue;
+
+		const backoff = mirrorBackoffState.get(row.mirror.id);
 		if (backoff && nowMs < backoff.nextAttemptAt) {
 			summary.skippedBackoff += 1;
 			continue;
 		}
 
-		try {
-			await syncActorStreamingMirror(m.actorId, m.provider, { now });
-			summary.synced += 1;
-		} catch {
-			summary.errors += 1;
-		}
+		dueMirrors.push({
+			mirror: row.mirror,
+			provider: row.mirror.provider,
+			defaultVisibility: row.defaultVisibility ?? null
+		});
 	}
+
+	if (dueMirrors.length === 0) {
+		return summary;
+	}
+
+	const workerCount = Math.min(
+		resolveStreamingPollConcurrency(options?.concurrency),
+		dueMirrors.length
+	);
+	let nextIndex = 0;
+
+	const workers = Array.from({ length: workerCount }, async () => {
+		while (true) {
+			const index = nextIndex;
+			if (index >= dueMirrors.length) {
+				return;
+			}
+			nextIndex += 1;
+			const item = dueMirrors[index];
+
+			try {
+				await syncActorStreamingMirrorInternal(item.mirror.actorId, item.provider, {
+					now,
+					preloaded: {
+						mirror: item.mirror,
+						defaultVisibility: item.defaultVisibility
+					}
+				});
+				summary.synced += 1;
+			} catch {
+				summary.errors += 1;
+			}
+		}
+	});
+
+	await Promise.all(workers);
 
 	return summary;
 }

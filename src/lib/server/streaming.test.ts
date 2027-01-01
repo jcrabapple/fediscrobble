@@ -10,10 +10,12 @@ import {
 	decryptStreamingCredentials,
 	encryptStreamingCredentials,
 	getStreamingMirrorBackoff,
+	listenBrainzConnector,
 	parseSpotifyOAuthCookie,
 	resetStreamingPollerState,
 	runStreamingPollPass,
 	SPOTIFY_OAUTH_COOKIE_NAME,
+	spotifyConnector,
 	StreamingAuthError,
 	StreamingRateLimitError,
 	syncActorStreamingMirror
@@ -35,7 +37,8 @@ const origEnv = {
 	ENCRYPTION_KEY: process.env.ENCRYPTION_KEY,
 	SPOTIFY_CLIENT_ID: process.env.SPOTIFY_CLIENT_ID,
 	SPOTIFY_CLIENT_SECRET: process.env.SPOTIFY_CLIENT_SECRET,
-	LASTFM_API_KEY: process.env.LASTFM_API_KEY
+	LASTFM_API_KEY: process.env.LASTFM_API_KEY,
+	STREAMING_POLL_CONCURRENCY: process.env.STREAMING_POLL_CONCURRENCY
 };
 
 function makeAuthLocals(actorId: string, username: string) {
@@ -110,6 +113,11 @@ afterEach(() => {
 	else process.env.SPOTIFY_CLIENT_SECRET = origEnv.SPOTIFY_CLIENT_SECRET;
 	if (origEnv.LASTFM_API_KEY === undefined) delete process.env.LASTFM_API_KEY;
 	else process.env.LASTFM_API_KEY = origEnv.LASTFM_API_KEY;
+	if (origEnv.STREAMING_POLL_CONCURRENCY === undefined) {
+		delete process.env.STREAMING_POLL_CONCURRENCY;
+	} else {
+		process.env.STREAMING_POLL_CONCURRENCY = origEnv.STREAMING_POLL_CONCURRENCY;
+	}
 });
 
 describe('Streaming pollers: credentials & security guardrails', () => {
@@ -824,5 +832,374 @@ describe('Streaming pollers: concurrency coalescing', () => {
 		expect(res1).toEqual(res2);
 		// 1 listens request + 1 playing-now request (not 4)
 		expect(fetchCount).toBe(2);
+	});
+
+	it('issues ListenBrainz listens and playing-now requests concurrently and preserves error precedence', async () => {
+		let inFlight = 0;
+		let maxInFlight = 0;
+		let releaseBarrier!: () => void;
+		const bothStarted = new Promise<void>((resolve) => {
+			releaseBarrier = resolve;
+		});
+		let startedCount = 0;
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			startedCount += 1;
+			if (startedCount === 2) {
+				releaseBarrier();
+			}
+			await bothStarted;
+			inFlight -= 1;
+
+			if (url.includes('/playing-now')) {
+				return new Response(
+					JSON.stringify({
+						payload: {
+							playing_now: true,
+							listens: [
+								{
+									playing_now: true,
+									track_metadata: {
+										track_name: 'Nude',
+										artist_name: 'Radiohead'
+									}
+								}
+							]
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+
+			return new Response(JSON.stringify({ payload: { listens: [] } }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			});
+		});
+
+		const result = await listenBrainzConnector.poll({
+			actorId: actorAId,
+			mirrorId: 'lb_mirror_1',
+			handle: 'alice_lb',
+			credentials: { provider: 'listenbrainz', username: 'alice_lb' },
+			watermarkAt: null,
+			visibility: 'public'
+		});
+
+		expect(maxInFlight).toBe(2);
+		expect(result.nowPlaying?.trackName).toBe('Nude');
+
+		// Error precedence: /listens 401 takes precedence over /playing-now 429
+		vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('/playing-now')) {
+				return Promise.resolve(
+					new Response('Rate limited', { status: 429, headers: { 'Retry-After': '45' } })
+				);
+			}
+			return Promise.resolve(new Response('Unauthorized', { status: 401 }));
+		});
+
+		await expect(
+			listenBrainzConnector.poll({
+				actorId: actorAId,
+				mirrorId: 'lb_mirror_1',
+				handle: 'alice_lb',
+				credentials: { provider: 'listenbrainz', username: 'alice_lb' },
+				watermarkAt: null,
+				visibility: 'public'
+			})
+		).rejects.toThrow(StreamingAuthError);
+
+		// /playing-now 429 still surfaces when /listens succeeds
+		vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('/playing-now')) {
+				return Promise.resolve(
+					new Response('Rate limited', { status: 429, headers: { 'Retry-After': '25' } })
+				);
+			}
+			return Promise.resolve(
+				new Response(JSON.stringify({ payload: { listens: [] } }), { status: 200 })
+			);
+		});
+
+		await expect(
+			listenBrainzConnector.poll({
+				actorId: actorAId,
+				mirrorId: 'lb_mirror_1',
+				handle: 'alice_lb',
+				credentials: { provider: 'listenbrainz', username: 'alice_lb' },
+				watermarkAt: null,
+				visibility: 'public'
+			})
+		).rejects.toThrow(StreamingRateLimitError);
+	});
+
+	it('issues Spotify endpoints concurrently and coalesces simultaneous 401 token refreshes into one request', async () => {
+		process.env.SPOTIFY_CLIENT_ID = 'sp_client_id';
+		process.env.SPOTIFY_CLIENT_SECRET = 'sp_client_secret';
+
+		let initialInFlight = 0;
+		let maxInitialInFlight = 0;
+		let initialStarted = 0;
+		let releaseInitial!: () => void;
+		const bothInitialStarted = new Promise<void>((resolve) => {
+			releaseInitial = resolve;
+		});
+		let tokenRefreshCalls = 0;
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url === 'https://accounts.spotify.com/api/token') {
+				tokenRefreshCalls += 1;
+				await new Promise((resolve) => setTimeout(resolve, 15));
+				return new Response(
+					JSON.stringify({
+						access_token: 'fresh_access_tok',
+						refresh_token: 'rotated_refresh_tok',
+						expires_in: 3600
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+
+			const authHeader = new Headers(init?.headers).get('authorization');
+			if (authHeader === 'Bearer stale_access_tok') {
+				initialInFlight += 1;
+				maxInitialInFlight = Math.max(maxInitialInFlight, initialInFlight);
+				initialStarted += 1;
+				if (initialStarted === 2) {
+					releaseInitial();
+				}
+				await bothInitialStarted;
+				initialInFlight -= 1;
+				return new Response('Unauthorized', { status: 401 });
+			}
+
+			expect(authHeader).toBe('Bearer fresh_access_tok');
+			if (url.includes('/v1/me/player/currently-playing')) {
+				return new Response(
+					JSON.stringify({
+						is_playing: true,
+						currently_playing_type: 'track',
+						item: {
+							name: 'Everything In Its Right Place',
+							duration_ms: 251_000,
+							artists: [{ name: 'Radiohead' }],
+							album: { name: 'Kid A' }
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ items: [] }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			});
+		});
+
+		const result = await spotifyConnector.poll({
+			actorId: actorAId,
+			mirrorId: 'sp_mirror_1',
+			handle: 'alice.music',
+			credentials: {
+				provider: 'spotify',
+				accessToken: 'stale_access_tok',
+				refreshToken: 'orig_refresh_tok',
+				expiresAt: Date.now() + 3600_000
+			},
+			watermarkAt: null,
+			visibility: 'public'
+		});
+
+		expect(maxInitialInFlight).toBe(2);
+		expect(tokenRefreshCalls).toBe(1);
+		expect(result.nowPlaying?.trackName).toBe('Everything In Its Right Place');
+		expect(result.updatedCredentials).toMatchObject({
+			provider: 'spotify',
+			accessToken: 'fresh_access_tok',
+			refreshToken: 'rotated_refresh_tok'
+		});
+	});
+
+	it('runs due mirrors in runStreamingPollPass with bounded concurrency, isolates slow mirrors, and uses one joined read query', async () => {
+		const extraActorIds: string[] = [];
+		try {
+			// Create 6 active ListenBrainz mirrors across 6 distinct actors (1 slow + 5 fast)
+			for (let i = 0; i < 6; i++) {
+				const [actor] = await db
+					.insert(actors)
+					.values({
+						uri: `https://fediscrobble.app/users/pool_user_${i}`,
+						handle: `@pool_user_${i}@fediscrobble.app`,
+						displayName: `Pool User ${i}`,
+						isLocal: true
+					})
+					.returning({ id: actors.id });
+				extraActorIds.push(actor.id);
+
+				await db.insert(localAccounts).values({
+					actorId: actor.id,
+					username: `pool_user_${i}`,
+					instanceDomain: 'mastodon.social',
+					mastodonActorUri: `https://mastodon.social/@pool_user_${i}`,
+					accessToken: `tok_pool_${i}`,
+					defaultVisibility: 'unlisted'
+				});
+
+				await db.insert(mirrors).values({
+					actorId: actor.id,
+					provider: 'listenbrainz',
+					handle: `pool_lb_${i}`,
+					credentialsEnc: encryptStreamingCredentials({
+						provider: 'listenbrainz',
+						username: `pool_lb_${i}`
+					}),
+					enabled: true,
+					syncInbound: true
+				});
+			}
+
+			const activeUsers = new Set<string>();
+			let maxConcurrentMirrors = 0;
+			const completedOrder: string[] = [];
+			let slowDoneAt = 0;
+			let lastFastDoneAt = 0;
+
+			const selectSpy = vi.spyOn(db, 'select');
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+				const url =
+					typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				const match = /pool_lb_(\d+)/.exec(url);
+				const idx = match ? Number(match[1]) : -1;
+				const key = `pool_lb_${idx}`;
+				const isPlayingNow = url.includes('/playing-now');
+
+				if (!isPlayingNow) {
+					activeUsers.add(key);
+					maxConcurrentMirrors = Math.max(maxConcurrentMirrors, activeUsers.size);
+				}
+
+				const delayMs = idx === 0 ? 120 : 10;
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+				if (isPlayingNow) {
+					activeUsers.delete(key);
+					completedOrder.push(key);
+					const now = performance.now();
+					if (idx === 0) slowDoneAt = now;
+					else lastFastDoneAt = Math.max(lastFastDoneAt, now);
+					return new Response(JSON.stringify({ payload: { playing_now: false, listens: [] } }), {
+						status: 200
+					});
+				}
+				return new Response(JSON.stringify({ payload: { listens: [] } }), { status: 200 });
+			});
+
+			const summary = await runStreamingPollPass({ concurrency: 3 });
+
+			expect(summary).toEqual({ checked: 6, synced: 6, skippedBackoff: 0, errors: 0 });
+			// Bounded worker pool: never exceeds configured concurrency of 3, and actually ran >1 concurrently
+			expect(maxConcurrentMirrors).toBeGreaterThan(1);
+			expect(maxConcurrentMirrors).toBeLessThanOrEqual(3);
+			// Slow mirror (pool_lb_0) did not block the 5 fast mirrors
+			expect(lastFastDoneAt).toBeLessThan(slowDoneAt);
+			expect(completedOrder[completedOrder.length - 1]).toBe('pool_lb_0');
+			// Single joined read query instead of 2M + 1 (which would be 13)
+			expect(selectSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			for (const id of extraActorIds) {
+				await db.delete(actors).where(eq(actors.id, id));
+			}
+		}
+	});
+
+	it('syncs multiple enabled providers in parallel in POST /api/mirrors/streaming/sync and returns both results and errors', async () => {
+		const locals = makeAuthLocals(actorAId, 'stream_a');
+
+		await db.insert(mirrors).values([
+			{
+				actorId: actorAId,
+				provider: 'lastfm',
+				handle: 'alice_fm',
+				credentialsEnc: encryptStreamingCredentials({
+					provider: 'lastfm',
+					username: 'alice_fm',
+					apiKey: 'lfm_key_123'
+				}),
+				enabled: true,
+				syncInbound: true
+			},
+			{
+				actorId: actorAId,
+				provider: 'listenbrainz',
+				handle: 'alice_lb',
+				credentialsEnc: encryptStreamingCredentials({
+					provider: 'listenbrainz',
+					username: 'alice_lb'
+				}),
+				enabled: true,
+				syncInbound: true
+			}
+		]);
+
+		let activeProviders = 0;
+		let maxConcurrentProviders = 0;
+		const seenProviders = new Set<string>();
+		let releaseBarrier!: () => void;
+		const bothProvidersStarted = new Promise<void>((resolve) => {
+			releaseBarrier = resolve;
+		});
+
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			const provider = url.includes('audioscrobbler.com') ? 'lastfm' : 'listenbrainz';
+			if (!seenProviders.has(provider)) {
+				seenProviders.add(provider);
+				activeProviders += 1;
+				maxConcurrentProviders = Math.max(maxConcurrentProviders, activeProviders);
+				if (seenProviders.size === 2) {
+					releaseBarrier();
+				}
+			}
+			await bothProvidersStarted;
+
+			if (provider === 'lastfm') {
+				return new Response('Upstream error', { status: 500 });
+			}
+			if (url.includes('/playing-now')) {
+				return new Response(JSON.stringify({ payload: { playing_now: false, listens: [] } }), {
+					status: 200
+				});
+			}
+			return new Response(JSON.stringify({ payload: { listens: [] } }), { status: 200 });
+		});
+
+		const res = await syncStreamingRoute({
+			locals,
+			request: new Request('http://localhost/api/mirrors/streaming/sync', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({})
+			})
+		} as unknown as Parameters<typeof syncStreamingRoute>[0]);
+
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as {
+			status: string;
+			results: Array<{ provider: string }>;
+			errors: Array<{ provider: string; message: string }>;
+		};
+		expect(body.status).toBe('ok');
+		expect(maxConcurrentProviders).toBe(2);
+		expect(body.results).toHaveLength(1);
+		expect(body.results[0].provider).toBe('listenbrainz');
+		expect(body.errors).toHaveLength(1);
+		expect(body.errors[0].provider).toBe('lastfm');
+		expect(body.errors[0].message).toBeTruthy();
 	});
 });

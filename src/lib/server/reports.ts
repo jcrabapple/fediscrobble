@@ -218,6 +218,16 @@ export interface TimelineBucket {
 	count: number;
 }
 
+/**
+ * Distinct entity discovery statistics for a listening window.
+ *
+ * For bounded windows (`since !== null`), `total_artists`, `total_albums`, and
+ * `total_tracks` count distinct entities played within that window rather than
+ * across all-time history, so `artist_discovery_pct` reflects the share of
+ * artists heard during the selected period that were first played in it.
+ * For all-time windows (`since === null`), every distinct entity is counted as
+ * both `total_*` and `new_*`.
+ */
 export interface DiscoveryStats {
 	new_artists: number;
 	total_artists: number;
@@ -387,77 +397,257 @@ export function buildTimelineBuckets(
 	return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+function buildTimelineBucketsFromDayCounts(
+	dayCounts: Array<{ dayNum: number; count: number }>,
+	params: { period: StatsPeriod; tzOffsetMinutes: number; now: Date }
+): TimelineBucket[] {
+	const { period, tzOffsetMinutes, now } = params;
+	const since = getStatsPeriodSince(period, now);
+	const bucketByMonth = period === '180d' || period === '1y' || period === 'all';
+
+	const buckets = new Map<string, TimelineBucket>();
+	let totalCount = 0;
+
+	for (const { dayNum, count } of dayCounts) {
+		if (count <= 0) continue;
+		totalCount += count;
+		const d = new Date(dayNum * DAY_MS);
+		const year = d.getUTCFullYear();
+		const month = d.getUTCMonth() + 1;
+		const day = d.getUTCDate();
+
+		if (bucketByMonth) {
+			const key = `${year}-${pad2(month)}`;
+			const existing = buckets.get(key);
+			if (existing) {
+				existing.count += count;
+			} else {
+				buckets.set(key, {
+					key,
+					label: `${MONTH_SHORT[month - 1]} ${year}`,
+					from: key,
+					to: key,
+					count
+				});
+			}
+		} else {
+			const key = `${year}-${pad2(month)}-${pad2(day)}`;
+			const existing = buckets.get(key);
+			if (existing) {
+				existing.count += count;
+			} else {
+				buckets.set(key, {
+					key,
+					label: `${MONTH_SHORT[month - 1]} ${day}`,
+					from: key,
+					to: key,
+					count
+				});
+			}
+		}
+	}
+
+	// Fill empty buckets so the timeline is contiguous for chart rendering
+	if (since && totalCount > 0) {
+		const start = since.getTime();
+		const end = now.getTime();
+		if (bucketByMonth) {
+			const startParts = localDateParts(start, tzOffsetMinutes);
+			let year = startParts.year;
+			let month = startParts.month;
+			const endParts = localDateParts(end, tzOffsetMinutes);
+			let guard = 0;
+			while (
+				(year < endParts.year || (year === endParts.year && month <= endParts.month)) &&
+				guard < 400
+			) {
+				const key = `${year}-${pad2(month)}`;
+				if (!buckets.has(key)) {
+					buckets.set(key, {
+						key,
+						label: `${MONTH_SHORT[month - 1]} ${year}`,
+						from: key,
+						to: key,
+						count: 0
+					});
+				}
+				month += 1;
+				if (month > 12) {
+					month = 1;
+					year += 1;
+				}
+				guard += 1;
+			}
+		} else {
+			// Start at local midnight of `since`
+			const startParts = localDateParts(start, tzOffsetMinutes);
+			let cursor = Date.UTC(startParts.year, startParts.month - 1, startParts.day);
+			const endParts = localDateParts(end, tzOffsetMinutes);
+			const endDay = Date.UTC(endParts.year, endParts.month - 1, endParts.day);
+			let guard = 0;
+			while (cursor <= endDay && guard < 400) {
+				const d = new Date(cursor);
+				const key = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+				if (!buckets.has(key)) {
+					buckets.set(key, {
+						key,
+						label: `${MONTH_SHORT[d.getUTCMonth()]} ${d.getUTCDate()}`,
+						from: key,
+						to: key,
+						count: 0
+					});
+				}
+				cursor += DAY_MS;
+				guard += 1;
+			}
+		}
+	}
+
+	return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
 async function computeDiscovery(params: {
 	actorId: string;
 	since: Date | null;
+	until?: Date | null;
 	includeFollowersOnly: boolean;
 }): Promise<DiscoveryStats> {
 	const allowed = params.includeFollowersOnly ? ALL_VISIBILITIES : PUBLIC_VISIBILITIES;
 
-	// All-time first-play maps for the actor (visible scrobbles)
-	const artistFirstRows = await db
-		.select({
-			key: scrobbles.normalizedArtistKey,
-			firstPlay: sql<number>`min(${scrobbles.listenedAt})`.as('first_play')
-		})
-		.from(scrobbles)
-		.where(
-			and(
-				eq(scrobbles.actorId, params.actorId),
-				inArray(scrobbles.visibility, [...allowed]),
-				sql`trim(${scrobbles.normalizedArtistKey}) != ''`
-			)
-		)
-		.groupBy(scrobbles.normalizedArtistKey);
+	if (params.since === null) {
+		const [artistRow] = await db
+			.select({ total: sql<number>`count(distinct ${scrobbles.normalizedArtistKey})`.as('total') })
+			.from(scrobbles)
+			.where(
+				and(
+					eq(scrobbles.actorId, params.actorId),
+					inArray(scrobbles.visibility, [...allowed]),
+					sql`trim(${scrobbles.normalizedArtistKey}) != ''`
+				)
+			);
 
-	const albumFirstRows = await db
-		.select({
-			key: scrobbles.releaseId,
-			firstPlay: sql<number>`min(${scrobbles.listenedAt})`.as('first_play')
-		})
-		.from(scrobbles)
-		.where(
-			and(
-				eq(scrobbles.actorId, params.actorId),
-				inArray(scrobbles.visibility, [...allowed]),
-				isNotNull(scrobbles.releaseId)
-			)
-		)
-		.groupBy(scrobbles.releaseId);
+		const [albumRow] = await db
+			.select({ total: sql<number>`count(distinct ${scrobbles.releaseId})`.as('total') })
+			.from(scrobbles)
+			.where(
+				and(
+					eq(scrobbles.actorId, params.actorId),
+					inArray(scrobbles.visibility, [...allowed]),
+					isNotNull(scrobbles.releaseId)
+				)
+			);
 
-	const trackFirstRows = await db
-		.select({
-			key: scrobbles.normalizedTrackKey,
-			firstPlay: sql<number>`min(${scrobbles.listenedAt})`.as('first_play')
-		})
-		.from(scrobbles)
-		.where(and(eq(scrobbles.actorId, params.actorId), inArray(scrobbles.visibility, [...allowed])))
-		.groupBy(scrobbles.normalizedTrackKey);
+		const [trackRow] = await db
+			.select({ total: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})`.as('total') })
+			.from(scrobbles)
+			.where(
+				and(
+					eq(scrobbles.actorId, params.actorId),
+					inArray(scrobbles.visibility, [...allowed]),
+					sql`${scrobbles.normalizedTrackKey} != ''`
+				)
+			);
 
-	const sinceMs = params.since ? params.since.getTime() : null;
-	const tally = (rows: Array<{ key: string | null; firstPlay: number }>) => {
-		let total = 0;
-		let fresh = 0;
-		for (const row of rows) {
-			if (!row.key) continue;
-			total += 1;
-			if (sinceMs === null || Number(row.firstPlay) >= sinceMs) fresh += 1;
-		}
-		return { total, fresh };
-	};
+		const totalArtists = Number(artistRow?.total ?? 0);
+		const totalAlbums = Number(albumRow?.total ?? 0);
+		const totalTracks = Number(trackRow?.total ?? 0);
 
-	const artists = tally(artistFirstRows);
-	const albums = tally(albumFirstRows);
-	const tracks = tally(trackFirstRows);
+		return {
+			new_artists: totalArtists,
+			total_artists: totalArtists,
+			new_albums: totalAlbums,
+			total_albums: totalAlbums,
+			new_tracks: totalTracks,
+			total_tracks: totalTracks,
+			artist_discovery_pct: totalArtists > 0 ? 100 : 0
+		};
+	}
+
+	const visibilityList = sql.join(
+		allowed.map((v) => sql`${v}`),
+		sql`, `
+	);
+	const sinceMs = params.since.getTime();
+	const untilClause = params.until ? sql`AND listened_at < ${params.until.getTime()}` : sql``;
+
+	const artistRow = db.get<{ total: number; fresh: number }>(sql`
+		SELECT
+			COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN NOT EXISTS (
+				SELECT 1 FROM scrobbles prev
+				WHERE prev.actor_id = ${params.actorId}
+					AND prev.visibility IN (${visibilityList})
+					AND prev.normalized_artist_key = cur.key
+					AND prev.listened_at < ${sinceMs}
+			) THEN 1 ELSE 0 END), 0) AS fresh
+		FROM (
+			SELECT DISTINCT normalized_artist_key AS key
+			FROM scrobbles INDEXED BY scrobbles_actor_vis_time_idx
+			WHERE actor_id = ${params.actorId}
+				AND visibility IN (${visibilityList})
+				AND listened_at >= ${sinceMs}
+				${untilClause}
+				AND trim(normalized_artist_key) != ''
+		) cur
+	`);
+
+	const albumRow = db.get<{ total: number; fresh: number }>(sql`
+		SELECT
+			COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN NOT EXISTS (
+				SELECT 1 FROM scrobbles prev
+				WHERE prev.actor_id = ${params.actorId}
+					AND prev.visibility IN (${visibilityList})
+					AND prev.release_id = cur.key
+					AND prev.listened_at < ${sinceMs}
+			) THEN 1 ELSE 0 END), 0) AS fresh
+		FROM (
+			SELECT DISTINCT release_id AS key
+			FROM scrobbles INDEXED BY scrobbles_actor_vis_time_idx
+			WHERE actor_id = ${params.actorId}
+				AND visibility IN (${visibilityList})
+				AND listened_at >= ${sinceMs}
+				${untilClause}
+				AND release_id IS NOT NULL
+		) cur
+	`);
+
+	const trackRow = db.get<{ total: number; fresh: number }>(sql`
+		SELECT
+			COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN NOT EXISTS (
+				SELECT 1 FROM scrobbles prev
+				WHERE prev.actor_id = ${params.actorId}
+					AND prev.visibility IN (${visibilityList})
+					AND prev.normalized_track_key = cur.key
+					AND prev.listened_at < ${sinceMs}
+			) THEN 1 ELSE 0 END), 0) AS fresh
+		FROM (
+			SELECT DISTINCT normalized_track_key AS key
+			FROM scrobbles INDEXED BY scrobbles_actor_vis_time_idx
+			WHERE actor_id = ${params.actorId}
+				AND visibility IN (${visibilityList})
+				AND listened_at >= ${sinceMs}
+				${untilClause}
+				AND normalized_track_key != ''
+		) cur
+	`);
+
+	const totalArtists = Number(artistRow?.total ?? 0);
+	const newArtists = Number(artistRow?.fresh ?? 0);
+	const totalAlbums = Number(albumRow?.total ?? 0);
+	const newAlbums = Number(albumRow?.fresh ?? 0);
+	const totalTracks = Number(trackRow?.total ?? 0);
+	const newTracks = Number(trackRow?.fresh ?? 0);
 
 	return {
-		new_artists: artists.fresh,
-		total_artists: artists.total,
-		new_albums: albums.fresh,
-		total_albums: albums.total,
-		new_tracks: tracks.fresh,
-		total_tracks: tracks.total,
-		artist_discovery_pct: artists.total > 0 ? Math.round((artists.fresh / artists.total) * 100) : 0
+		new_artists: newArtists,
+		total_artists: totalArtists,
+		new_albums: newAlbums,
+		total_albums: totalAlbums,
+		new_tracks: newTracks,
+		total_tracks: totalTracks,
+		artist_discovery_pct: totalArtists > 0 ? Math.round((newArtists / totalArtists) * 100) : 0
 	};
 }
 
@@ -475,15 +665,38 @@ export async function getActorActivity(
 	const now = options.now ?? new Date();
 	const since = getStatsPeriodSince(period, now);
 	const allowed = options.includeFollowersOnly ? ALL_VISIBILITIES : PUBLIC_VISIBILITIES;
-
-	const where = and(
-		eq(scrobbles.actorId, actorId),
-		inArray(scrobbles.visibility, [...allowed]),
-		...(since ? [gte(scrobbles.listenedAt, since)] : [])
+	const offsetMs = tzOffsetMinutes * 60_000;
+	const visibilityList = sql.join(
+		allowed.map((v) => sql`${v}`),
+		sql`, `
 	);
+	const sinceClause = since ? sql`AND listened_at >= ${since.getTime()}` : sql``;
 
-	const [timeRows, discovery, calendarMonths] = await Promise.all([
-		db.select({ listenedAt: scrobbles.listenedAt }).from(scrobbles).where(where),
+	const clockRows = db.all<{ hour: number; dow: number; cnt: number }>(sql`
+		SELECT
+			((((listened_at + CAST(${offsetMs} AS INTEGER)) / 3600000) % 24) + 24) % 24 AS hour,
+			(((((listened_at + CAST(${offsetMs} AS INTEGER)) / 86400000) + 4) % 7) + 7) % 7 AS dow,
+			COUNT(*) AS cnt
+		FROM scrobbles
+		WHERE actor_id = ${actorId}
+			AND visibility IN (${visibilityList})
+			${sinceClause}
+		GROUP BY hour, dow
+	`);
+
+	const dayRows = db.all<{ day_num: number; cnt: number }>(sql`
+		SELECT
+			((listened_at + CAST(${offsetMs} AS INTEGER)) / 86400000) AS day_num,
+			COUNT(*) AS cnt
+		FROM scrobbles
+		WHERE actor_id = ${actorId}
+			AND visibility IN (${visibilityList})
+			${sinceClause}
+		GROUP BY day_num
+		ORDER BY day_num ASC
+	`);
+
+	const [discovery, calendarMonths] = await Promise.all([
 		computeDiscovery({
 			actorId,
 			since,
@@ -494,21 +707,25 @@ export async function getActorActivity(
 
 	const hourOfDay = new Array<number>(24).fill(0);
 	const dayOfWeek = new Array<number>(7).fill(0);
-	const timestamps: number[] = [];
+	let totalScrobbles = 0;
 
-	for (const row of timeRows) {
-		const ms = row.listenedAt.getTime();
-		timestamps.push(ms);
-		const parts = localDateParts(ms, tzOffsetMinutes);
-		hourOfDay[parts.hour] += 1;
-		dayOfWeek[parts.dow] += 1;
+	for (const row of clockRows) {
+		const cnt = Number(row.cnt);
+		totalScrobbles += cnt;
+		hourOfDay[Number(row.hour)] += cnt;
+		dayOfWeek[Number(row.dow)] += cnt;
 	}
+
+	const dayCounts = dayRows.map((row) => ({
+		dayNum: Number(row.day_num),
+		count: Number(row.cnt)
+	}));
 
 	return {
 		period,
 		tz_offset_minutes: tzOffsetMinutes,
-		total_scrobbles: timeRows.length,
-		timeline: buildTimelineBuckets(timestamps, { period, tzOffsetMinutes, now }),
+		total_scrobbles: totalScrobbles,
+		timeline: buildTimelineBucketsFromDayCounts(dayCounts, { period, tzOffsetMinutes, now }),
 		hour_of_day: hourOfDay,
 		day_of_week: dayOfWeek,
 		discovery,
@@ -765,12 +982,87 @@ export async function getActorReport(
 		lt(scrobbles.listenedAt, prevTo)
 	);
 
-	const [currentRows, prevCountRow, topArtistRows, topAlbumRows, topTrackRows, tagCloud] =
+	const offsetMs = tzOffsetMinutes * 60_000;
+	const visibilityList = sql.join(
+		allowed.map((v) => sql`${v}`),
+		sql`, `
+	);
+	const fromMs = window.from.getTime();
+	const toMs = window.to.getTime();
+
+	const dayRows = db.all<{ day_num: number; cnt: number; duration_ms: number }>(sql`
+		SELECT
+			((listened_at + CAST(${offsetMs} AS INTEGER)) / 86400000) AS day_num,
+			COUNT(*) AS cnt,
+			COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS duration_ms
+		FROM scrobbles
+		WHERE actor_id = ${actorId}
+			AND visibility IN (${visibilityList})
+			AND listened_at >= ${fromMs}
+			AND listened_at < ${toMs}
+		GROUP BY day_num
+		ORDER BY day_num ASC
+	`);
+
+	const hourUtc = new Array<number>(24).fill(0);
+	const dowUtc = new Array<number>(7).fill(0);
+	const hourLocal = new Array<number>(24).fill(0);
+	const dowLocal = new Array<number>(7).fill(0);
+
+	if (tzOffsetMinutes === 0) {
+		const clockRows = db.all<{ hour: number; dow: number; cnt: number }>(sql`
+			SELECT
+				(((listened_at / 3600000) % 24) + 24) % 24 AS hour,
+				((((listened_at / 86400000) + 4) % 7) + 7) % 7 AS dow,
+				COUNT(*) AS cnt
+			FROM scrobbles
+			WHERE actor_id = ${actorId}
+				AND visibility IN (${visibilityList})
+				AND listened_at >= ${fromMs}
+				AND listened_at < ${toMs}
+			GROUP BY hour, dow
+		`);
+		for (const row of clockRows) {
+			const cnt = Number(row.cnt);
+			const hour = Number(row.hour);
+			const dow = Number(row.dow);
+			hourUtc[hour] += cnt;
+			dowUtc[dow] += cnt;
+			hourLocal[hour] += cnt;
+			dowLocal[dow] += cnt;
+		}
+	} else {
+		const clockRows = db.all<{
+			utc_hour: number;
+			utc_dow: number;
+			local_hour: number;
+			local_dow: number;
+			cnt: number;
+		}>(sql`
+			SELECT
+				(((listened_at / 3600000) % 24) + 24) % 24 AS utc_hour,
+				((((listened_at / 86400000) + 4) % 7) + 7) % 7 AS utc_dow,
+				((((listened_at + CAST(${offsetMs} AS INTEGER)) / 3600000) % 24) + 24) % 24 AS local_hour,
+				(((((listened_at + CAST(${offsetMs} AS INTEGER)) / 86400000) + 4) % 7) + 7) % 7 AS local_dow,
+				COUNT(*) AS cnt
+			FROM scrobbles
+			WHERE actor_id = ${actorId}
+				AND visibility IN (${visibilityList})
+				AND listened_at >= ${fromMs}
+				AND listened_at < ${toMs}
+			GROUP BY utc_hour, utc_dow, local_hour, local_dow
+		`);
+		for (const row of clockRows) {
+			const cnt = Number(row.cnt);
+			hourUtc[Number(row.utc_hour)] += cnt;
+			dowUtc[Number(row.utc_dow)] += cnt;
+			hourLocal[Number(row.local_hour)] += cnt;
+			dowLocal[Number(row.local_dow)] += cnt;
+		}
+	}
+
+	const [prevCountRow, topArtistRows, topAlbumRows, topTrackRows, tagCloud, discovery] =
 		await Promise.all([
-			db
-				.select({ listenedAt: scrobbles.listenedAt, durationMs: scrobbles.durationMs })
-				.from(scrobbles)
-				.where(currentWhere),
 			db
 				.select({ count: sql<number>`count(*)`.as('cnt') })
 				.from(scrobbles)
@@ -816,31 +1108,14 @@ export async function getActorReport(
 			getActorTagCloud(actorId, {
 				includeFollowersOnly: Boolean(options.includeFollowersOnly),
 				limit: 10
+			}),
+			computeDiscovery({
+				actorId,
+				since: window.from,
+				until: window.to,
+				includeFollowersOnly: Boolean(options.includeFollowersOnly)
 			})
 		]);
-
-	// Scrobble clock (UTC + local) and streak calculation
-	const hourUtc = new Array<number>(24).fill(0);
-	const dowUtc = new Array<number>(7).fill(0);
-	const hourLocal = new Array<number>(24).fill(0);
-	const dowLocal = new Array<number>(7).fill(0);
-	const activeDayKeys = new Set<string>();
-	const timestamps: number[] = [];
-	let totalDurationMs = 0;
-
-	for (const row of currentRows) {
-		const ms = row.listenedAt.getTime();
-		timestamps.push(ms);
-		if (row.durationMs && row.durationMs > 0) totalDurationMs += row.durationMs;
-		const utcDate = new Date(ms);
-		hourUtc[utcDate.getUTCHours()] += 1;
-		dowUtc[utcDate.getUTCDay()] += 1;
-
-		const local = localDateParts(ms, tzOffsetMinutes);
-		hourLocal[local.hour] += 1;
-		dowLocal[local.dow] += 1;
-		activeDayKeys.add(local.dayKey);
-	}
 
 	const argMax = (arr: number[]): number | null => {
 		let bestIdx: number | null = null;
@@ -854,28 +1129,29 @@ export async function getActorReport(
 		return bestIdx;
 	};
 
-	// Longest streak across local calendar days (in UTC-day arithmetic on local day keys)
-	const sortedDays = [...activeDayKeys].sort();
+	// Totals, duration, active days, and longest streak across local calendar days
+	let totalScrobbles = 0;
+	let totalDurationMs = 0;
 	let longestStreak = 0;
 	let currentStreak = 0;
-	let prevDayMs: number | null = null;
-	for (const key of sortedDays) {
-		const [y, m, d] = key.split('-').map((p) => Number.parseInt(p, 10));
-		const dayMs = Date.UTC(y, m - 1, d);
-		if (prevDayMs !== null && dayMs - prevDayMs === DAY_MS) {
+	let prevDayNum: number | null = null;
+	const dayCounts: Array<{ dayNum: number; count: number }> = [];
+
+	for (const row of dayRows) {
+		const dayNum = Number(row.day_num);
+		const cnt = Number(row.cnt);
+		totalScrobbles += cnt;
+		totalDurationMs += Number(row.duration_ms ?? 0);
+		dayCounts.push({ dayNum, count: cnt });
+
+		if (prevDayNum !== null && dayNum === prevDayNum + 1) {
 			currentStreak += 1;
 		} else {
 			currentStreak = 1;
 		}
 		if (currentStreak > longestStreak) longestStreak = currentStreak;
-		prevDayMs = dayMs;
+		prevDayNum = dayNum;
 	}
-
-	const discovery = await computeDiscovery({
-		actorId,
-		since: window.from,
-		includeFollowersOnly: Boolean(options.includeFollowersOnly)
-	});
 
 	return {
 		period: window.period,
@@ -883,10 +1159,10 @@ export async function getActorReport(
 		from_iso: window.from.toISOString(),
 		to_iso: window.to.toISOString(),
 		tz_offset_minutes: tzOffsetMinutes,
-		total_scrobbles: currentRows.length,
+		total_scrobbles: totalScrobbles,
 		prev_total_scrobbles: prevCountRow,
 		total_duration_ms: totalDurationMs,
-		active_days: activeDayKeys.size,
+		active_days: dayCounts.length,
 		longest_streak_days: longestStreak,
 		peak_hour_utc: argMax(hourUtc),
 		peak_day_of_week: argMax(dowUtc),
@@ -916,7 +1192,7 @@ export async function getActorReport(
 			url: trackHref(row.artistName, row.trackName)
 		})),
 		top_tags: tagCloud.tags.slice(0, 10).map((t) => ({ tag: t.tag, count: t.count })),
-		timeline: buildTimelineBuckets(timestamps, {
+		timeline: buildTimelineBucketsFromDayCounts(dayCounts, {
 			period: window.period === 'week' ? '7d' : window.period === 'month' ? '30d' : '1y',
 			tzOffsetMinutes,
 			now: window.to

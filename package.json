@@ -57,6 +57,7 @@
 		"@js-temporal/polyfill": "^0.5.1",
 		"@resvg/resvg-js": "^2.6.2",
 		"better-sqlite3": "^13.2.0",
-		"satori": "^0.64.3"
+		"satori": "^0.64.3",
+		"undici": "^7.30.5"
 	}
 }

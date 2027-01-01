@@ -1,5 +1,7 @@
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import type { LookupAddress, LookupOptions } from 'node:dns';
+import dnsPromises from 'node:dns/promises';
+import { isIP, type LookupFunction } from 'node:net';
+import { Agent } from 'undici';
 
 function ipv4ToUint32(ip: string): number | null {
 	const parts = ip.split('.');
@@ -183,19 +185,97 @@ export function assertPublicHttpUrl(raw: string, label = 'URL'): URL {
 	return parsed;
 }
 
-async function assertResolvedHostIsPublic(hostname: string, label = 'URL'): Promise<void> {
-	const clean = hostname
+function normalizeHostname(hostname: string): string {
+	return hostname
 		.trim()
 		.toLowerCase()
 		.replace(/^\[|\]$/g, '')
 		.replace(/\.+$/, '');
+}
+
+export function createPinnedLookup(
+	expectedHostname: string,
+	records: readonly LookupAddress[]
+): LookupFunction {
+	const expected = normalizeHostname(expectedHostname);
+	const pinnedRecords: LookupAddress[] = records.map(({ address, family }) => ({
+		address,
+		family
+	}));
+
+	return (hostname, options, callback) => {
+		const requested = normalizeHostname(hostname);
+		const opts: LookupOptions = typeof options === 'object' && options !== null ? options : {};
+		const wantsAll = Boolean(opts.all);
+
+		if (requested !== expected) {
+			const err = new Error(`Unexpected DNS lookup for unpinned host: ${hostname}`);
+			callback(err, wantsAll ? [] : '');
+			return;
+		}
+
+		const requestedFamily =
+			opts.family === 4 || opts.family === 'IPv4'
+				? 4
+				: opts.family === 6 || opts.family === 'IPv6'
+					? 6
+					: 0;
+
+		const matching =
+			requestedFamily === 0
+				? pinnedRecords
+				: pinnedRecords.filter((rec) => rec.family === requestedFamily);
+
+		if (matching.length === 0) {
+			const err = new Error(
+				`No pinned IP address available for ${expected}${requestedFamily ? ` (IPv${requestedFamily})` : ''}`
+			);
+			callback(err, wantsAll ? [] : '');
+			return;
+		}
+
+		if (wantsAll) {
+			callback(
+				null,
+				matching.map(({ address, family }) => ({ address, family }))
+			);
+			return;
+		}
+
+		const first = matching[0];
+		callback(null, first.address, first.family);
+	};
+}
+
+export function createPinnedAgent(
+	expectedHostname: string,
+	records: readonly LookupAddress[]
+): Agent {
+	const lookup = createPinnedLookup(expectedHostname, records);
+	return new Agent({
+		keepAliveTimeout: 1_000,
+		keepAliveMaxTimeout: 1_000,
+		connect: { lookup }
+	});
+}
+
+type UndiciRequestInit = RequestInit & { dispatcher?: Agent };
+
+async function assertResolvedHostIsPublic(
+	hostname: string,
+	label = 'URL'
+): Promise<LookupAddress[]> {
+	const clean = normalizeHostname(hostname);
 	if (isPrivateHost(clean)) {
 		throw new Error(`Private or loopback ${label}s are not allowed`);
 	}
-	if (isIP(clean) !== 0) return;
-	if (process.env.VITEST) return;
+	const ipKind = isIP(clean);
+	if (ipKind !== 0) {
+		return [{ address: clean, family: ipKind }];
+	}
+	if (process.env.VITEST) return [];
 
-	const records = await lookup(clean, { all: true, verbatim: true });
+	const records = await dnsPromises.lookup(clean, { all: true, verbatim: true });
 	if (!records || records.length === 0) {
 		throw new Error(`Could not resolve ${label} host`);
 	}
@@ -204,6 +284,7 @@ async function assertResolvedHostIsPublic(hostname: string, label = 'URL'): Prom
 			throw new Error(`Private or loopback ${label}s are not allowed`);
 		}
 	}
+	return records;
 }
 
 export async function safePublicFetch(
@@ -212,7 +293,7 @@ export async function safePublicFetch(
 	maxRedirects = 3
 ): Promise<Response> {
 	let currentParsed = assertPublicHttpUrl(rawUrl);
-	await assertResolvedHostIsPublic(currentParsed.hostname);
+	let currentRecords = await assertResolvedHostIsPublic(currentParsed.hostname);
 
 	let currentInit: RequestInit = {
 		...init,
@@ -220,25 +301,41 @@ export async function safePublicFetch(
 	};
 
 	for (let hop = 0; hop <= maxRedirects; hop++) {
-		const res = await fetch(currentParsed.href, {
+		const agent =
+			currentRecords.length > 0
+				? createPinnedAgent(currentParsed.hostname, currentRecords)
+				: undefined;
+		const fetchInit: UndiciRequestInit = {
 			...currentInit,
-			redirect: 'manual'
-		});
+			redirect: 'manual',
+			...(agent ? { dispatcher: agent } : {})
+		};
+
+		let res: Response;
+		try {
+			res = await fetch(currentParsed.href, fetchInit);
+		} catch (err) {
+			await agent?.destroy().catch(() => {});
+			throw err;
+		}
 
 		if (res.status >= 300 && res.status < 400) {
 			const location = res.headers.get('location');
 			if (!location || hop === maxRedirects) {
 				if (location && hop === maxRedirects) {
 					await res.body?.cancel().catch(() => {});
+					await agent?.close().catch(() => {});
 					throw new Error('Too many redirects');
 				}
+				void agent?.close().catch(() => {});
 				return res;
 			}
 
 			await res.body?.cancel().catch(() => {});
+			await agent?.close().catch(() => {});
 			const nextUrl = new URL(location, currentParsed.href).href;
 			const nextParsed = assertPublicHttpUrl(nextUrl, 'redirect URL');
-			await assertResolvedHostIsPublic(nextParsed.hostname, 'redirect URL');
+			const nextRecords = await assertResolvedHostIsPublic(nextParsed.hostname, 'redirect URL');
 
 			// Refuse cross-origin redirects when a request body is attached (prevents 307/308 credential forwarding)
 			if (nextParsed.origin !== currentParsed.origin && currentInit.body !== undefined) {
@@ -264,9 +361,11 @@ export async function safePublicFetch(
 			}
 
 			currentParsed = nextParsed;
+			currentRecords = nextRecords;
 			continue;
 		}
 
+		void agent?.close().catch(() => {});
 		return res;
 	}
 
