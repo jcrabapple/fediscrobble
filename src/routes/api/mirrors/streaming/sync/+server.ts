@@ -28,24 +28,30 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 			return json({ status: 'ok', result }, { headers: { 'Cache-Control': 'private, no-store' } });
 		}
 
-		const configured = await listActorStreamingMirrors(locals.user.actor.id);
+		const actorId = locals.user.actor.id;
+		const configured = await listActorStreamingMirrors(actorId);
 		const enabledMirrors = configured.filter((m) => m.enabled);
+		const settled = await Promise.allSettled(
+			enabledMirrors.map((mirror) =>
+				syncActorStreamingMirror(actorId, mirror.provider, {
+					manual: true
+				})
+			)
+		);
 		const results: StreamingSyncResult[] = [];
 		const errors: Array<{ provider: string; message: string }> = [];
 
-		for (const mirror of enabledMirrors) {
-			try {
-				const res = await syncActorStreamingMirror(locals.user.actor.id, mirror.provider, {
-					manual: true
-				});
-				results.push(res);
-			} catch (err) {
+		settled.forEach((outcome, index) => {
+			if (outcome.status === 'fulfilled') {
+				results.push(outcome.value);
+			} else {
+				const err: unknown = outcome.reason;
 				errors.push({
-					provider: mirror.provider,
+					provider: enabledMirrors[index].provider,
 					message: err instanceof Error ? err.message : 'Sync failed'
 				});
 			}
-		}
+		});
 
 		return json(
 			{ status: 'ok', results, errors },
