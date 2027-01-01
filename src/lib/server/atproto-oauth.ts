@@ -6,7 +6,7 @@ import {
 	sign,
 	type JsonWebKey
 } from 'node:crypto';
-import { decryptSecret, encryptSecret } from './crypto';
+import { decryptStrictSecret, encryptSecret } from './crypto';
 import { assertPublicHttpUrl, isPrivateHost, readBoundedJson, safePublicFetch } from './url';
 
 export const ATPROTO_OAUTH_SCOPES = 'atproto repo:fm.teal.feed.play repo:fm.teal.alpha.feed.play';
@@ -465,8 +465,10 @@ export function parseAtProtoOAuthCookie(
 ): AtProtoOAuthCookiePayload | null {
 	if (!cookieRaw) return null;
 	try {
-		const parsed = JSON.parse(decryptSecret(cookieRaw)) as Partial<AtProtoOAuthCookiePayload>;
+		const parsed = JSON.parse(decryptStrictSecret(cookieRaw)) as Partial<AtProtoOAuthCookiePayload>;
 		if (
+			!parsed ||
+			typeof parsed !== 'object' ||
 			typeof parsed.state !== 'string' ||
 			typeof parsed.actorId !== 'string' ||
 			typeof parsed.pdsUrl !== 'string' ||
@@ -476,12 +478,24 @@ export function parseAtProtoOAuthCookie(
 			typeof parsed.dpopKeyJwk !== 'string' ||
 			typeof parsed.redirectUri !== 'string' ||
 			typeof parsed.clientId !== 'string' ||
-			typeof parsed.createdAt !== 'number'
+			typeof parsed.createdAt !== 'number' ||
+			!Number.isFinite(parsed.createdAt)
 		) {
 			return null;
 		}
 		if (Date.now() - parsed.createdAt > ATPROTO_OAUTH_STATE_TTL_MS) {
 			return null;
+		}
+		assertPublicHttpsUrl(parsed.pdsUrl, 'PDS URL');
+		assertPublicHttpsUrl(parsed.issuer, 'OAuth issuer');
+		assertPublicHttpsUrl(parsed.tokenEndpoint, 'OAuth token endpoint');
+		let revocationEndpoint: string | null = null;
+		if (parsed.revocationEndpoint !== undefined && parsed.revocationEndpoint !== null) {
+			if (typeof parsed.revocationEndpoint !== 'string') {
+				return null;
+			}
+			assertPublicHttpsUrl(parsed.revocationEndpoint, 'OAuth revocation endpoint');
+			revocationEndpoint = parsed.revocationEndpoint;
 		}
 		return {
 			state: parsed.state,
@@ -491,8 +505,7 @@ export function parseAtProtoOAuthCookie(
 			pdsUrl: parsed.pdsUrl,
 			issuer: parsed.issuer,
 			tokenEndpoint: parsed.tokenEndpoint,
-			revocationEndpoint:
-				typeof parsed.revocationEndpoint === 'string' ? parsed.revocationEndpoint : null,
+			revocationEndpoint,
 			codeVerifier: parsed.codeVerifier,
 			dpopKeyJwk: parsed.dpopKeyJwk,
 			dpopNonce: typeof parsed.dpopNonce === 'string' ? parsed.dpopNonce : '',

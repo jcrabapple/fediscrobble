@@ -14,9 +14,11 @@ import {
 	buildDpopProof,
 	discoverAtProtoOAuthServer,
 	generateDpopPrivateJwk,
-	isAtProtoOAuthEnabled
+	isAtProtoOAuthEnabled,
+	parseAtProtoOAuthCookie,
+	type AtProtoOAuthCookiePayload
 } from './atproto-oauth';
-import { decryptSecret } from './crypto';
+import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
 import { actors, localAccounts, mirrors, scrobbles } from './db/schema';
 import { GET as clientMetadataGet } from '../../routes/oauth-client-metadata.json/+server';
@@ -769,5 +771,135 @@ describe('ATProto OAuth 2.1 (PKCE + PAR + ES256 DPoP)', () => {
 			status: 302,
 			location: expect.stringContaining('session+expired') as string
 		});
+	});
+
+	it('rejects plaintext JSON, malformed v1:, tampered, and non-public-HTTPS ATProto OAuth cookies', () => {
+		const validPayload: AtProtoOAuthCookiePayload = {
+			state: 'state-123',
+			actorId: oauthActorId,
+			handle: 'alice.bsky.social',
+			did: 'did:plc:alice1234',
+			pdsUrl: 'https://pds.example.com',
+			issuer: 'https://bsky.social',
+			tokenEndpoint: 'https://bsky.social/oauth/token',
+			revocationEndpoint: 'https://bsky.social/oauth/revoke',
+			codeVerifier: 'verifier-123',
+			dpopKeyJwk: generateDpopPrivateJwk(),
+			dpopNonce: 'nonce-1',
+			redirectUri: 'https://fediscrobble.app/api/mirrors/atproto/oauth/callback',
+			clientId: 'https://fediscrobble.app/oauth-client-metadata.json',
+			createdAt: Date.now()
+		};
+
+		// Valid encrypted cookie parses cleanly
+		const encrypted = encryptSecret(JSON.stringify(validPayload));
+		expect(parseAtProtoOAuthCookie(encrypted)).toEqual(validPayload);
+
+		// Valid encrypted cookie with null revocationEndpoint parses cleanly
+		const encryptedNoRevoke = encryptSecret(
+			JSON.stringify({ ...validPayload, revocationEndpoint: null })
+		);
+		expect(parseAtProtoOAuthCookie(encryptedNoRevoke)?.revocationEndpoint).toBeNull();
+
+		// Plaintext JSON cookie is rejected
+		expect(parseAtProtoOAuthCookie(JSON.stringify(validPayload))).toBeNull();
+
+		// Malformed v1: strings are rejected
+		expect(parseAtProtoOAuthCookie('v1:not-enough-parts')).toBeNull();
+		expect(parseAtProtoOAuthCookie('v1:abcd:ef01:1234')).toBeNull();
+		expect(
+			parseAtProtoOAuthCookie('v1:00112233445566778899aabb:00112233445566778899aabbccddeeff:')
+		).toBeNull();
+
+		// Tampered ciphertext is rejected
+		const parts = encrypted.split(':');
+		const tamperedHex = (parts[3].startsWith('0') ? 'f' : '0') + parts[3].slice(1);
+		expect(
+			parseAtProtoOAuthCookie(`${parts[0]}:${parts[1]}:${parts[2]}:${tamperedHex}`)
+		).toBeNull();
+
+		// Non-HTTPS or private/loopback URLs in encrypted payloads are rejected
+		const badUrls: Array<Partial<AtProtoOAuthCookiePayload>> = [
+			{ pdsUrl: 'http://pds.example.com' },
+			{ pdsUrl: 'https://127.0.0.1:8443' },
+			{ issuer: 'http://bsky.social' },
+			{ issuer: 'https://localhost:3000' },
+			{ tokenEndpoint: 'http://bsky.social/oauth/token' },
+			{ tokenEndpoint: 'https://169.254.169.254/latest/meta-data' },
+			{ revocationEndpoint: 'http://bsky.social/oauth/revoke' },
+			{ revocationEndpoint: 'https://10.0.0.1/revoke' }
+		];
+		for (const override of badUrls) {
+			const badEncrypted = encryptSecret(JSON.stringify({ ...validPayload, ...override }));
+			expect(parseAtProtoOAuthCookie(badEncrypted)).toBeNull();
+		}
+
+		// Fails closed when ENCRYPTION_KEY is missing in production
+		const origNodeEnv = process.env.NODE_ENV;
+		const origKey = process.env.ENCRYPTION_KEY;
+		try {
+			process.env.NODE_ENV = 'production';
+			delete process.env.ENCRYPTION_KEY;
+			expect(parseAtProtoOAuthCookie(encrypted)).toBeNull();
+		} finally {
+			process.env.NODE_ENV = origNodeEnv;
+			if (origKey === undefined) delete process.env.ENCRYPTION_KEY;
+			else process.env.ENCRYPTION_KEY = origKey;
+		}
+	});
+
+	it('rejects plaintext ATProto cookie and enforces isAtProtoOAuthEnabled on callback before token exchange', async () => {
+		const fetchSpy = vi.spyOn(globalThis, 'fetch');
+		const payload: AtProtoOAuthCookiePayload = {
+			state: 'forged-state',
+			actorId: oauthActorId,
+			handle: 'alice.bsky.social',
+			did: 'did:plc:alice1234',
+			pdsUrl: 'https://pds.example.com',
+			issuer: 'https://bsky.social',
+			tokenEndpoint: 'https://bsky.social/oauth/token',
+			revocationEndpoint: null,
+			codeVerifier: 'verifier-123',
+			dpopKeyJwk: generateDpopPrivateJwk(),
+			dpopNonce: '',
+			redirectUri: 'https://fediscrobble.app/api/mirrors/atproto/oauth/callback',
+			clientId: 'https://fediscrobble.app/oauth-client-metadata.json',
+			createdAt: Date.now()
+		};
+
+		// Plaintext JSON cookie must redirect with session expired without calling fetch
+		await expect(
+			oauthCallbackGet({
+				locals: makeLocals(oauthActorId),
+				url: new URL(
+					'https://fediscrobble.app/api/mirrors/atproto/oauth/callback?state=forged-state&code=TEST_CODE&iss=https%3A%2F%2Fbsky.social'
+				),
+				cookies: makeCookieJar({
+					[ATPROTO_OAUTH_COOKIE_NAME]: JSON.stringify(payload)
+				})
+			} as unknown as Parameters<typeof oauthCallbackGet>[0])
+		).rejects.toMatchObject({
+			status: 302,
+			location: expect.stringContaining('session+expired') as string
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		// Valid encrypted cookie must still be rejected when ATProto OAuth is disabled for origin
+		process.env.PUBLIC_ORIGIN = 'http://localhost:5173';
+		await expect(
+			oauthCallbackGet({
+				locals: makeLocals(oauthActorId),
+				url: new URL(
+					'http://localhost:5173/api/mirrors/atproto/oauth/callback?state=forged-state&code=TEST_CODE&iss=https%3A%2F%2Fbsky.social'
+				),
+				cookies: makeCookieJar({
+					[ATPROTO_OAUTH_COOKIE_NAME]: encryptSecret(JSON.stringify(payload))
+				})
+			} as unknown as Parameters<typeof oauthCallbackGet>[0])
+		).rejects.toMatchObject({
+			status: 302,
+			location: expect.stringContaining('atproto_error=') as string
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 });

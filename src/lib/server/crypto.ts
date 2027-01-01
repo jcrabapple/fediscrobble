@@ -21,12 +21,25 @@ export function encryptSecret(plaintext: string): string {
 	return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
 }
 
-export function decryptSecret(encoded: string): string {
+const HEX_RE = /^[0-9a-f]+$/i;
+
+export function decryptStrictSecret(encoded: string): string {
 	if (!encoded || !encoded.startsWith('v1:')) {
-		return encoded;
+		throw new Error('Encrypted value must use v1 format');
 	}
 	const parts = encoded.split(':');
 	if (parts.length !== 4 || parts[0] !== 'v1') {
+		throw new Error('Unsupported encrypted credential format');
+	}
+	if (
+		parts[1].length !== 24 ||
+		parts[2].length !== 32 ||
+		parts[3].length === 0 ||
+		parts[3].length % 2 !== 0 ||
+		!HEX_RE.test(parts[1]) ||
+		!HEX_RE.test(parts[2]) ||
+		!HEX_RE.test(parts[3])
+	) {
 		throw new Error('Unsupported encrypted credential format');
 	}
 	const key = getEncryptionKey();
@@ -36,4 +49,11 @@ export function decryptSecret(encoded: string): string {
 	const decipher = createDecipheriv('aes-256-gcm', key, iv);
 	decipher.setAuthTag(tag);
 	return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
+export function decryptSecret(encoded: string): string {
+	if (!encoded || !encoded.startsWith('v1:')) {
+		return encoded;
+	}
+	return decryptStrictSecret(encoded);
 }
