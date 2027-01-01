@@ -254,7 +254,8 @@ describe('layout.css inline link styling (.fs-link)', () => {
 		expect(settingsPage.match(/class="fs-link"/g)).toHaveLength(4);
 		expect(userPage).toContain('class="fs-link"');
 		expect(userPage).toContain('class="fs-meta fs-link"');
-		expect(likesPage).toContain('class="fs-meta fs-link"');
+		expect(likesPage).toContain('class="fs-link text-[var(--fs-ink)]"');
+		expect(likesPage).toContain('class="fs-link-muted"');
 		expect(friendsPage).toContain('class="fs-link"');
 		expect(mobileAuthPage).toContain('class="fs-meta fs-link fs-link-muted"');
 
