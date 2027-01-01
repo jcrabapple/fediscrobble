@@ -12,6 +12,7 @@
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import MusicBrainzLinker from '#lib/components/MusicBrainzLinker.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
+	import ObsessionModal from '#lib/components/ObsessionModal.svelte';
 	import StatusBanner from '#lib/components/StatusBanner.svelte';
 	import ToggleButton from '#lib/components/ToggleButton.svelte';
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
@@ -25,7 +26,12 @@
 		type ActivityBucket,
 		type ProfileChartCategory
 	} from '#lib/listening-activity';
-	import { isFeaturedMirrorOfObsession, type ObsessionView } from '#lib/obsession';
+	import {
+		isFeaturedMirrorOfObsession,
+		isSameObsessionTrack,
+		type ObsessionTrackInput,
+		type ObsessionView
+	} from '#lib/obsession';
 	import { STATS_PERIODS } from '#lib/stats-period';
 	import type { ActionData, PageData } from './$types';
 
@@ -497,23 +503,59 @@
 	let followBusy = $state(false);
 	let followError = $state<string | null>(null);
 
-	let endedObsessionId = $state<string | null>(null);
+	let activeObsessionOverride = $state<ObsessionView | null | undefined>(undefined);
 	let obsessionStatus = $state<string | null>(null);
+	let obsessionModalOpen = $state(false);
+	let obsessionModalTrack = $state<ObsessionTrackInput | null>(null);
+	let obsessionTriggerEl = $state<HTMLElement | null>(null);
 
 	let displayedActiveObsession = $derived<ObsessionView | null>(
-		data.activeObsession && data.activeObsession.id !== endedObsessionId
-			? data.activeObsession
-			: null
+		activeObsessionOverride !== undefined ? activeObsessionOverride : data.activeObsession
 	);
 	let showFeaturedPin = $derived(
-		Boolean(data.featured && !isFeaturedMirrorOfObsession(data.featured, data.activeObsession))
+		Boolean(data.featured && !isFeaturedMirrorOfObsession(data.featured, displayedActiveObsession))
 	);
 
+	function openObsessionModal(track: ObsessionTrackInput, trigger?: HTMLElement | null) {
+		obsessionModalTrack = track;
+		obsessionTriggerEl = trigger ?? null;
+		obsessionModalOpen = true;
+	}
+
+	async function handleObsessionSaved(saved: ObsessionView) {
+		const wasSameTrack = isSameObsessionTrack(displayedActiveObsession, saved);
+		activeObsessionOverride = saved;
+		obsessionStatus = wasSameTrack
+			? `Updated obsession for ${saved.track} by ${saved.artist}.`
+			: `Set ${saved.track} by ${saved.artist} as your current obsession for 7 days.`;
+		try {
+			await invalidateAll();
+			activeObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic state until the next navigation/reload
+		}
+	}
+
+	async function handleObsessionCleared() {
+		const previous = displayedActiveObsession;
+		activeObsessionOverride = null;
+		obsessionStatus = previous
+			? `Ended obsession for ${previous.track} by ${previous.artist}. It is now in your obsession history.`
+			: 'Ended your current obsession.';
+		try {
+			await invalidateAll();
+			activeObsessionOverride = undefined;
+		} catch {
+			// Keep optimistic ended state until the next navigation/reload
+		}
+	}
+
 	async function handleObsessionEnded(ended: ObsessionView) {
-		endedObsessionId = ended.id;
+		activeObsessionOverride = null;
 		obsessionStatus = `Ended obsession for ${ended.track} by ${ended.artist}. It is now in your obsession history.`;
 		try {
 			await invalidateAll();
+			activeObsessionOverride = undefined;
 		} catch {
 			// Keep optimistic ended state until the next navigation/reload
 		}
@@ -548,8 +590,11 @@
 			featError = null;
 			rotMsg = null;
 			followError = null;
-			endedObsessionId = null;
+			activeObsessionOverride = undefined;
 			obsessionStatus = null;
+			obsessionModalOpen = false;
+			obsessionModalTrack = null;
+			obsessionTriggerEl = null;
 			chartDrawerCategory = null;
 		}
 	});
@@ -1398,18 +1443,37 @@
 				obsession={displayedActiveObsession}
 				isOwner={data.isOwner}
 				historyHref={`${profileBasePath}/obsessions`}
+				onedit={data.isOwner
+					? (trigger: HTMLButtonElement | null) => {
+							if (!displayedActiveObsession) return;
+							openObsessionModal(
+								{
+									artist: displayedActiveObsession.artist,
+									track: displayedActiveObsession.track,
+									album: displayedActiveObsession.album || null,
+									recordingMbid: displayedActiveObsession.recording_mbid,
+									coverUrl: displayedActiveObsession.cover_url ?? null
+								},
+								trigger
+							);
+						}
+					: undefined}
 				onended={handleObsessionEnded}
 			/>
 		</div>
-	{:else if obsessionStatus}
+	{/if}
+
+	{#if obsessionStatus}
 		<div
 			role="status"
-			class="fs-meta mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-accent)]"
+			class="fs-meta mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--fs-accent)]/40 bg-[var(--fs-surface)] px-4 py-2.5 text-[var(--fs-accent)]"
 		>
 			<span>{obsessionStatus}</span>
-			<!-- eslint-disable svelte/no-navigation-without-resolve -->
-			<a href={`${profileBasePath}/obsessions`} class="fs-link font-semibold">View history</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			{#if !displayedActiveObsession}
+				<!-- eslint-disable svelte/no-navigation-without-resolve -->
+				<a href={`${profileBasePath}/obsessions`} class="fs-link font-semibold">View history</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			{/if}
 		</div>
 	{/if}
 
@@ -2291,6 +2355,10 @@
 									</p>
 								</div>
 								{#if data.isOwner}
+									{@const isRowObsession = isSameObsessionTrack(displayedActiveObsession, {
+										artist: item.artistName,
+										track: item.trackName
+									})}
 									<div class="flex flex-wrap items-center gap-1.5 sm:order-1">
 										<form
 											method="POST"
@@ -2341,6 +2409,42 @@
 												<span>Love</span>
 											</ActionButton>
 										</form>
+
+										<button
+											type="button"
+											disabled={deletingKey === item.id ||
+												savingEditId === item.id ||
+												bulkDeleting ||
+												bulkEditing}
+											aria-pressed={isRowObsession}
+											aria-label={isRowObsession
+												? `Edit current obsession ${item.trackName} by ${item.artistName}`
+												: `Set ${item.trackName} by ${item.artistName} as obsession`}
+											onclick={(e) =>
+												openObsessionModal(
+													{
+														artist: item.artistName,
+														track: item.trackName,
+														album: item.albumName || null,
+														recordingMbid: item.recordingMbid ?? null,
+														coverUrl: item.coverUrl ?? null
+													},
+													e.currentTarget
+												)}
+											class="fs-btn-ghost shrink-0 !px-2.5 !py-1 !text-xs {isRowObsession
+												? '!border-[var(--fs-gold)]/55 !text-[var(--fs-gold)]'
+												: ''}"
+										>
+											<span
+												class="inline-flex shrink-0 items-center {isRowObsession
+													? 'text-[var(--fs-gold)]'
+													: ''}"
+												aria-hidden="true"
+											>
+												{isRowObsession ? '★' : '☆'}
+											</span>
+											<span>Obsession</span>
+										</button>
 
 										<button
 											use:registerEditButton={item.id}
@@ -3015,4 +3119,19 @@
 		onrecorded={handleManualScrobbleRecorded}
 		onalbumrecorded={handleAlbumScrobblesRecorded}
 	/>
+
+	{#if obsessionModalTrack}
+		<ObsessionModal
+			open={obsessionModalOpen}
+			track={obsessionModalTrack}
+			currentObsession={displayedActiveObsession}
+			defaultVisibility={data.defaultVisibility ?? 'public'}
+			triggerEl={obsessionTriggerEl}
+			onclose={() => {
+				obsessionModalOpen = false;
+			}}
+			onsaved={handleObsessionSaved}
+			oncleared={handleObsessionCleared}
+		/>
+	{/if}
 {/if}
