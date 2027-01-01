@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from './db';
 import { localAccounts, mirrors } from './db/schema';
-import { decryptSecret, encryptSecret } from './crypto';
+import { decryptSecret, decryptStrictSecret, encryptSecret } from './crypto';
 import { fetchLastFmApiPage, LastFmRateLimitError } from './portability';
 import {
 	recordScrobblesBatch,
@@ -299,14 +299,17 @@ export function createSpotifyAuthFlow(params: { actorId: string; redirectUri: st
 export function parseSpotifyOAuthCookie(raw: string | undefined): SpotifyOAuthCookiePayload | null {
 	if (!raw) return null;
 	try {
-		const decrypted = decryptSecret(raw);
+		const decrypted = decryptStrictSecret(raw);
 		const parsed = JSON.parse(decrypted) as Partial<SpotifyOAuthCookiePayload>;
 		if (
+			!parsed ||
+			typeof parsed !== 'object' ||
 			typeof parsed.state !== 'string' ||
 			typeof parsed.codeVerifier !== 'string' ||
 			typeof parsed.actorId !== 'string' ||
 			typeof parsed.redirectUri !== 'string' ||
-			typeof parsed.createdAt !== 'number'
+			typeof parsed.createdAt !== 'number' ||
+			!Number.isFinite(parsed.createdAt)
 		) {
 			return null;
 		}

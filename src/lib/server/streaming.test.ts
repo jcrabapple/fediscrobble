@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { db } from './db';
+import { decryptSecret, decryptStrictSecret, encryptSecret } from './crypto';
 import { actors, localAccounts, mirrors, nowPlaying, scrobbles } from './db/schema';
 import { recordScrobble } from './scrobble';
 import {
@@ -602,6 +603,73 @@ describe('Streaming pollers: Spotify OAuth PKCE & polling', () => {
 		expect(flow.codeVerifier.length).toBeGreaterThanOrEqual(43);
 		expect(flow.codeChallenge.length).toBe(43);
 		expect(flow.authorizeUrl).toContain('code_challenge_method=S256');
+	});
+
+	it('rejects plaintext JSON, malformed v1:, and tampered Spotify OAuth cookies while preserving legacy decryptSecret', async () => {
+		// Legacy decryptSecret still returns plaintext database values verbatim
+		expect(decryptSecret('legacy-plaintext-token')).toBe('legacy-plaintext-token');
+		expect(() => decryptStrictSecret('')).toThrow();
+		expect(() => decryptStrictSecret('legacy-plaintext-token')).toThrow();
+
+		const validPayload = {
+			state: 'sp-state-123',
+			codeVerifier: 'sp-verifier-123',
+			actorId: actorAId,
+			redirectUri: 'https://fediscrobble.app/api/mirrors/spotify/callback',
+			createdAt: Date.now()
+		};
+
+		// Valid encrypted cookie parses cleanly
+		const encrypted = encryptSecret(JSON.stringify(validPayload));
+		expect(parseSpotifyOAuthCookie(encrypted)).toEqual(validPayload);
+
+		// Plaintext JSON cookie is rejected
+		expect(parseSpotifyOAuthCookie(JSON.stringify(validPayload))).toBeNull();
+
+		// Malformed v1: strings are rejected
+		expect(parseSpotifyOAuthCookie('v1:bad')).toBeNull();
+		expect(parseSpotifyOAuthCookie('v1:0011:2233:4455')).toBeNull();
+
+		// Tampered ciphertext is rejected
+		const parts = encrypted.split(':');
+		const tamperedHex = (parts[3].startsWith('0') ? 'f' : '0') + parts[3].slice(1);
+		expect(
+			parseSpotifyOAuthCookie(`${parts[0]}:${parts[1]}:${parts[2]}:${tamperedHex}`)
+		).toBeNull();
+
+		// Callback rejects plaintext JSON cookie with session expired redirect without calling fetch
+		const fetchSpy = vi.spyOn(globalThis, 'fetch');
+		const cookieJar = new Map<string, string>([
+			[SPOTIFY_OAUTH_COOKIE_NAME, JSON.stringify(validPayload)]
+		]);
+		const mockCookies = {
+			get: (name: string) => cookieJar.get(name),
+			set: (name: string, val: string) => {
+				cookieJar.set(name, val);
+			},
+			delete: (name: string) => {
+				cookieJar.delete(name);
+			}
+		};
+
+		await expect(
+			spotifyCallbackRoute({
+				locals: makeAuthLocals(actorAId, 'stream_a'),
+				url: new URL(
+					'http://localhost:5173/api/mirrors/spotify/callback?code=TEST_CODE&state=sp-state-123'
+				),
+				cookies: mockCookies
+			} as unknown as Parameters<typeof spotifyCallbackRoute>[0])
+		).rejects.toMatchObject({
+			status: 302,
+			location: expect.stringContaining('session+expired') as string
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		// Fails closed when ENCRYPTION_KEY is missing in production
+		process.env.NODE_ENV = 'production';
+		delete process.env.ENCRYPTION_KEY;
+		expect(parseSpotifyOAuthCookie(encrypted)).toBeNull();
 	});
 });
 
