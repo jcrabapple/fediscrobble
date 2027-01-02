@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { tagHref } from '#lib/entity-urls';
 
 	let {
 		entityType,
@@ -113,7 +114,7 @@
 			{#each tags as tag (tag)}
 				<li class="fs-pill inline-flex items-center gap-1.5">
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-					<a href={`/tag/${encodeURIComponent(tag.toLowerCase().replace(/\s+/g, '-'))}`}>
+					<a href={tagHref(tag)}>
 						{tag}
 					</a>
 					{#if signedIn}

@@ -30,7 +30,7 @@
 					data.results.artists.length +
 					data.results.albums.length +
 					data.results.tracks.length +
-					(data.results.tags?.length ?? 0)
+					data.results.tags.length
 			: 0
 	);
 </script>
@@ -44,8 +44,8 @@
 	<section class="fs-panel-warm p-6 sm:p-8">
 		<h1 class="fs-display">Search</h1>
 		<p class="fs-body mt-2 max-w-[60ch] text-[var(--fs-muted)]">
-			Find listeners, artists, albums, and tracks across this FediScrobble node or inside your own
-			listening history.
+			Find listeners, artists, albums, tracks, and tags across this FediScrobble node or inside your
+			own listening history.
 		</p>
 
 		<form method="GET" action="/search" class="mt-6 grid items-end gap-3 sm:grid-cols-12">
@@ -62,7 +62,7 @@
 					value={data.q}
 					maxlength="100"
 					required
-					placeholder="Artist, album, track, or listener handle"
+					placeholder="Artist, album, track, tag, or listener handle"
 					class="fs-input w-full"
 				/>
 			</FormField>
@@ -235,19 +235,18 @@
 						</ul>
 					</section>
 				{/if}
-
-				{#if (data.results.tags?.length ?? 0) > 0}
+				{#if data.results.tags.length > 0}
 					<section>
 						<h2 class="fs-h2 mb-4">Tags</h2>
 						<ul class="fs-panel divide-y divide-[var(--fs-line)]">
-							{#each data.results.tags ?? [] as tag (tag.tag)}
+							{#each data.results.tags as tagItem (tagItem.url)}
 								<li class="flex items-center justify-between gap-3 px-4 py-3">
 									<!-- eslint-disable svelte/no-navigation-without-resolve -->
-									<a href={tag.url} class="fs-body fs-link truncate">#{tag.tag}</a>
+									<a href={tagItem.url} class="fs-body fs-link truncate">#{tagItem.tag}</a>
 									<!-- eslint-enable svelte/no-navigation-without-resolve -->
 									<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
-										{tag.count.toLocaleString()}
-										{tag.count === 1 ? 'item' : 'items'}
+										{tagItem.count.toLocaleString()}
+										{tagItem.count === 1 ? 'tagged item' : 'tagged items'}
 									</span>
 								</li>
 							{/each}

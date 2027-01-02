@@ -10,6 +10,25 @@ export function trackHref(artistName: string, trackName: string): string {
 	return `/track/${encodeURIComponent(artistName)}/${encodeURIComponent(trackName)}`;
 }
 
+export function normalizeTagName(raw: string): string {
+	return raw
+		.trim()
+		.toLowerCase()
+		.replace(/[\s_-]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+}
+
+export function tagHref(tag: string): string {
+	const slug = normalizeTagName(tag);
+	return slug ? `/tag/${encodeURIComponent(slug)}` : '/tags';
+}
+
+export function userTagHref(username: string, tag: string): string {
+	const slug = normalizeTagName(tag);
+	const base = `/users/${encodeURIComponent(username)}/tags`;
+	return slug ? `${base}?tag=${encodeURIComponent(slug)}` : base;
+}
+
 export function extractLocalUsernameFromUri(
 	uri: string | null | undefined,
 	isLocal?: boolean

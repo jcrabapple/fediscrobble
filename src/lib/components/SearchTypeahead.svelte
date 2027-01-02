@@ -237,14 +237,14 @@
 				url: track.url
 			});
 		}
-		for (const tag of results.tags ?? []) {
+		for (const tagItem of results.tags ?? []) {
 			opts.push({
-				id: `tag:${tag.tag}`,
+				id: `tag:${tagItem.url}`,
 				kind: 'tag',
-				label: `#${tag.tag}`,
-				sublabel: `${tag.count} ${tag.count === 1 ? 'item' : 'items'}`,
+				label: `#${tagItem.tag}`,
+				sublabel: `${tagItem.count.toLocaleString()} ${tagItem.count === 1 ? 'tagged item' : 'tagged items'}`,
 				typeLabel: 'Tag',
-				url: tag.url
+				url: tagItem.url
 			});
 		}
 
@@ -453,14 +453,14 @@
 				bind:this={desktopInputEl}
 				type="search"
 				role="combobox"
-				aria-label="Search listeners, artists, albums, or tracks"
+				aria-label="Search listeners, artists, albums, tracks, or tags"
 				aria-autocomplete="list"
 				aria-expanded={showDesktopPopup}
 				aria-controls="desktop-search-listbox"
 				aria-activedescendant={desktopOpen ? activeOptionId : undefined}
 				value={query}
 				maxlength="100"
-				placeholder="Search music or listeners"
+				placeholder="Search music, tags, or listeners"
 				onfocus={() => {
 					desktopOpen = true;
 				}}

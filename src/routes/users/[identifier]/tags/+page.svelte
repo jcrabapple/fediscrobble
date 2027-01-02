@@ -39,6 +39,9 @@
 					Followers-only tags are hidden from this view.
 				{/if}
 			</p>
+			<p class="fs-meta mt-2">
+				<a href="/tags" class="fs-link">Browse node tags</a>
+			</p>
 		{/snippet}
 	</ProfileSubpageHeader>
 

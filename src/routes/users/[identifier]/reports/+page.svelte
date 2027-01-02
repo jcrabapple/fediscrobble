@@ -4,7 +4,7 @@
 	import { page } from '$app/state';
 	import ProfileSubpageHeader from '#lib/components/ProfileSubpageHeader.svelte';
 	import ScrobbleClock from '#lib/components/ScrobbleClock.svelte';
-	import { artistHref } from '#lib/entity-urls';
+	import { artistHref, tagHref } from '#lib/entity-urls';
 	import { getProfileBasePath } from '#lib/profile-navigation';
 	import { buildReportHref, formatTzOffsetLabel, type ReportPeriod } from '#lib/report-controls';
 	import type { PageData } from './$types';
@@ -401,7 +401,7 @@
 			<ul class="flex flex-wrap gap-2">
 				{#each data.report.top_tags as t (t.tag)}
 					<li>
-						<a href={`/tag/${encodeURIComponent(t.tag.toLowerCase())}`} class="fs-pill">
+						<a href={tagHref(t.tag)} class="fs-pill">
 							{t.tag} <span class="fs-tabular text-[var(--fs-muted)]">{t.count}</span>
 						</a>
 					</li>

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
-	import { albumHref, artistHref } from '#lib/entity-urls';
+	import { albumHref, artistHref, tagHref } from '#lib/entity-urls';
 
 	interface Props {
 		entityType: 'artist' | 'album' | 'track';
@@ -42,6 +42,8 @@
 	}: Props = $props();
 
 	let bioExpanded = $state(false);
+	let listenerTags = $derived(tags.filter((item) => item.source === 'personal'));
+	let communityTags = $derived(tags.filter((item) => item.source !== 'personal'));
 </script>
 
 <section class="fs-panel-warm p-5 sm:p-8">
@@ -136,15 +138,34 @@
 				{/if}
 			</dl>
 
-			{#if tags.length > 0}
-				<div class="mt-4 flex flex-wrap items-center gap-1.5" aria-label="Community tags">
-					{#each tags as item (item.tag)}
-						<span
-							class="fs-meta inline-flex items-center rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/80 px-2.5 py-0.5 text-[var(--fs-muted)]"
-						>
-							{item.tag}
-						</span>
-					{/each}
+			{#if listenerTags.length > 0 || communityTags.length > 0}
+				<div class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+					{#if listenerTags.length > 0}
+						<div class="flex flex-wrap items-center gap-1.5" aria-label="Listener tags">
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							{#each listenerTags as item (item.tag)}
+								<a
+									href={tagHref(item.tag)}
+									class="fs-meta inline-flex items-center rounded-full border border-[var(--fs-accent)]/35 bg-[var(--fs-accent)]/10 px-2.5 py-0.5 font-medium text-[var(--fs-accent)] underline decoration-1 underline-offset-2 transition-colors hover:border-[var(--fs-accent)]/65 hover:bg-[var(--fs-accent)]/20 hover:text-[var(--fs-accent-hover)]"
+								>
+									{item.tag}
+								</a>
+							{/each}
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						</div>
+					{/if}
+					{#if communityTags.length > 0}
+						<div class="flex flex-wrap items-center gap-1.5" aria-label="MusicBrainz genres">
+							<span class="fs-meta text-[var(--fs-muted)]">Genres:</span>
+							{#each communityTags as item (item.tag)}
+								<span
+									class="fs-meta inline-flex items-center rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/80 px-2.5 py-0.5 text-[var(--fs-muted)]"
+								>
+									{item.tag}
+								</span>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{/if}
 

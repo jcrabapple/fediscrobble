@@ -129,6 +129,13 @@
 				>
 					Taste match
 				</a>
+				<a
+					href={resolve('/tags')}
+					aria-current={pathname === '/tags' || pathname.startsWith('/tag/') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Tags
+				</a>
 			</nav>
 
 			<div class="flex shrink-0 items-center gap-1 sm:gap-2.5">
@@ -247,6 +254,13 @@
 					class="fs-nav-link shrink-0"
 				>
 					Taste match
+				</a>
+				<a
+					href={resolve('/tags')}
+					aria-current={pathname === '/tags' || pathname.startsWith('/tag/') ? 'page' : undefined}
+					class="fs-nav-link shrink-0"
+				>
+					Tags
 				</a>
 			</nav>
 		</div>
