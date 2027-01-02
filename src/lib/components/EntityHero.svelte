@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
-	import { albumHref, artistHref } from '#lib/entity-urls';
+	import { albumHref, artistHref, tagHref } from '#lib/entity-urls';
 
 	interface Props {
 		entityType: 'artist' | 'album' | 'track';
@@ -14,6 +14,7 @@
 		totalPlays: number;
 		totalListeners: number;
 		viewerPlays?: number | null;
+		viewerPlaysHref?: string | null;
 		loveCount?: number | null;
 		tags?: Array<{ tag: string; count: number; source: string }>;
 		bio?: { summary: string; source: string | null; url: string | null } | null;
@@ -33,6 +34,7 @@
 		totalPlays,
 		totalListeners,
 		viewerPlays = null,
+		viewerPlaysHref = null,
 		loveCount = null,
 		tags = [],
 		bio = null,
@@ -122,7 +124,19 @@
 					<div>
 						<dt class="fs-meta text-[var(--fs-muted)]">Your plays</dt>
 						<dd class="fs-h2 fs-tabular mt-0.5 text-[var(--fs-accent)]">
-							{viewerPlays.toLocaleString()}
+							{#if viewerPlaysHref}
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								<a
+									href={viewerPlaysHref}
+									class="fs-link inline-flex items-baseline gap-1 font-semibold"
+								>
+									<span>{viewerPlays.toLocaleString()}</span>
+									<span aria-hidden="true">→</span>
+								</a>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							{:else}
+								{viewerPlays.toLocaleString()}
+							{/if}
 						</dd>
 					</div>
 				{/if}
@@ -139,11 +153,14 @@
 			{#if tags.length > 0}
 				<div class="mt-4 flex flex-wrap items-center gap-1.5" aria-label="Community tags">
 					{#each tags as item (item.tag)}
-						<span
-							class="fs-meta inline-flex items-center rounded-full border border-[var(--fs-line)] bg-[var(--fs-surface-raised)]/80 px-2.5 py-0.5 text-[var(--fs-muted)]"
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a
+							href={tagHref(item.tag)}
+							class="fs-pill !border-[var(--fs-line)] !bg-[var(--fs-surface-raised)]/80 !px-2.5 !py-0.5 !text-[var(--fs-muted)] hover:!text-[var(--fs-accent)]"
 						>
 							{item.tag}
-						</span>
+						</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
 					{/each}
 				</div>
 			{/if}

@@ -92,20 +92,32 @@
 							<!-- eslint-disable svelte/no-navigation-without-resolve -->
 							<p class="fs-body font-semibold [overflow-wrap:anywhere] text-[var(--fs-ink)]">
 								<span class="mr-1.5 text-[var(--fs-accent)]" aria-hidden="true">♥</span>
-								<a
-									href={trackHref(item.artistName, item.trackName)}
-									class="fs-link text-[var(--fs-ink)]"
-								>
-									{item.trackName}
-								</a>
+								{#if item.artistName?.trim() && item.trackName?.trim()}
+									<a
+										href={trackHref(item.artistName, item.trackName)}
+										class="fs-link text-[var(--fs-ink)]"
+									>
+										{item.trackName}
+									</a>
+								{:else}
+									<span>{item.trackName}</span>
+								{/if}
 							</p>
 							<p class="fs-meta [overflow-wrap:anywhere] text-[var(--fs-muted)]">
-								<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
-								{#if item.albumName}
+								{#if item.artistName?.trim()}
+									<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
+								{:else}
+									<span>{item.artistName}</span>
+								{/if}
+								{#if item.albumName?.trim()}
 									<span aria-hidden="true"> · </span>
-									<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
-										{item.albumName}
-									</a>
+									{#if item.artistName?.trim()}
+										<a href={albumHref(item.artistName, item.albumName)} class="fs-link-muted">
+											{item.albumName}
+										</a>
+									{:else}
+										<span>{item.albumName}</span>
+									{/if}
 								{/if}
 							</p>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->

@@ -28,9 +28,16 @@
 	interface Props {
 		plays: RecentPlayItem[];
 		variant: 'artist' | 'album' | 'track';
+		heading?: string;
+		emptyMessage?: string;
 	}
 
-	let { plays, variant }: Props = $props();
+	let {
+		plays,
+		variant,
+		heading = 'Recent plays',
+		emptyMessage = 'No recent plays in this period.'
+	}: Props = $props();
 </script>
 
 {#snippet actorLink(actor: RecentPlayActor)}
@@ -88,9 +95,9 @@
 {/snippet}
 
 <section>
-	<h3 class="fs-h2 mb-4">Recent plays</h3>
+	<h3 class="fs-h2 mb-4">{heading}</h3>
 	{#if plays.length === 0}
-		<p class="fs-body text-[var(--fs-muted)]">No recent plays in this period.</p>
+		<p class="fs-body text-[var(--fs-muted)]">{emptyMessage}</p>
 	{:else}
 		<ul class="fs-panel divide-y divide-[var(--fs-line)]">
 			{#each plays as play (play.id)}

@@ -532,6 +532,48 @@ li.fs-pill button:disabled {
 	border-block-end: 3px solid var(--fs-accent);
 }
 
+/* Segmented scope toggle (Global / My plays) */
+.fs-scope-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.125rem;
+	padding: 0.25rem;
+	border-radius: 0.625rem;
+	border: 1px solid var(--fs-line);
+	background-color: var(--fs-surface);
+}
+
+.fs-scope-option {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 0.4375rem;
+	padding: 0.35rem 0.75rem;
+	font-size: 0.8125rem;
+	line-height: 1.35;
+	font-weight: 500;
+	color: var(--fs-muted);
+	text-decoration: none;
+	transition:
+		background-color 150ms var(--fs-ease),
+		color 150ms var(--fs-ease);
+}
+
+.fs-scope-option:hover {
+	color: var(--fs-ink);
+}
+
+.fs-scope-option[aria-current='page'] {
+	background-color: var(--fs-accent);
+	color: var(--fs-accent-ink);
+	font-weight: 600;
+}
+
+.fs-scope-option[aria-current='page']:hover {
+	background-color: var(--fs-accent-hover);
+	color: var(--fs-accent-ink);
+}
+
 /* Top nav link active underline */
 .fs-nav-link {
 	position: relative;
@@ -677,8 +719,15 @@ li.fs-pill button:disabled {
 	.fs-btn-ghost,
 	.fs-btn-danger-ghost,
 	.fs-pill,
+	.fs-scope-toggle,
 	.fs-drawer {
 		border: 1px solid ButtonText;
+	}
+
+	.fs-scope-option[aria-current='page'] {
+		forced-color-adjust: none;
+		background-color: Highlight;
+		color: HighlightText;
 	}
 
 	.fs-activity-bar,

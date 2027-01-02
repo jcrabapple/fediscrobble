@@ -3,17 +3,20 @@ import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
 import { db } from '#lib/server/db';
 import { releases, scrobbles } from '#lib/server/db/schema';
-import { getAlbumEntityInfo, parseEntityPeriod } from '#lib/server/entities';
+import { getAlbumEntityInfo, parseEntityPeriod, parseEntityScope } from '#lib/server/entities';
 import { getPublicOrigin } from '#lib/server/federation';
 import { normalizeKeyPart } from '#lib/server/metadata';
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const period = parseEntityPeriod(url.searchParams.get('period'));
+	const viewerActorId = locals.user?.actor.id ?? null;
+	const scope = parseEntityScope(url.searchParams.get('scope'), viewerActorId);
 	const publicOrigin = getPublicOrigin(url.origin);
 	const entity = await getAlbumEntityInfo(params.artist, params.album, {
 		period,
+		scope,
 		recentLimit: 20,
-		viewerActorId: locals.user?.actor.id ?? null,
+		viewerActorId,
 		origin: publicOrigin
 	});
 
@@ -56,6 +59,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			plays: Number(a.plays)
 		})),
 		period,
+		scope,
 		publicOrigin
 	};
 };
