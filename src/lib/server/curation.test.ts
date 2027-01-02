@@ -70,11 +70,11 @@ beforeAll(async () => {
 		skipFederation: true
 	});
 
-	// Seed an unlisted scrobble
+	// Seed an unlisted scrobble (unique artist/track so shared test.db cannot collide)
 	await recordScrobble(ownerActorId, {
-		artistName: 'Beach House',
-		trackName: 'Myth',
-		albumName: 'Bloom',
+		artistName: 'Curation Unlisted Artist',
+		trackName: 'Unlisted Myth',
+		albumName: 'Unlisted Bloom',
 		visibility: 'unlisted',
 		skipFederation: true
 	});
@@ -109,7 +109,9 @@ afterAll(async () => {
 	await db.delete(actors).where(eq(actors.id, ownerActorId));
 	await db
 		.delete(releases)
-		.where(inArray(releases.artistName, ['Sleep Token', 'Beach House', 'Secret Band']));
+		.where(
+			inArray(releases.artistName, ['Sleep Token', 'Curation Unlisted Artist', 'Secret Band'])
+		);
 });
 
 describe('Curation linkability resolution (Featured picks & Current rotation)', () => {
@@ -156,16 +158,16 @@ describe('Curation linkability resolution (Featured picks & Current rotation)', 
 	it('renders unlisted-only, private-only, and custom featured picks as unlinked plain text', async () => {
 		const unlistedPin = await resolveFeaturedPinView({
 			type: 'track',
-			title: 'Myth',
-			artist: 'Beach House',
-			album: 'Bloom',
+			title: 'Unlisted Myth',
+			artist: 'Curation Unlisted Artist',
+			album: 'Unlisted Bloom',
 			note: 'Unlisted opener',
 			source: 'catalog'
 		});
 		expect(unlistedPin?.isLinkable).toBe(false);
 		expect(unlistedPin?.entityHref).toBeNull();
 		expect(unlistedPin?.artistHref).toBeNull();
-		expect(await getTrackEntityInfo('Beach House', 'Myth')).toBeNull();
+		expect(await getTrackEntityInfo('Curation Unlisted Artist', 'Unlisted Myth')).toBeNull();
 
 		const privatePin = await resolveFeaturedPinView({
 			type: 'album',
