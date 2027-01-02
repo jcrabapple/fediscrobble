@@ -1,10 +1,18 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
+let warnedMissingEncryptionKey = false;
+
 function getEncryptionKey(): Buffer {
 	const raw = process.env.ENCRYPTION_KEY?.trim() || '';
 	if (!raw) {
 		if (process.env.NODE_ENV === 'production') {
 			throw new Error('ENCRYPTION_KEY must be set in production');
+		}
+		if (!warnedMissingEncryptionKey && !process.env.VITEST) {
+			warnedMissingEncryptionKey = true;
+			console.warn(
+				'[crypto] ENCRYPTION_KEY is not set; using a development-only key. Set ENCRYPTION_KEY before deploying or exposing this instance.'
+			);
 		}
 		return createHash('sha256').update('fediscrobble-dev-only-ephemeral-key').digest();
 	}

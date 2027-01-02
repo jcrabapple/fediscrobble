@@ -9,7 +9,7 @@ import {
 	trackFeedback,
 	userTags
 } from './db/schema';
-import { normalizeAlbumKey, normalizeTrackKey } from './metadata';
+import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 import { parseAccountPrefs } from './scheduler';
 import {
 	getActorCalendarMonths,
@@ -26,6 +26,7 @@ import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ALL_VISIBILITIES = ['public', 'unlisted', 'followers'] as const;
 const PUBLIC_VISIBILITIES = ['public', 'unlisted'] as const;
+const PUBLIC_ONLY_VISIBILITIES = ['public'] as const;
 
 export function parseTzOffsetMinutes(raw: unknown): number {
 	let num: number;
@@ -56,7 +57,7 @@ export type ProfileChartPageWithDeltas = Omit<ProfileChartPageResult, 'items'> &
 };
 
 function chartItemKey(category: ProfileChartCategory, item: ChartItem): string {
-	if (category === 'artists') return (item as { artistName: string }).artistName.toLowerCase();
+	if (category === 'artists') return normalizeKeyPart((item as { artistName: string }).artistName);
 	if (category === 'albums') return (item as { releaseId: string }).releaseId;
 	return (item as { normalizedTrackKey: string }).normalizedTrackKey;
 }
@@ -85,16 +86,20 @@ async function getPreviousChartRanks(params: {
 	if (params.category === 'artists') {
 		const rows = await db
 			.select({
+				normalizedArtistKey: scrobbles.normalizedArtistKey,
 				artistName: scrobbles.artistName,
 				plays: sql<number>`count(*)`.as('plays')
 			})
 			.from(scrobbles)
 			.where(base)
-			.groupBy(scrobbles.artistName)
+			.groupBy(scrobbles.normalizedArtistKey)
 			.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 			.limit(params.limit);
 		rows.forEach((row, idx) => {
-			map.set(row.artistName.toLowerCase(), { rank: idx + 1, plays: Number(row.plays) });
+			map.set(row.normalizedArtistKey || normalizeKeyPart(row.artistName), {
+				rank: idx + 1,
+				plays: Number(row.plays)
+			});
 		});
 		return map;
 	}
@@ -1075,7 +1080,7 @@ export async function getActorReport(
 				})
 				.from(scrobbles)
 				.where(currentWhere)
-				.groupBy(scrobbles.artistName)
+				.groupBy(scrobbles.normalizedArtistKey)
 				.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 				.limit(10),
 			db
@@ -1262,25 +1267,59 @@ export async function pickRandomEntity(
 	const rng = options.rng ?? Math.random;
 
 	if (type === 'loved') {
-		const rows = await db
-			.select({
-				normalizedTrackKey: trackFeedback.normalizedTrackKey,
-				trackName: trackFeedback.trackName,
-				artistName: trackFeedback.artistName,
-				albumName: trackFeedback.albumName,
-				releaseId: trackFeedback.releaseId,
-				createdAt: trackFeedback.createdAt
-			})
-			.from(trackFeedback)
-			.where(and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1)));
-		const pool = rows.filter(
-			(r) =>
-				!tagFilteredKeys ||
-				tagFilteredKeys.has(`track::${r.normalizedTrackKey}`) ||
-				tagFilteredKeys.has(`artist::${r.artistName.toLowerCase()}`)
-		);
-		if (pool.length === 0) return null;
-		const chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		let chosen: {
+			normalizedTrackKey: string;
+			trackName: string;
+			artistName: string;
+			albumName: string;
+			releaseId: string | null;
+			createdAt: Date;
+		} | null;
+		if (!tagFilteredKeys) {
+			const [cntRow] = await db
+				.select({ c: sql<number>`count(*)` })
+				.from(trackFeedback)
+				.where(and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1)));
+			const total = Number(cntRow?.c ?? 0);
+			if (total === 0) return null;
+			const pickOffset = Math.min(total - 1, Math.floor(rng() * total));
+			chosen =
+				(await db
+					.select({
+						normalizedTrackKey: trackFeedback.normalizedTrackKey,
+						trackName: trackFeedback.trackName,
+						artistName: trackFeedback.artistName,
+						albumName: trackFeedback.albumName,
+						releaseId: trackFeedback.releaseId,
+						createdAt: trackFeedback.createdAt
+					})
+					.from(trackFeedback)
+					.where(and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1)))
+					.orderBy(asc(trackFeedback.normalizedTrackKey))
+					.limit(1)
+					.offset(pickOffset)
+					.then((r) => r[0] ?? null)) ?? null;
+		} else {
+			const rows = await db
+				.select({
+					normalizedTrackKey: trackFeedback.normalizedTrackKey,
+					trackName: trackFeedback.trackName,
+					artistName: trackFeedback.artistName,
+					albumName: trackFeedback.albumName,
+					releaseId: trackFeedback.releaseId,
+					createdAt: trackFeedback.createdAt
+				})
+				.from(trackFeedback)
+				.where(and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.score, 1)));
+			const pool = rows.filter(
+				(r) =>
+					tagFilteredKeys.has(`track::${r.normalizedTrackKey}`) ||
+					tagFilteredKeys.has(`artist::${normalizeKeyPart(r.artistName)}`)
+			);
+			if (pool.length === 0) return null;
+			chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		}
+		if (!chosen) return null;
 		let coverUrl: string | null = null;
 		if (chosen.releaseId) {
 			const rel = await db
@@ -1320,25 +1359,63 @@ export async function pickRandomEntity(
 	}
 
 	if (type === 'artist') {
-		const rows = await db
-			.select({
-				artistName: scrobbles.artistName,
-				plays: sql<number>`count(*)`.as('plays'),
-				lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
-			})
-			.from(scrobbles)
-			.where(and(...baseConditions))
-			.groupBy(scrobbles.artistName);
-		const pool = rows.filter(
-			(r) => !tagFilteredKeys || tagFilteredKeys.has(`artist::${r.artistName.toLowerCase()}`)
-		);
-		if (pool.length === 0) return null;
-		const chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		let chosen: {
+			normalizedArtistKey: string;
+			artistName: string;
+			plays: number;
+			lastPlayed: number;
+		} | null;
+		if (!tagFilteredKeys) {
+			const [cntRow] = await db
+				.select({ c: sql<number>`count(distinct ${scrobbles.normalizedArtistKey})` })
+				.from(scrobbles)
+				.where(and(...baseConditions));
+			const total = Number(cntRow?.c ?? 0);
+			if (total === 0) return null;
+			const pickOffset = Math.min(total - 1, Math.floor(rng() * total));
+			chosen =
+				(await db
+					.select({
+						normalizedArtistKey: scrobbles.normalizedArtistKey,
+						artistName: scrobbles.artistName,
+						plays: sql<number>`count(*)`.as('plays'),
+						lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+					})
+					.from(scrobbles)
+					.where(and(...baseConditions))
+					.groupBy(scrobbles.normalizedArtistKey)
+					.orderBy(asc(scrobbles.normalizedArtistKey))
+					.limit(1)
+					.offset(pickOffset)
+					.then((r) => r[0] ?? null)) ?? null;
+		} else {
+			const rows = await db
+				.select({
+					normalizedArtistKey: scrobbles.normalizedArtistKey,
+					artistName: scrobbles.artistName,
+					plays: sql<number>`count(*)`.as('plays'),
+					lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+				})
+				.from(scrobbles)
+				.where(and(...baseConditions))
+				.groupBy(scrobbles.normalizedArtistKey);
+			const pool = rows.filter((r) =>
+				tagFilteredKeys.has(`artist::${r.normalizedArtistKey || normalizeKeyPart(r.artistName)}`)
+			);
+			if (pool.length === 0) return null;
+			chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		}
+		if (!chosen) return null;
 		const coverRow = await db
 			.select({ coverUrl: releases.coverUrl })
 			.from(scrobbles)
 			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(and(eq(scrobbles.actorId, actorId), eq(scrobbles.artistName, chosen.artistName)))
+			.where(
+				and(
+					eq(scrobbles.actorId, actorId),
+					eq(scrobbles.normalizedArtistKey, chosen.normalizedArtistKey)
+				)
+			)
 			.orderBy(desc(scrobbles.listenedAt))
 			.limit(1)
 			.then((r) => r[0] ?? null);
@@ -1356,24 +1433,63 @@ export async function pickRandomEntity(
 	}
 
 	if (type === 'album') {
-		const rows = await db
-			.select({
-				releaseId: releases.id,
-				artistName: releases.artistName,
-				albumName: releases.albumName,
-				coverUrl: releases.coverUrl,
-				plays: sql<number>`count(*)`.as('plays'),
-				lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
-			})
-			.from(scrobbles)
-			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-			.where(and(...baseConditions, isNotNull(scrobbles.releaseId)))
-			.groupBy(releases.id);
-		const pool = rows.filter(
-			(r) => !tagFilteredKeys || tagFilteredKeys.has(`album::${r.releaseId}`)
-		);
-		if (pool.length === 0) return null;
-		const chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		let chosen: {
+			releaseId: string;
+			artistName: string;
+			albumName: string;
+			coverUrl: string | null;
+			plays: number;
+			lastPlayed: number;
+		} | null;
+		if (!tagFilteredKeys) {
+			const [cntRow] = await db
+				.select({ c: sql<number>`count(distinct ${scrobbles.releaseId})` })
+				.from(scrobbles)
+				.where(and(...baseConditions, isNotNull(scrobbles.releaseId)));
+			const total = Number(cntRow?.c ?? 0);
+			if (total === 0) return null;
+			const pickOffset = Math.min(total - 1, Math.floor(rng() * total));
+			chosen =
+				(await db
+					.select({
+						releaseId: releases.id,
+						artistName: releases.artistName,
+						albumName: releases.albumName,
+						coverUrl: releases.coverUrl,
+						plays: sql<number>`count(*)`.as('plays'),
+						lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+					})
+					.from(scrobbles)
+					.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+					.where(and(...baseConditions, isNotNull(scrobbles.releaseId)))
+					.groupBy(releases.id)
+					.orderBy(asc(releases.id))
+					.limit(1)
+					.offset(pickOffset)
+					.then((r) => r[0] ?? null)) ?? null;
+		} else {
+			const rows = await db
+				.select({
+					releaseId: releases.id,
+					artistName: releases.artistName,
+					albumName: releases.albumName,
+					coverUrl: releases.coverUrl,
+					plays: sql<number>`count(*)`.as('plays'),
+					lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+				})
+				.from(scrobbles)
+				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(and(...baseConditions, isNotNull(scrobbles.releaseId)))
+				.groupBy(releases.id);
+			const pool = rows.filter(
+				(r) =>
+					tagFilteredKeys.has(`album::${normalizeAlbumKey(r.artistName, r.albumName)}`) ||
+					tagFilteredKeys.has(`album::${r.releaseId}`)
+			);
+			if (pool.length === 0) return null;
+			chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		}
+		if (!chosen) return null;
 		return {
 			type,
 			artist: chosen.artistName,
@@ -1387,28 +1503,65 @@ export async function pickRandomEntity(
 		};
 	}
 
-	const rows = await db
-		.select({
-			normalizedTrackKey: scrobbles.normalizedTrackKey,
-			trackName: scrobbles.trackName,
-			artistName: scrobbles.artistName,
-			albumName: sql<string>`min(${scrobbles.albumName})`.as('album_name'),
-			releaseId: sql<string | null>`max(${scrobbles.releaseId})`.as('release_id'),
-			plays: sql<number>`count(*)`.as('plays'),
-			lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
-		})
-		.from(scrobbles)
-		.where(and(...baseConditions))
-		.groupBy(scrobbles.normalizedTrackKey);
+	let chosen: {
+		normalizedTrackKey: string;
+		trackName: string;
+		artistName: string;
+		albumName: string;
+		releaseId: string | null;
+		plays: number;
+		lastPlayed: number;
+	} | null;
+	if (!tagFilteredKeys) {
+		const [cntRow] = await db
+			.select({ c: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})` })
+			.from(scrobbles)
+			.where(and(...baseConditions));
+		const total = Number(cntRow?.c ?? 0);
+		if (total === 0) return null;
+		const pickOffset = Math.min(total - 1, Math.floor(rng() * total));
+		chosen =
+			(await db
+				.select({
+					normalizedTrackKey: scrobbles.normalizedTrackKey,
+					trackName: scrobbles.trackName,
+					artistName: scrobbles.artistName,
+					albumName: sql<string>`min(${scrobbles.albumName})`.as('album_name'),
+					releaseId: sql<string | null>`max(${scrobbles.releaseId})`.as('release_id'),
+					plays: sql<number>`count(*)`.as('plays'),
+					lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+				})
+				.from(scrobbles)
+				.where(and(...baseConditions))
+				.groupBy(scrobbles.normalizedTrackKey)
+				.orderBy(asc(scrobbles.normalizedTrackKey))
+				.limit(1)
+				.offset(pickOffset)
+				.then((r) => r[0] ?? null)) ?? null;
+	} else {
+		const rows = await db
+			.select({
+				normalizedTrackKey: scrobbles.normalizedTrackKey,
+				trackName: scrobbles.trackName,
+				artistName: scrobbles.artistName,
+				albumName: sql<string>`min(${scrobbles.albumName})`.as('album_name'),
+				releaseId: sql<string | null>`max(${scrobbles.releaseId})`.as('release_id'),
+				plays: sql<number>`count(*)`.as('plays'),
+				lastPlayed: sql<number>`max(${scrobbles.listenedAt})`.as('last_played')
+			})
+			.from(scrobbles)
+			.where(and(...baseConditions))
+			.groupBy(scrobbles.normalizedTrackKey);
 
-	const pool = rows.filter(
-		(r) =>
-			!tagFilteredKeys ||
-			tagFilteredKeys.has(`track::${r.normalizedTrackKey}`) ||
-			tagFilteredKeys.has(`artist::${r.artistName.toLowerCase()}`)
-	);
-	if (pool.length === 0) return null;
-	const chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+		const pool = rows.filter(
+			(r) =>
+				tagFilteredKeys.has(`track::${r.normalizedTrackKey}`) ||
+				tagFilteredKeys.has(`artist::${normalizeKeyPart(r.artistName)}`)
+		);
+		if (pool.length === 0) return null;
+		chosen = pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
+	}
+	if (!chosen) return null;
 	let coverUrl: string | null = null;
 	if (chosen.releaseId) {
 		const rel = await db
@@ -1912,7 +2065,7 @@ export async function getActorNeighbors(
 		.from(scrobbles)
 		.where(
 			and(
-				inArray(scrobbles.visibility, [...PUBLIC_VISIBILITIES]),
+				inArray(scrobbles.visibility, [...PUBLIC_ONLY_VISIBILITIES]),
 				...(since ? [gte(scrobbles.listenedAt, since)] : [])
 			)
 		)
@@ -1965,7 +2118,7 @@ export async function getActorNeighbors(
 		.where(
 			and(
 				inArray(scrobbles.actorId, eligibleIds),
-				inArray(scrobbles.visibility, [...PUBLIC_VISIBILITIES]),
+				inArray(scrobbles.visibility, [...PUBLIC_ONLY_VISIBILITIES]),
 				...(since ? [gte(scrobbles.listenedAt, since)] : [])
 			)
 		)
@@ -2064,7 +2217,7 @@ export async function getActorNeighbors(
 				and(
 					inArray(scrobbles.actorId, eligibleIds),
 					sql`lower(${scrobbles.artistName}) = lower(${rec.artist})`,
-					inArray(scrobbles.visibility, [...PUBLIC_VISIBILITIES])
+					inArray(scrobbles.visibility, [...PUBLIC_ONLY_VISIBILITIES])
 				)
 			)
 			.groupBy(releases.id)

@@ -64,5 +64,12 @@ export const GET: RequestHandler = async ({ request, url }) => {
 
 export const POST: RequestHandler = async ({ request, url }) => {
 	const params = await collectParams(request, url);
-	return handleAudioscrobblerRequest(params);
+	const res = await handleAudioscrobblerRequest(params);
+	if (params.has('sk')) {
+		const headers = new Headers(res.headers);
+		headers.set('Cache-Control', 'private, no-store');
+		headers.set('Vary', 'Authorization');
+		return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+	}
+	return res;
 };

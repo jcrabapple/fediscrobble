@@ -51,6 +51,7 @@
 	let sharingKey = $state<string | null>(null);
 	let shareStatus = $state<{ text: string; isError: boolean } | null>(null);
 	let alsoPostMastodon = $state(false);
+	let spinMastodonMode = $state<'boost' | 'native'>('boost');
 
 	let lovingKey = $state<string | null>(null);
 	let deletingKey = $state<string | null>(null);
@@ -896,18 +897,26 @@
 				body: JSON.stringify({
 					scrobbleId: opts.scrobbleId,
 					useNowPlaying: opts.useNowPlaying,
-					postToMastodon: alsoPostMastodon
+					postToMastodon: alsoPostMastodon,
+					...(alsoPostMastodon ? { mastodonMode: spinMastodonMode } : {})
 				})
 			});
 			if (!res.ok) {
 				shareStatus = { text: `Share failed (${res.status})`, isError: true };
 				return;
 			}
-			const body = (await res.json().catch(() => ({}))) as { mastodonUrl?: string | null };
+			const body = (await res.json().catch(() => ({}))) as {
+				mastodonUrl?: string | null;
+				mastodonWarning?: string | null;
+			};
 			shareStatus = {
 				text: body.mastodonUrl
-					? `Shared spin to Fediverse and ${data.profile.instanceDomain}.`
-					: 'Shared spin with your followers.',
+					? spinMastodonMode === 'boost'
+						? `Shared spin to Fediverse and boosted it on ${data.profile.instanceDomain}.`
+						: `Shared spin to Fediverse and posted natively to ${data.profile.instanceDomain}.`
+					: body.mastodonWarning
+						? `Shared spin to Fediverse. ${body.mastodonWarning}`
+						: 'Shared spin with your followers.',
 				isError: false
 			};
 		} catch (err) {
@@ -1066,6 +1075,14 @@
 
 <svelte:head>
 	<title>{data.profile.displayName || data.profile.username} · FediScrobble</title>
+	<meta
+		name="description"
+		content={`${data.profile.displayName || data.profile.username} (${data.profile.handle}) has ${data.stats.totalScrobbles.toLocaleString()} scrobbles on FediScrobble.`}
+	/>
+	<link
+		rel="canonical"
+		href={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}`}
+	/>
 	<link rel="alternate" type="application/activity+json" href={data.profile.uri} />
 	<link rel="me" href={data.profile.mastodonActorUri} />
 	<meta property="og:type" content="profile" />
@@ -1298,6 +1315,9 @@
 						seed={`${data.stats.nowPlaying.artistName}:${data.stats.nowPlaying.albumName || data.stats.nowPlaying.trackName}`}
 						sizeClass="h-14 w-14"
 						spinning={true}
+						priority={true}
+						width={56}
+						height={56}
 					/>
 					<div class="min-w-0">
 						<div class="fs-meta flex items-center gap-2 font-semibold text-[var(--fs-warm)]">
@@ -1339,24 +1359,60 @@
 				</div>
 
 				{#if data.isOwner}
-					<div class="flex flex-wrap items-center gap-3">
-						<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
-							<input
-								type="checkbox"
-								bind:checked={alsoPostMastodon}
-								class="accent-[var(--fs-accent)]"
-							/>
-							Also post to {data.profile.instanceDomain}
-						</label>
-						<ActionButton
-							type="button"
-							pending={sharingKey === 'now'}
-							pendingLabel="Sharing…"
-							onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
-							class="fs-btn-primary shrink-0"
-						>
-							Share spin
-						</ActionButton>
+					<div class="flex flex-col items-end gap-2">
+						<div class="flex flex-wrap items-center gap-3">
+							<label class="fs-meta flex items-center gap-2 text-[var(--fs-muted)]">
+								<input
+									type="checkbox"
+									bind:checked={alsoPostMastodon}
+									class="accent-[var(--fs-accent)]"
+								/>
+								Also post to {data.profile.instanceDomain}
+							</label>
+							<ActionButton
+								type="button"
+								pending={sharingKey === 'now'}
+								pendingLabel="Sharing…"
+								onclick={() => shareSpin({ useNowPlaying: true, key: 'now' })}
+								class="fs-btn-primary shrink-0"
+							>
+								Share spin
+							</ActionButton>
+						</div>
+						{#if alsoPostMastodon}
+							<fieldset
+								class="fs-meta max-w-md space-y-1.5 rounded-[var(--fs-radius-md)] border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-[var(--fs-muted)]"
+							>
+								<legend class="px-1 font-medium text-[var(--fs-ink)]">Cross-post mode</legend>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="now-playing-mastodon-mode"
+										value="boost"
+										bind:group={spinMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Boost FediScrobble post</span>
+										— Boosts your FediScrobble post on Mastodon so followers of both accounts only see
+										it once.
+									</span>
+								</label>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="now-playing-mastodon-mode"
+										value="native"
+										bind:group={spinMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Post natively to Mastodon</span>
+										— Publishes a separate native post from your Mastodon account with cover art attached.
+									</span>
+								</label>
+							</fieldset>
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -1874,6 +1930,40 @@
 						Log a spin
 					</button>
 				</div>
+				{#if alsoPostMastodon}
+					<fieldset
+						class="fs-meta w-full space-y-1.5 rounded-[var(--fs-radius-md)] border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-[var(--fs-muted)]"
+					>
+						<legend class="px-1 font-medium text-[var(--fs-ink)]">Cross-post mode</legend>
+						<label class="flex cursor-pointer items-start gap-2">
+							<input
+								type="radio"
+								name="recent-spins-mastodon-mode"
+								value="boost"
+								bind:group={spinMastodonMode}
+								class="mt-0.5 accent-[var(--fs-accent)]"
+							/>
+							<span>
+								<span class="font-medium text-[var(--fs-ink)]">Boost FediScrobble post</span>
+								— Boosts your FediScrobble post on Mastodon so followers of both accounts only see it
+								once.
+							</span>
+						</label>
+						<label class="flex cursor-pointer items-start gap-2">
+							<input
+								type="radio"
+								name="recent-spins-mastodon-mode"
+								value="native"
+								bind:group={spinMastodonMode}
+								class="mt-0.5 accent-[var(--fs-accent)]"
+							/>
+							<span>
+								<span class="font-medium text-[var(--fs-ink)]">Post natively to Mastodon</span>
+								— Publishes a separate native post from your Mastodon account with cover art attached.
+							</span>
+						</label>
+					</fieldset>
+				{/if}
 			{/if}
 		</div>
 
@@ -2041,7 +2131,7 @@
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div class="flex items-center gap-4">
 							<label
-								class="fs-meta inline-flex cursor-pointer items-center gap-2.5 select-none {selectedCount >
+								class="fs-meta inline-flex min-h-8 cursor-pointer items-center gap-2.5 select-none {selectedCount >
 								0
 									? 'font-medium text-[var(--fs-ink)]'
 									: 'text-[var(--fs-muted)] hover:text-[var(--fs-ink)]'}"
@@ -2190,14 +2280,18 @@
 						>
 							<div class="flex min-w-0 items-start gap-3.5">
 								{#if data.isOwner}
-									<input
-										type="checkbox"
-										checked={selectedSet.has(item.id)}
-										onchange={() => toggleSelectRow(item.id)}
-										disabled={bulkDeleting || bulkEditing}
-										aria-label={`Select ${item.trackName} by ${item.artistName}`}
-										class="mt-1.5 h-4 w-4 shrink-0 rounded accent-[var(--fs-accent)]"
-									/>
+									<label
+										class="mt-0.5 inline-flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center"
+									>
+										<input
+											type="checkbox"
+											checked={selectedSet.has(item.id)}
+											onchange={() => toggleSelectRow(item.id)}
+											disabled={bulkDeleting || bulkEditing}
+											aria-label={`Select ${item.trackName} by ${item.artistName}`}
+											class="h-4 w-4 rounded accent-[var(--fs-accent)]"
+										/>
+									</label>
 								{/if}
 								<AlbumArt
 									src={item.coverUrl}
@@ -2668,7 +2762,7 @@
 							max={todayDateStr}
 							class="fs-tabular border-0 bg-transparent p-0 text-sm text-[var(--fs-ink)]"
 						/>
-						<button type="submit" class="fs-btn-ghost !px-2 !py-0.5 !text-xs">Go</button>
+						<button type="submit" class="fs-btn-ghost min-h-8 !px-2.5 !py-1 !text-xs">Go</button>
 					</form>
 				</div>
 

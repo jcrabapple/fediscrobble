@@ -13,7 +13,9 @@ import {
 import {
 	INSTANCE_ACTOR_IDENTIFIER,
 	approveFollowerRequest,
+	buildAccountDeleteActivity,
 	buildListenActivity,
+	deleteLocalAccount,
 	emitListenForScrobble,
 	emitListensForScrobblesBatch,
 	federation,
@@ -238,6 +240,25 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			})
 			.onConflictDoNothing();
 
+		const [fanoutFollower] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://follower.fanout.example/users/bob',
+				handle: '@bob@follower.fanout.example',
+				displayName: 'Bob',
+				isLocal: false,
+				inboxUri: 'https://follower.fanout.example/users/bob/inbox'
+			})
+			.returning({ id: actors.id });
+		await db
+			.insert(apFollows)
+			.values({
+				followerActorId: fanoutFollower.id,
+				targetActorId: actorId,
+				state: 'accepted'
+			})
+			.onConflictDoNothing();
+
 		const sendActivity = vi.fn().mockResolvedValue(undefined);
 		const spy = vi.spyOn(federation, 'createContext').mockReturnValue({
 			sendActivity
@@ -257,9 +278,9 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 				listenedAt: new Date()
 			});
 
-			// 1st call: followers, 2nd call: enabled relays
+			// 1st call: accepted followers recipients array, 2nd call: enabled relays
 			expect(sendActivity).toHaveBeenCalledTimes(2);
-			expect(sendActivity.mock.calls[0]?.[1]).toBe('followers');
+			expect(Array.isArray(sendActivity.mock.calls[0]?.[1])).toBe(true);
 			expect(Array.isArray(sendActivity.mock.calls[1]?.[1])).toBe(true);
 
 			sendActivity.mockClear();
@@ -279,7 +300,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 
 			// Unlisted delivers to followers only — never to Music Relays
 			expect(sendActivity).toHaveBeenCalledTimes(1);
-			expect(sendActivity.mock.calls[0]?.[1]).toBe('followers');
+			expect(Array.isArray(sendActivity.mock.calls[0]?.[1])).toBe(true);
 		} finally {
 			spy.mockRestore();
 		}
@@ -686,12 +707,26 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			sendActivity
 		} as unknown as ReturnType<typeof federation.createContext>);
 
-		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-			new Response(JSON.stringify({ url: 'https://dmv.community/@apuser/123456' }), {
-				status: 200,
-				headers: { 'Content-Type': 'application/json' }
-			})
-		);
+		const fetchMock = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(
+				new Response(new Uint8Array([137, 80, 78, 71]), {
+					status: 200,
+					headers: { 'Content-Type': 'image/png' }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ id: 'media-snw-1' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ url: 'https://dmv.community/@apuser/123456' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
 
 		let noteUri: string;
 		try {
@@ -714,11 +749,11 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 
 			expect(sendActivity).toHaveBeenCalledTimes(1);
 			expect(sendActivity.mock.calls[0]?.[0]).toEqual({ identifier: 'apuser' });
-			expect(sendActivity.mock.calls[0]?.[1]).toBe('followers');
+			expect(Array.isArray(sendActivity.mock.calls[0]?.[1])).toBe(true);
 			expect(sendActivity.mock.calls[0]?.[3]).toEqual({ preferSharedInbox: true });
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-			const [fetchUrl, fetchInit] = fetchMock.mock.calls[0];
+			expect(fetchMock).toHaveBeenCalledTimes(3);
+			const [fetchUrl, fetchInit] = fetchMock.mock.calls[2];
 			expect(
 				typeof fetchUrl === 'string'
 					? fetchUrl
@@ -732,7 +767,7 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 				media_ids?: string[];
 			};
 			expect(sentBody.visibility).toBe('public');
-			expect(sentBody.media_ids).toBeUndefined();
+			expect(sentBody.media_ids).toEqual(['media-snw-1']);
 			expect(sentBody.status).toContain('Late night spin');
 			expect(sentBody.status).toContain(
 				'Spinning "Cherry Waves" by Deftones (Saturday Night Wrist)'
@@ -864,8 +899,8 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 				}
 			]);
 
-			// Exactly 2 DB selects total: 1 for localAccounts + 1 for relaySubscriptions
-			expect(selectSpy).toHaveBeenCalledTimes(2);
+			// Exactly 3 DB selects total: localAccounts + relaySubscriptions + accepted followers batch
+			expect(selectSpy).toHaveBeenCalledTimes(3);
 			// 2 public tracks * 2 sendActivity (followers + relays) + 1 followers track * 1 sendActivity = 5
 			expect(sendActivity).toHaveBeenCalledTimes(5);
 			expect(outcomes).toEqual([
@@ -916,6 +951,226 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			expect(decryptSpy).toHaveBeenCalledTimes(4);
 		} finally {
 			decryptSpy.mockRestore();
+		}
+	});
+
+	it('builds self-targeting Delete(Person), cascades actor deletion, and hides followers/following on locked accounts', async () => {
+		const [delActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/deluser',
+				handle: '@deluser@fediscrobble.app',
+				displayName: 'Delete Me',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: delActor.id,
+			username: 'deluser',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@deluser',
+			accessToken: '',
+			defaultVisibility: 'followers',
+			requireFollowApproval: true
+		});
+		await recordScrobble(delActor.id, {
+			artistName: 'Delete Artist',
+			trackName: 'Delete Track',
+			albumName: 'Delete Album',
+			visibility: 'followers',
+			skipFederation: true
+		});
+
+		// Locked social graph returns empty items on HTTP collections while preserving counter
+		const followersRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/deluser/followers', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(followersRes.status).toBe(200);
+		const followersJson = (await followersRes.json()) as {
+			orderedItems?: unknown[];
+			items?: unknown[];
+			totalItems?: number;
+		};
+		expect(followersJson.orderedItems ?? followersJson.items ?? []).toHaveLength(0);
+
+		const delActivity = buildAccountDeleteActivity('https://fediscrobble.app', 'deluser');
+		expect(delActivity.actorId?.href).toBe('https://fediscrobble.app/users/deluser');
+		expect(delActivity.objectId?.href).toBe('https://fediscrobble.app/users/deluser');
+
+		// DELETE /api/settings/account rejects wrong username confirmation
+		const { DELETE: deleteAccount } = await import('../../routes/api/settings/account/+server');
+		await expect(
+			deleteAccount({
+				locals: {
+					user: {
+						actor: delActor,
+						account: {
+							actorId: delActor.id,
+							username: 'deluser',
+							instanceDomain: 'dmv.community',
+							accessToken: ''
+						} as NonNullable<App.Locals['user']>['account']
+					}
+				},
+				request: new Request('https://fediscrobble.app/api/settings/account', {
+					method: 'DELETE',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ confirmUsername: 'wrongname' })
+				}),
+				cookies: { get: () => undefined, delete: () => {}, set: () => {} }
+			} as unknown as Parameters<typeof deleteAccount>[0])
+		).rejects.toMatchObject({ status: 400 });
+
+		await deleteLocalAccount({
+			actorId: delActor.id,
+			username: 'deluser',
+			instanceDomain: 'dmv.community',
+			accessToken: ''
+		});
+
+		const remainingActors = await db.select().from(actors).where(eq(actors.id, delActor.id));
+		const remainingScrobbles = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, delActor.id));
+		expect(remainingActors).toHaveLength(0);
+		expect(remainingScrobbles).toHaveLength(0);
+	});
+
+	it('serves dereferenceable featured-note, paginated outbox with Create(Note), and discoverable flag', async () => {
+		const { apNotes } = await import('./db/schema');
+		const [uActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/interopuser',
+				handle: '@interopuser@fediscrobble.app',
+				displayName: 'Interop Tester',
+				isLocal: true,
+				featuredItemJson: JSON.stringify({
+					type: 'album',
+					title: 'Blue Weekend',
+					subtitle: 'Wolf Alice'
+				})
+			})
+			.returning();
+
+		await db.insert(localAccounts).values({
+			actorId: uActor.id,
+			username: 'interopuser',
+			instanceDomain: 'mastodon.example',
+			mastodonActorUri: 'https://mastodon.example/@interopuser',
+			accessToken: '',
+			defaultVisibility: 'public',
+			prefsJson: JSON.stringify({ hideFromNeighbors: true })
+		});
+
+		const actorRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/interopuser', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(actorRes.status).toBe(200);
+		const actorJson = (await actorRes.json()) as { discoverable?: boolean };
+		expect(actorJson.discoverable).toBe(false);
+
+		const featRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/interopuser/notes/featured', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(featRes.status).toBe(200);
+		expect(await featRes.text()).toContain('Blue Weekend');
+
+		await db.insert(apNotes).values({
+			id: 'note-interop-1',
+			actorId: uActor.id,
+			contentHtml: '<p>Spinning Wolf Alice!</p>',
+			visibility: 'public',
+			publishedAt: new Date('2025-12-09T10:00:00Z')
+		});
+		await db.insert(scrobbles).values({
+			id: 'scrob-interop-1',
+			actorId: uActor.id,
+			trackName: 'Smile',
+			artistName: 'Wolf Alice',
+			albumName: 'Blue Weekend',
+			normalizedTrackKey: 'wolf alice::smile',
+			normalizedArtistKey: 'wolf alice',
+			visibility: 'public',
+			source: 'listenbrainz',
+			listenedAt: new Date('2025-12-09T09:55:00Z')
+		});
+
+		const rootRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/interopuser/outbox', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(rootRes.status).toBe(200);
+		const rootJson = (await rootRes.json()) as { totalItems?: number; first?: string };
+		expect(rootJson.totalItems).toBe(2);
+		expect(rootJson.first).toContain('cursor=start');
+
+		const pageRes = await federation.fetch(
+			new Request('https://fediscrobble.app/users/interopuser/outbox?cursor=start', {
+				headers: { Accept: 'application/activity+json' }
+			}),
+			{ contextData: undefined }
+		);
+		expect(pageRes.status).toBe(200);
+		const pageText = await pageRes.text();
+		expect(pageText).toContain('Spinning Wolf Alice!');
+		expect(pageText).toContain('Smile');
+	});
+
+	it('boosts FediScrobble note on Mastodon and surfaces warning on HTTP 403 search', async () => {
+		const { shareSpinToFediverse } = await import('./federation');
+		const [bActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/boostuser',
+				handle: '@boostuser@fediscrobble.app',
+				displayName: 'Boost Tester',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: bActor.id,
+			username: 'boostuser',
+			instanceDomain: 'boost.example',
+			mastodonActorUri: 'https://boost.example/@boostuser',
+			accessToken: 'tok_boost_test',
+			defaultVisibility: 'public'
+		});
+
+		const urlMod = await import('./url');
+		const spy = vi.spyOn(urlMod, 'safePublicFetch').mockResolvedValueOnce(
+			new Response(JSON.stringify({ error: 'forbidden' }), {
+				status: 403,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+		try {
+			const res = await shareSpinToFediverse({
+				actorId: bActor.id,
+				username: 'boostuser',
+				instanceDomain: 'boost.example',
+				accessToken: 'tok_boost_test',
+				trackName: 'Silk',
+				artistName: 'Wolf Alice',
+				postToMastodon: true,
+				mastodonMode: 'boost'
+			});
+			expect(res.mastodonUrl).toBeNull();
+			expect(res.mastodonWarning).toContain('search permission');
+		} finally {
+			spy.mockRestore();
 		}
 	});
 });

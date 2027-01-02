@@ -39,6 +39,12 @@
 		url: string;
 	}
 
+	interface SearchTagItem {
+		tag: string;
+		count: number;
+		url: string;
+	}
+
 	interface SearchResponse {
 		query: string;
 		scope: 'global' | 'me';
@@ -46,11 +52,12 @@
 		artists: SearchArtistItem[];
 		albums: SearchAlbumItem[];
 		tracks: SearchTrackItem[];
+		tags?: SearchTagItem[];
 	}
 
 	interface FlatOption {
 		id: string;
-		kind: 'actor' | 'artist' | 'album' | 'track' | 'all';
+		kind: 'actor' | 'artist' | 'album' | 'track' | 'tag' | 'all';
 		label: string;
 		sublabel: string;
 		typeLabel: string;
@@ -76,6 +83,7 @@
 
 	let desktopInputEl = $state<HTMLInputElement | null>(null);
 	let mobileInputEl = $state<HTMLInputElement | null>(null);
+	let mobileDialogEl = $state<HTMLDialogElement | null>(null);
 	let mobileTriggerEl = $state<HTMLButtonElement | null>(null);
 	let desktopWrapperEl = $state<HTMLDivElement | null>(null);
 
@@ -229,6 +237,16 @@
 				url: track.url
 			});
 		}
+		for (const tag of results.tags ?? []) {
+			opts.push({
+				id: `tag:${tag.tag}`,
+				kind: 'tag',
+				label: `#${tag.tag}`,
+				sublabel: `${tag.count} ${tag.count === 1 ? 'item' : 'items'}`,
+				typeLabel: 'Tag',
+				url: tag.url
+			});
+		}
 
 		const searchParts = [`q=${encodeURIComponent(trimmed)}`];
 		if (scope === 'me') searchParts.push('scope=me');
@@ -255,6 +273,7 @@
 			artist: [],
 			album: [],
 			track: [],
+			tag: [],
 			all: []
 		};
 
@@ -273,6 +292,9 @@
 		}
 		if (byKind.track.length > 0) {
 			groups.push({ id: 'tracks', heading: 'Tracks', items: byKind.track });
+		}
+		if (byKind.tag.length > 0) {
+			groups.push({ id: 'tags', heading: 'Tags', items: byKind.tag });
 		}
 		if (byKind.all.length > 0) {
 			groups.push({ id: 'all', heading: 'All results', items: byKind.all });
@@ -295,10 +317,16 @@
 		mobileOpen = true;
 		activeIndex = -1;
 		await tick();
+		if (mobileDialogEl && !mobileDialogEl.open) {
+			mobileDialogEl.showModal();
+		}
 		mobileInputEl?.focus();
 	}
 
 	async function closeMobileDialog() {
+		if (mobileDialogEl?.open) {
+			mobileDialogEl.close();
+		}
 		mobileOpen = false;
 		activeIndex = -1;
 		await tick();
@@ -323,6 +351,9 @@
 
 	async function navigateToUrl(url: string, termToSave?: string) {
 		if (termToSave) saveRecentSearch(termToSave);
+		if (mobileDialogEl?.open) {
+			mobileDialogEl.close();
+		}
 		desktopOpen = false;
 		mobileOpen = false;
 		activeIndex = -1;
@@ -470,12 +501,7 @@
 				</div>
 			{/if}
 
-			<div
-				id="desktop-search-listbox"
-				role="listbox"
-				aria-label="Search suggestions"
-				class="max-h-[26rem] overflow-y-auto p-2"
-			>
+			<div class="max-h-[26rem] overflow-y-auto p-2">
 				{#if !query.trim()}
 					{#if recentSearches.length > 0}
 						<div class="px-2 py-1.5">
@@ -501,7 +527,7 @@
 						</div>
 					{:else}
 						<p class="fs-meta px-2 py-3 text-[var(--fs-muted)]">
-							Type to search listeners, artists, albums, or tracks.
+							Type to search listeners, artists, albums, tracks, or tags.
 						</p>
 					{/if}
 				{:else if loading && !hasResultsForCurrentQuery}
@@ -518,46 +544,54 @@
 						</button>
 					</div>
 				{:else if groupedSections.length > 0}
-					{#each groupedSections as group (group.id)}
-						<div role="group" aria-labelledby={`desktop-group-${group.id}`} class="mb-2 last:mb-0">
-							<p
-								id={`desktop-group-${group.id}`}
-								class="px-2 py-1 text-[0.7rem] font-semibold tracking-wider text-[var(--fs-muted)] uppercase"
+					<div id="desktop-search-listbox" role="listbox" aria-label="Search suggestions">
+						{#each groupedSections as group (group.id)}
+							<div
+								role="group"
+								aria-labelledby={`desktop-group-${group.id}`}
+								class="mb-2 last:mb-0"
 							>
-								{group.heading}
-							</p>
-							{#each group.items as item (item.id)}
-								{@const isSelected = activeIndex === item.flatIndex}
-								<button
-									id={`desktop-search-opt-${item.flatIndex}`}
-									type="button"
-									role="option"
-									aria-selected={isSelected}
-									onclick={() => void navigateToUrl(item.url, query.trim())}
-									class="flex w-full items-center justify-between gap-2.5 rounded-lg px-2 py-2 text-left transition-colors {isSelected
-										? 'bg-[var(--fs-surface-raised)] ring-1 ring-[var(--fs-accent)]'
-										: 'hover:bg-[var(--fs-surface-raised)]'}"
+								<p
+									id={`desktop-group-${group.id}`}
+									class="px-2 py-1 text-[0.7rem] font-semibold tracking-wider text-[var(--fs-muted)] uppercase"
 								>
-									<div class="flex min-w-0 items-center gap-2.5">
-										{#if item.kind === 'album'}
-											<AlbumArt
-												src={item.coverUrl ?? null}
-												alt=""
-												seed={item.seed ?? item.label}
-												sizeClass="h-8 w-8"
-												roundedClass="rounded"
-											/>
-										{/if}
-										<div class="min-w-0">
-											<p class="fs-meta truncate font-medium text-[var(--fs-ink)]">{item.label}</p>
-											<p class="truncate text-xs text-[var(--fs-muted)]">{item.sublabel}</p>
+									{group.heading}
+								</p>
+								{#each group.items as item (item.id)}
+									{@const isSelected = activeIndex === item.flatIndex}
+									<button
+										id={`desktop-search-opt-${item.flatIndex}`}
+										type="button"
+										role="option"
+										aria-selected={isSelected}
+										onclick={() => void navigateToUrl(item.url, query.trim())}
+										class="flex w-full items-center justify-between gap-2.5 rounded-lg px-2 py-2 text-left transition-colors {isSelected
+											? 'bg-[var(--fs-surface-raised)] ring-1 ring-[var(--fs-accent)]'
+											: 'hover:bg-[var(--fs-surface-raised)]'}"
+									>
+										<div class="flex min-w-0 items-center gap-2.5">
+											{#if item.kind === 'album'}
+												<AlbumArt
+													src={item.coverUrl ?? null}
+													alt=""
+													seed={item.seed ?? item.label}
+													sizeClass="h-8 w-8"
+													roundedClass="rounded"
+												/>
+											{/if}
+											<div class="min-w-0">
+												<p class="fs-meta truncate font-medium text-[var(--fs-ink)]">
+													{item.label}
+												</p>
+												<p class="truncate text-xs text-[var(--fs-muted)]">{item.sublabel}</p>
+											</div>
 										</div>
-									</div>
-									<span class="shrink-0 text-xs text-[var(--fs-muted)]">{item.typeLabel}</span>
-								</button>
-							{/each}
-						</div>
-					{/each}
+										<span class="shrink-0 text-xs text-[var(--fs-muted)]">{item.typeLabel}</span>
+									</button>
+								{/each}
+							</div>
+						{/each}
+					</div>
 				{/if}
 			</div>
 		</div>
@@ -591,12 +625,15 @@
 </div>
 
 {#if mobileOpen}
-	<div
+	<dialog
+		bind:this={mobileDialogEl}
 		id="mobile-search-dialog"
-		role="dialog"
-		aria-modal="true"
 		aria-label="Search FediScrobble"
-		class="fixed inset-x-0 top-[var(--fs-header-offset)] bottom-0 z-50 flex flex-col border-t border-[var(--fs-line)] bg-[var(--fs-bg)]/98 p-4 backdrop-blur-md lg:hidden"
+		oncancel={(e) => {
+			e.preventDefault();
+			void closeMobileDialog();
+		}}
+		class="fixed inset-x-0 top-[var(--fs-header-offset)] bottom-0 m-0 flex h-[calc(100dvh-var(--fs-header-offset))] max-h-none w-full max-w-none flex-col border-0 border-t border-[var(--fs-line)] bg-[var(--fs-bg)]/98 p-4 text-[var(--fs-ink)] backdrop-blur-md backdrop:bg-black/60 lg:hidden"
 	>
 		<div class="mx-auto flex w-full max-w-2xl flex-1 flex-col overflow-hidden">
 			<form onsubmit={submitSearchForm} role="search" class="flex items-center gap-2">
@@ -616,14 +653,14 @@
 						bind:this={mobileInputEl}
 						type="search"
 						role="combobox"
-						aria-label="Search listeners, artists, albums, or tracks"
+						aria-label="Search listeners, artists, albums, tracks, or tags"
 						aria-autocomplete="list"
-						aria-expanded={true}
+						aria-expanded={groupedSections.length > 0}
 						aria-controls="mobile-search-listbox"
 						aria-activedescendant={activeOptionId}
 						value={query}
 						maxlength="100"
-						placeholder="Search music or listeners"
+						placeholder="Search music, tags, or listeners"
 						oninput={(e) => handleInput(e.currentTarget.value)}
 						onkeydown={(e) => handleKeydown(e, 'mobile')}
 						class="fs-input w-full !pl-9"
@@ -660,12 +697,7 @@
 				</div>
 			{/if}
 
-			<div
-				id="mobile-search-listbox"
-				role="listbox"
-				aria-label="Search suggestions"
-				class="mt-3 flex-1 overflow-y-auto"
-			>
+			<div class="mt-3 flex-1 overflow-y-auto">
 				{#if !query.trim()}
 					{#if recentSearches.length > 0}
 						<p class="fs-meta mb-2 font-medium text-[var(--fs-muted)]">Recent searches</p>
@@ -689,7 +721,7 @@
 						</ul>
 					{:else}
 						<p class="fs-body py-6 text-[var(--fs-muted)]">
-							Type an artist, album, track, or listener handle.
+							Type an artist, album, track, tag, or listener handle.
 						</p>
 					{/if}
 				{:else if loading && !hasResultsForCurrentQuery}
@@ -706,7 +738,12 @@
 						</button>
 					</div>
 				{:else if groupedSections.length > 0}
-					<div class="space-y-4 pb-6">
+					<div
+						id="mobile-search-listbox"
+						role="listbox"
+						aria-label="Search suggestions"
+						class="space-y-4 pb-6"
+					>
 						{#each groupedSections as group (group.id)}
 							<div role="group" aria-labelledby={`mobile-group-${group.id}`}>
 								<p
@@ -755,5 +792,5 @@
 				{/if}
 			</div>
 		</div>
-	</div>
+	</dialog>
 {/if}

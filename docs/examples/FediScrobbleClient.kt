@@ -7,6 +7,7 @@ package dev.fediscrobble.pill
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -55,7 +56,59 @@ object FediScrobbleDiscovery {
     private val bioBoundaryRe = Regex("""(?:</a>|</p>|<p\b[^>]*>|<br\s*/?>|</?li\b[^>]*>|\r?\n|[|•·])""", RegexOption.IGNORE_CASE)
     private val hostHintRe = Regex("""(?:^|\.)fediscrobble\.""", RegexOption.IGNORE_CASE)
     private val hrefRe = Regex("""href=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val plainUrlRe = Regex("""(https?://[^\s<"']+)""", RegexOption.IGNORE_CASE)
     private val userPathRe = Regex("""^/(?:users/|@)([^/?#]+)/?$""")
+
+    private fun encodePathSegment(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
+    private fun ipv4ToLong(ip: String): Long? {
+        val parts = ip.split('.')
+        if (parts.size != 4) return null
+        var out = 0L
+        for (p in parts) {
+            if (!p.matches(Regex("""\d{1,3}"""))) return null
+            val n = p.toIntOrNull() ?: return null
+            if (n !in 0..255) return null
+            out = (out shl 8) or n.toLong()
+        }
+        return out
+    }
+
+    private fun isPrivateIpv4(num: Long): Boolean {
+        fun inCidr(base: String, bits: Int): Boolean {
+            val b = ipv4ToLong(base) ?: return false
+            val mask = if (bits == 0) 0L else (0xFFFFFFFFL shl (32 - bits)) and 0xFFFFFFFFL
+            return (num and mask) == (b and mask)
+        }
+        return inCidr("0.0.0.0", 8) || inCidr("10.0.0.0", 8) || inCidr("100.64.0.0", 10) ||
+            inCidr("127.0.0.0", 8) || inCidr("169.254.0.0", 16) || inCidr("172.16.0.0", 12) ||
+            inCidr("192.168.0.0", 16) || inCidr("224.0.0.0", 4) || inCidr("240.0.0.0", 4)
+    }
+
+    internal fun isBlockedOriginHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (h.isEmpty() || h.startsWith(".") || h.contains("..")) return true
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
+            h.endsWith(".internal") || h.endsWith(".home.arpa")
+        ) return true
+        ipv4ToLong(h)?.let { return isPrivateIpv4(it) }
+        if (h.contains(':')) {
+            val clean = h.substringBefore('%')
+            if (clean == "::" || clean == "::1") return true
+            if (clean.startsWith("::ffff:") || clean.startsWith("::")) {
+                val tail = clean.substringAfterLast(':')
+                ipv4ToLong(tail)?.let { return isPrivateIpv4(it) }
+                if (clean.startsWith("::ffff:")) return true
+            }
+            val w0 = clean.substringBefore(':').ifEmpty { "0" }.toIntOrNull(16) ?: return true
+            if ((w0 and 0xFE00) == 0xFC00 || (w0 and 0xFFC0) == 0xFE80 || (w0 and 0xFF00) == 0xFF00) {
+                return true
+            }
+            return false
+        }
+        return !h.contains('.') || h.matches(Regex("""(?:0x[0-9a-f]+|\d+)""", RegexOption.IGNORE_CASE))
+    }
 
     fun shouldShowPostPill(
         visibility: String,
@@ -73,7 +126,8 @@ object FediScrobbleDiscovery {
         fields: List<FediScrobbleField>,
         bioHtml: String? = null,
         requireVerified: Boolean = false,
-        knownHosts: Set<String> = emptySet()
+        knownHosts: Set<String> = emptySet(),
+        allowInsecureHttp: Boolean = false
     ): FediScrobbleProfile? {
         val normalizedKnown = knownHosts.map { it.lowercase() }.toSet()
 
@@ -81,9 +135,9 @@ object FediScrobbleDiscovery {
             val verified = !field.verifiedAt.isNullOrBlank()
             if (requireVerified && !verified) continue
             val rawUrl = hrefRe.find(field.value)?.groupValues?.get(1)
-                ?: field.value.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: plainUrlRe.find(field.value)?.groupValues?.get(1)
                 ?: continue
-            val parsed = parseProfileUrl(rawUrl) ?: continue
+            val parsed = parseProfileUrl(rawUrl, allowInsecureHttp) ?: continue
 
             val matches = fieldHintRe.containsMatchIn(field.name)
                 || hostHintRe.containsMatchIn(parsed.host)
@@ -94,12 +148,17 @@ object FediScrobbleDiscovery {
         }
 
         if (!requireVerified && !bioHtml.isNullOrBlank()) {
-            for (match in hrefRe.findAll(bioHtml)) {
-                val rawUrl = match.groupValues[1]
-                val parsed = parseProfileUrl(rawUrl) ?: continue
+            val hrefMatches = hrefRe.findAll(bioHtml).toList()
+            val candidates = if (hrefMatches.isNotEmpty()) {
+                hrefMatches.map { it.groupValues[1] to it.range.first }
+            } else {
+                plainUrlRe.findAll(bioHtml).map { it.groupValues[1] to it.range.first }.toList()
+            }
+            for ((rawUrl, startIdx) in candidates) {
+                val parsed = parseProfileUrl(rawUrl, allowInsecureHttp) ?: continue
 
-                val prefixStart = (match.range.first - 160).coerceAtLeast(0)
-                val prefixRaw = bioHtml.substring(prefixStart, match.range.first)
+                val prefixStart = (startIdx - 160).coerceAtLeast(0)
+                val prefixRaw = bioHtml.substring(prefixStart, startIdx)
                 val tailClause = prefixRaw.split(bioBoundaryRe).lastOrNull() ?: ""
                 val precedingText = tailClause.replace(Regex("<[^>]+>"), " ").trim()
 
@@ -116,17 +175,25 @@ object FediScrobbleDiscovery {
 
     private data class ParsedUrl(val origin: String, val host: String, val handle: String, val profileUrl: String)
 
-    private fun parseProfileUrl(raw: String): ParsedUrl? {
+    private fun parseProfileUrl(raw: String, allowInsecureHttp: Boolean): ParsedUrl? {
         return try {
             val uri = URI(raw)
             val scheme = uri.scheme?.lowercase() ?: return null
-            if (scheme != "https" && scheme != "http") return null
             val host = uri.host?.lowercase() ?: return null
-            val pathMatch = userPathRe.matchEntire(uri.path ?: "") ?: return null
-            val handle = pathMatch.groupValues[1]
+            if (scheme == "https") {
+                if (!allowInsecureHttp && isBlockedOriginHost(host)) return null
+            } else if (!(allowInsecureHttp && scheme == "http")) {
+                return null
+            }
+            val pathMatch = userPathRe.matchEntire(uri.rawPath ?: "") ?: return null
+            val handle = try {
+                URLDecoder.decode(pathMatch.groupValues[1], "UTF-8")
+            } catch (_: Exception) {
+                return null
+            }
             val portSuffix = if (uri.port != -1) ":${uri.port}" else ""
             val origin = "$scheme://${uri.host}$portSuffix"
-            ParsedUrl(origin, host, handle, "$origin/users/${URLEncoder.encode(handle, "UTF-8")}")
+            ParsedUrl(origin, host, handle, "$origin/users/${encodePathSegment(handle)}")
         } catch (_: Exception) {
             null
         }
@@ -156,12 +223,20 @@ class FediScrobbleClient(
         return json.optString(key).trim().takeIf { it.isNotEmpty() }
     }
 
-    private fun sanitizeHttpUrl(raw: String?): String? {
+    private fun encodePathSegment(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
+    private fun sanitizeHttpUrl(raw: String?, allowInsecureHttp: Boolean = false): String? {
         if (raw.isNullOrBlank()) return null
         return try {
             val uri = URI(raw.trim())
             val scheme = uri.scheme?.lowercase()
-            if (scheme == "https" || scheme == "http") uri.toASCIIString() else null
+            val host = uri.host?.lowercase() ?: return null
+            if (scheme == "https" && (allowInsecureHttp || !FediScrobbleDiscovery.isBlockedOriginHost(host))) {
+                uri.toASCIIString()
+            } else if (allowInsecureHttp && scheme == "http") {
+                uri.toASCIIString()
+            } else null
         } catch (_: Exception) {
             null
         }
@@ -194,7 +269,7 @@ class FediScrobbleClient(
 
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("$origin/api/v1/actors/${URLEncoder.encode(profile.handle, "UTF-8")}/now-playing")
+            val url = URL("$origin/api/v1/actors/${encodePathSegment(profile.handle)}/now-playing")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
@@ -251,7 +326,7 @@ class FediScrobbleClient(
         for (chunk in missing.chunked(50)) {
             var conn: HttpURLConnection? = null
             try {
-                val url = URL("$origin/api/v1/actors/${URLEncoder.encode(profile.handle, "UTF-8")}/at")
+                val url = URL("$origin/api/v1/actors/${encodePathSegment(profile.handle)}/at")
                 val payload = JSONObject()
                     .put("timestamps", JSONArray(chunk))
                     .put("window", windowSeconds)
