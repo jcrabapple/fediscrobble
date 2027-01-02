@@ -27,12 +27,13 @@ export function buildPublicReadCacheHeaders(
 	}
 	return {
 		...CORS_HEADERS,
-		'Cache-Control': `public, max-age=${publicMaxAgeSec}`
+		'Cache-Control': `public, max-age=${publicMaxAgeSec}`,
+		Vary: 'Authorization, Cookie'
 	};
 }
 
 export async function resolveOptionalViewer(
-	request: Request,
+	request: Request | undefined,
 	url: URL,
 	locals?: App.Locals
 ): Promise<{
@@ -42,6 +43,7 @@ export async function resolveOptionalViewer(
 	if (locals?.user) {
 		return locals.user;
 	}
+	if (!request) return null;
 	const token = extractAuthToken(request, url);
 	if (!token) return null;
 	return findAccountByScrobbleToken(token);
@@ -184,6 +186,7 @@ export interface ListeningAtMatch {
 	cover_url: string | null;
 	listened_at: string | null;
 	delta_seconds: number | null;
+	listen_url?: string | null;
 }
 
 export function parseQueryTimestamp(raw: string): Date | null {

@@ -531,6 +531,7 @@ if (allowed) {
 		content="Zero-fork, CORS-enabled live and post-time listening pills for Mastodon, GoToSocial, and Sharkey clients. Test endpoints live and copy starter SDK snippets."
 	/>
 	<meta property="og:url" content={`${data.publicOrigin}/developers`} />
+	<link rel="canonical" href={`${data.publicOrigin}/developers`} />
 	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
@@ -741,6 +742,7 @@ if (allowed) {
 									<img
 										src={safeNowCover}
 										alt=""
+										referrerpolicy="no-referrer"
 										class="h-5 w-5 shrink-0 rounded-full object-cover"
 									/>
 								{:else}
@@ -807,6 +809,7 @@ if (allowed) {
 									<img
 										src={safeAtCover}
 										alt=""
+										referrerpolicy="no-referrer"
 										class="h-4 w-4 shrink-0 rounded-full object-cover"
 									/>
 								{:else}

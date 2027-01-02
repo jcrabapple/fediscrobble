@@ -317,6 +317,7 @@ export const mirrors = sqliteTable(
 		oauthRevocationEndpoint: text('oauth_revocation_endpoint'),
 		oauthTokenExpiresAt: integer('oauth_token_expires_at', { mode: 'timestamp_ms' }),
 		oauthDpopNonce: text('oauth_dpop_nonce'),
+		oauthAsDpopNonce: text('oauth_as_dpop_nonce'),
 		syncOutbound: integer('sync_outbound', { mode: 'boolean' }).notNull().default(false),
 		syncInbound: integer('sync_inbound', { mode: 'boolean' }).notNull().default(true),
 		watermarkAt: integer('watermark_at', { mode: 'timestamp_ms' }),
@@ -555,3 +556,11 @@ export const obsessions = sqliteTable(
 		index('obsessions_track_vis_idx').on(table.normalizedTrackKey, table.visibility)
 	]
 );
+
+export const systemMeta = sqliteTable('system_meta', {
+	key: text('key').primaryKey(),
+	value: text('value').notNull(),
+	updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+		.notNull()
+		.$defaultFn(() => new Date())
+});

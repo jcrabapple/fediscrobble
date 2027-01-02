@@ -243,6 +243,34 @@ describe('fediscrobble-pill open-source client SDK', () => {
 				{ name: 'Listening', value: '<a href="https://fediscrobble.app/@100%">@100%</a>' }
 			])
 		).toBeNull();
+
+		// Reject insecure http:// and loopback/private/LAN origins by default
+		const blockedUrls = [
+			'http://127.0.0.1:11434/@pwn',
+			'http://192.168.1.1/@admin',
+			'https://localhost/@alice',
+			'https://[::1]/@alice',
+			'https://[::ffff:127.0.0.1]/@alice',
+			'http://example.com/@alice',
+			'https://10.0.0.5/@alice',
+			'https://intranet/@alice'
+		];
+		for (const bad of blockedUrls) {
+			expect(discoverFediScrobbleProfile([{ name: 'FediScrobble', value: bad }])).toBeNull();
+		}
+
+		// allowInsecureHttp permits local dev origins explicitly
+		expect(
+			discoverFediScrobbleProfile([{ name: 'FediScrobble', value: 'http://127.0.0.1:5173/@dev' }], {
+				allowInsecureHttp: true
+			})
+		).toEqual({
+			origin: 'http://127.0.0.1:5173',
+			handle: 'dev',
+			profileUrl: 'http://127.0.0.1:5173/users/dev',
+			verified: false,
+			source: 'field'
+		});
 	});
 
 	it('gates post-time pill eligibility for DMs, replies, and quote posts', () => {
@@ -546,5 +574,15 @@ describe('fediscrobble-pill open-source client SDK', () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('ships rebuilt hosted /sdk/fediscrobble-pill.js with host blocking and no-referrer artwork', async () => {
+		const { GET: getSdk } = await import('../../routes/sdk/fediscrobble-pill.js/+server');
+		const res = await getSdk({} as Parameters<typeof getSdk>[0]);
+		expect(res.status).toBe(200);
+		const js = await res.text();
+		expect(js).toContain('isBlockedOriginHost');
+		expect(js).toContain('allowInsecureHttp');
+		expect(js).toContain('referrerpolicy="no-referrer"');
 	});
 });

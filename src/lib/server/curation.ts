@@ -6,7 +6,7 @@ import type { FeaturedPin } from './federation';
 import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 import type { ScrobbleVisibility } from './scrobble';
 
-const VISIBLE_CATALOG_SCOPES: ScrobbleVisibility[] = ['public', 'unlisted'];
+const VISIBLE_CATALOG_SCOPES: ScrobbleVisibility[] = ['public'];
 
 export interface ResolvedFeaturedPin extends FeaturedPin {
 	resolvedArtist: string | null;

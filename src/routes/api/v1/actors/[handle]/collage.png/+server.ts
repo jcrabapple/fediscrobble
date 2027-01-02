@@ -16,13 +16,15 @@ export const GET: RequestHandler = async ({ params, request, url }) => {
 	const size: CollageGridSize = rawSize === 4 || rawSize === 5 ? rawSize : 3;
 	const period = parseStatsPeriod(url.searchParams.get('period'));
 	const showLabels = url.searchParams.get('labels') !== '0';
+	const publicOnly = url.searchParams.get('public_only') === '1';
 
 	const collage = await generateAlbumCollage({
 		actorId: resolved.actor.id,
 		size,
 		period,
 		showLabels,
-		includeFollowersOnly: false
+		includeFollowersOnly: false,
+		publicOnly
 	});
 
 	// Sanitize header value to visible ASCII (HTTP headers reject non-ISO-8859-1 chars like CJK/emoji)

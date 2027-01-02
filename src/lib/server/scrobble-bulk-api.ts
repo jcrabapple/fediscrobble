@@ -48,6 +48,9 @@ export async function handleBulkEdit(actorId: string, request: Request): Promise
 	const scrobbleIds = Array.isArray(matchObj.scrobble_ids)
 		? matchObj.scrobble_ids.filter((v): v is string => typeof v === 'string')
 		: undefined;
+	const excludeScrobbleIds = Array.isArray(matchObj.exclude_scrobble_ids)
+		? matchObj.exclude_scrobble_ids.filter((v): v is string => typeof v === 'string')
+		: undefined;
 
 	let artistMbids: ArtistMbidCredit[] | null | undefined = undefined;
 	if (updateObj.artist_mbids !== undefined) {
@@ -69,9 +72,11 @@ export async function handleBulkEdit(actorId: string, request: Request): Promise
 	const input: BulkEditScrobblesInput = {
 		match: {
 			scrobbleIds,
+			excludeScrobbleIds,
 			artist: asStringOrUndefined(matchObj.artist),
 			track: asStringOrUndefined(matchObj.track),
-			album: asStringOrUndefined(matchObj.album)
+			album: asStringOrUndefined(matchObj.album),
+			matchEmptyAlbum: Boolean(matchObj.match_empty_album)
 		},
 		update: {
 			artist: asStringOrUndefined(updateObj.artist),

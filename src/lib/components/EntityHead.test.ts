@@ -27,6 +27,9 @@ describe('EntityHead', () => {
 			'<meta property="og:description" content="1,234 plays from 56 listeners."'
 		);
 		expect(result.head).toContain(
+			'<link rel="canonical" href="https://scrobble.example/artist/Massive%20Attack"'
+		);
+		expect(result.head).toContain(
 			'<meta property="og:url" content="https://scrobble.example/artist/Massive%20Attack"'
 		);
 		expect(result.head).toContain(

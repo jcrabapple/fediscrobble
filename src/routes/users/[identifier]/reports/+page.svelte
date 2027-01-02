@@ -133,6 +133,12 @@
 
 <svelte:head>
 	<title>{data.profile.displayName} · Listening report · FediScrobble</title>
+	{#if data.profile.username}
+		<link
+			rel="canonical"
+			href={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}/reports`}
+		/>
+	{/if}
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

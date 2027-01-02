@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from './db';
-import { localAccounts, mirrors } from './db/schema';
+import { actors, localAccounts, mirrors } from './db/schema';
 import { decryptSecret, decryptStrictSecret, encryptSecret } from './crypto';
 import { fetchLastFmApiPage, LastFmRateLimitError } from './portability';
 import {
@@ -506,63 +506,80 @@ export const lastFmConnector: StreamingConnector = {
 		}
 
 		const fromSec = ctx.watermarkAt ? Math.floor(ctx.watermarkAt.getTime() / 1000) + 1 : undefined;
+		const isIncremental = ctx.watermarkAt !== null;
+		const pageLimit = isIncremental ? 200 : 50;
 
-		let pageResult;
-		try {
-			pageResult = await fetchLastFmApiPage({
-				username,
-				apiKey,
-				page: 1,
-				limit: 50,
-				from: fromSec
-			});
-		} catch (err) {
-			if (err instanceof LastFmRateLimitError) {
-				throw new StreamingRateLimitError(err.message, err.retryAfterSeconds);
+		const fetchPage = async (page: number) => {
+			try {
+				return await fetchLastFmApiPage({
+					username,
+					apiKey,
+					page,
+					limit: pageLimit,
+					from: fromSec
+				});
+			} catch (err) {
+				if (err instanceof LastFmRateLimitError) {
+					throw new StreamingRateLimitError(err.message, err.retryAfterSeconds);
+				}
+				const msg = err instanceof Error ? err.message : String(err);
+				if (
+					msg.toLowerCase().includes('invalid api key') ||
+					msg.toLowerCase().includes('suspended api key') ||
+					msg.toLowerCase().includes('invalid session key')
+				) {
+					throw new StreamingAuthError(
+						`Last.fm authentication failed (${msg}). Please reconnect Last.fm.`
+					);
+				}
+				throw err;
 			}
-			const msg = err instanceof Error ? err.message : String(err);
-			if (
-				msg.toLowerCase().includes('invalid api key') ||
-				msg.toLowerCase().includes('suspended api key') ||
-				msg.toLowerCase().includes('invalid session key')
-			) {
-				throw new StreamingAuthError(
-					`Last.fm authentication failed (${msg}). Please reconnect Last.fm.`
-				);
+		};
+
+		const page1 = await fetchPage(1);
+		const pagesToProcess = [page1];
+
+		if (isIncremental && page1.totalPages > 1) {
+			const startPage = page1.totalPages;
+			const endPage = Math.max(1, page1.totalPages - 9);
+			pagesToProcess.length = 0;
+			for (let p = startPage; p >= endPage; p -= 1) {
+				pagesToProcess.push(p === 1 ? page1 : await fetchPage(p));
 			}
-			throw err;
 		}
 
 		const listens: ScrobbleInput[] = [];
 		let latestWatermarkMs: number | null = null;
 
-		for (const entry of pageResult.entries) {
-			const ts = entry.listenedAt.getTime();
-			if (ctx.watermarkAt && ts <= ctx.watermarkAt.getTime()) {
-				continue;
-			}
-			listens.push({
-				trackName: entry.trackName,
-				artistName: entry.artistName,
-				albumName: entry.albumName,
-				listenedAt: entry.listenedAt,
-				releaseMbid: entry.releaseMbid ?? null,
-				recordingMbid: entry.recordingMbid ?? null,
-				source: 'lastfm',
-				mediaPlayer: 'Last.fm',
-				visibility: ctx.visibility
-			});
-			if (latestWatermarkMs === null || ts > latestWatermarkMs) {
-				latestWatermarkMs = ts;
+		for (const pageResult of pagesToProcess) {
+			for (const entry of pageResult.entries) {
+				const ts = entry.listenedAt.getTime();
+				if (ctx.watermarkAt && ts <= ctx.watermarkAt.getTime()) {
+					continue;
+				}
+				listens.push({
+					trackName: entry.trackName,
+					artistName: entry.artistName,
+					albumName: entry.albumName,
+					listenedAt: entry.listenedAt,
+					releaseMbid: entry.releaseMbid ?? null,
+					recordingMbid: entry.recordingMbid ?? null,
+					source: 'lastfm',
+					mediaPlayer: 'Last.fm',
+					visibility: ctx.visibility
+				});
+				if (latestWatermarkMs === null || ts > latestWatermarkMs) {
+					latestWatermarkMs = ts;
+				}
 			}
 		}
 
-		const nowPlaying: StreamingNowPlaying | null = pageResult.nowPlaying
+		const nowPlaying: StreamingNowPlaying | null = page1.nowPlaying
 			? {
-					trackName: pageResult.nowPlaying.trackName,
-					artistName: pageResult.nowPlaying.artistName,
-					albumName: pageResult.nowPlaying.albumName,
-					releaseMbid: pageResult.nowPlaying.releaseMbid ?? null
+					trackName: page1.nowPlaying.trackName,
+					artistName: page1.nowPlaying.artistName,
+					albumName: page1.nowPlaying.albumName,
+					releaseMbid: page1.nowPlaying.releaseMbid ?? null
 				}
 			: null;
 
@@ -786,7 +803,7 @@ interface SpotifyTrackObject {
 	name?: string;
 	duration_ms?: number;
 	artists?: Array<{ name?: string }>;
-	album?: { name?: string };
+	album?: { name?: string; artists?: Array<{ name?: string }> };
 	external_ids?: { isrc?: string };
 	external_urls?: { spotify?: string };
 }
@@ -938,10 +955,16 @@ export const spotifyConnector: StreamingConnector = {
 				continue;
 			}
 
+			const albumArtist = (track?.album?.artists ?? [])
+				.map((a) => a.name?.trim() || '')
+				.filter(Boolean)
+				.join(', ');
+
 			listens.push({
 				trackName,
 				artistName,
 				albumName: track?.album?.name?.trim() || '',
+				...(albumArtist ? { albumArtist } : {}),
 				durationMs:
 					typeof track?.duration_ms === 'number' && track.duration_ms > 0
 						? Math.floor(track.duration_ms)
@@ -1242,12 +1265,14 @@ export async function runStreamingPollPass(options?: {
 			defaultVisibility: localAccounts.defaultVisibility
 		})
 		.from(mirrors)
+		.innerJoin(actors, eq(actors.id, mirrors.actorId))
 		.leftJoin(localAccounts, eq(localAccounts.actorId, mirrors.actorId))
 		.where(
 			and(
 				inArray(mirrors.provider, [...STREAMING_PROVIDERS]),
 				eq(mirrors.enabled, true),
-				eq(mirrors.syncInbound, true)
+				eq(mirrors.syncInbound, true),
+				isNull(actors.movedToUri)
 			)
 		);
 

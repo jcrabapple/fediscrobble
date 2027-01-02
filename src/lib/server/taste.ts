@@ -79,7 +79,7 @@ async function getArtistAndAlbumVectors(
 			})
 			.from(scrobbles)
 			.where(whereClause)
-			.groupBy(scrobbles.artistName),
+			.groupBy(scrobbles.normalizedArtistKey),
 		db
 			.select({
 				artistName: releases.artistName,

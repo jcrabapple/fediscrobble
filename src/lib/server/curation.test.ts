@@ -1,6 +1,6 @@
 import { render } from 'svelte/server';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { eq, inArray } from 'drizzle-orm';
 import { db } from './db';
 import { actors, localAccounts, releases, rotationItems, scrobbles } from './db/schema';
 import { parseFeaturedPin, resolveFeaturedPinView, resolveRotationCrateViews } from './curation';
@@ -102,8 +102,18 @@ beforeAll(async () => {
 		.where(eq(releases.id, publicReleaseId));
 });
 
+afterAll(async () => {
+	await db.delete(rotationItems).where(eq(rotationItems.actorId, ownerActorId));
+	await db.delete(scrobbles).where(eq(scrobbles.actorId, ownerActorId));
+	await db.delete(localAccounts).where(eq(localAccounts.actorId, ownerActorId));
+	await db.delete(actors).where(eq(actors.id, ownerActorId));
+	await db
+		.delete(releases)
+		.where(inArray(releases.artistName, ['Sleep Token', 'Beach House', 'Secret Band']));
+});
+
 describe('Curation linkability resolution (Featured picks & Current rotation)', () => {
-	it('resolves public and unlisted catalog featured picks to valid 200-backed entity routes', async () => {
+	it('resolves public catalog featured picks to valid 200-backed entity routes', async () => {
 		const albumPin = await resolveFeaturedPinView({
 			type: 'album',
 			title: 'Even In Arcadia',
@@ -122,16 +132,16 @@ describe('Curation linkability resolution (Featured picks & Current rotation)', 
 
 		const trackPin = await resolveFeaturedPinView({
 			type: 'track',
-			title: 'Myth',
-			artist: 'Beach House',
-			album: 'Bloom',
-			note: 'Unlisted opener',
+			title: 'Emergence',
+			artist: 'Sleep Token',
+			album: 'Even In Arcadia',
+			note: 'Lead single',
 			source: 'catalog'
 		});
 		expect(trackPin?.isLinkable).toBe(true);
-		expect(trackPin?.entityHref).toBe('/track/Beach%20House/Myth');
-		expect(trackPin?.artistHref).toBe('/artist/Beach%20House');
-		expect(await getTrackEntityInfo('Beach House', 'Myth')).not.toBeNull();
+		expect(trackPin?.entityHref).toBe('/track/Sleep%20Token/Emergence');
+		expect(trackPin?.artistHref).toBe('/artist/Sleep%20Token');
+		expect(await getTrackEntityInfo('Sleep Token', 'Emergence')).not.toBeNull();
 
 		const artistPin = await resolveFeaturedPinView({
 			type: 'artist',
@@ -143,7 +153,20 @@ describe('Curation linkability resolution (Featured picks & Current rotation)', 
 		expect(artistPin?.entityHref).toBe('/artist/Sleep%20Token');
 	});
 
-	it('renders private-only and custom featured picks as unlinked plain text', async () => {
+	it('renders unlisted-only, private-only, and custom featured picks as unlinked plain text', async () => {
+		const unlistedPin = await resolveFeaturedPinView({
+			type: 'track',
+			title: 'Myth',
+			artist: 'Beach House',
+			album: 'Bloom',
+			note: 'Unlisted opener',
+			source: 'catalog'
+		});
+		expect(unlistedPin?.isLinkable).toBe(false);
+		expect(unlistedPin?.entityHref).toBeNull();
+		expect(unlistedPin?.artistHref).toBeNull();
+		expect(await getTrackEntityInfo('Beach House', 'Myth')).toBeNull();
+
 		const privatePin = await resolveFeaturedPinView({
 			type: 'album',
 			title: 'Private Vault',

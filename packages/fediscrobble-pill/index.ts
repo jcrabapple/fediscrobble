@@ -39,6 +39,8 @@ export interface DiscoverOptions {
 	knownHosts?: string[];
 	/** Optional Mastodon/GoToSocial `account.note` (bio HTML) fallback when no metadata field matches. */
 	note?: string | null;
+	/** Allow plain http:// and localhost/private-LAN origins (dev/testing only). Default: false */
+	allowInsecureHttp?: boolean;
 }
 
 export interface FediScrobbleUserPreferences {
@@ -107,11 +109,93 @@ const PLAIN_URL_RE = /(https?:\/\/[^\s<"']+)/gi;
 const USER_PATH_RE = /^\/(?:users\/|@)([^/?#]+)\/?$/;
 const MAX_CACHE_ENTRIES = 2000;
 
-function sanitizeHttpUrl(rawUrl: unknown, fallback: string): string {
+function ipv4ToUint32(ip: string): number | null {
+	const parts = ip.split('.');
+	if (parts.length !== 4) return null;
+	let out = 0;
+	for (const part of parts) {
+		if (!/^\d{1,3}$/.test(part)) return null;
+		const n = Number(part);
+		if (n < 0 || n > 255) return null;
+		out = ((out << 8) | n) >>> 0;
+	}
+	return out;
+}
+
+function isPrivateIpv4(num: number): boolean {
+	const inCidr = (base: string, bits: number) => {
+		const b = ipv4ToUint32(base);
+		if (b === null) return false;
+		const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+		return (num & mask) >>> 0 === (b & mask) >>> 0;
+	};
+	return (
+		inCidr('0.0.0.0', 8) ||
+		inCidr('10.0.0.0', 8) ||
+		inCidr('100.64.0.0', 10) ||
+		inCidr('127.0.0.0', 8) ||
+		inCidr('169.254.0.0', 16) ||
+		inCidr('172.16.0.0', 12) ||
+		inCidr('192.168.0.0', 16) ||
+		inCidr('224.0.0.0', 4) ||
+		inCidr('240.0.0.0', 4)
+	);
+}
+
+function isBlockedOriginHost(rawHostname: string): boolean {
+	const h = rawHostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.+$/, '');
+	if (!h || h.startsWith('.') || h.includes('..')) return true;
+	if (
+		h === 'localhost' ||
+		h.endsWith('.localhost') ||
+		h.endsWith('.local') ||
+		h.endsWith('.internal') ||
+		h.endsWith('.home.arpa')
+	) {
+		return true;
+	}
+	const v4 = ipv4ToUint32(h);
+	if (v4 !== null) return isPrivateIpv4(v4);
+	if (h.includes(':')) {
+		const lower = h.split('%')[0];
+		if (lower === '::' || lower === '::1') return true;
+		if (lower.startsWith('::ffff:') || lower.startsWith('::')) {
+			const tail = lower.slice(lower.lastIndexOf(':') + 1);
+			const mappedV4 = ipv4ToUint32(tail);
+			if (mappedV4 !== null) return isPrivateIpv4(mappedV4);
+			if (lower.startsWith('::ffff:')) return true;
+		}
+		const firstHex = lower.split(':')[0] || '0';
+		const w0 = Number.parseInt(firstHex, 16);
+		if (!Number.isFinite(w0)) return true;
+		if ((w0 & 0xfe00) === 0xfc00 || (w0 & 0xffc0) === 0xfe80 || (w0 & 0xff00) === 0xff00) {
+			return true;
+		}
+		return false;
+	}
+	if (!h.includes('.') || /^(?:0x[0-9a-f]+|\d+)$/i.test(h)) return true;
+	return false;
+}
+
+function isAllowedOriginUrl(parsed: URL, allowInsecureHttp = false): boolean {
+	if (parsed.protocol === 'https:') {
+		return allowInsecureHttp || !isBlockedOriginHost(parsed.hostname);
+	}
+	if (allowInsecureHttp && parsed.protocol === 'http:') {
+		return true;
+	}
+	return false;
+}
+
+function sanitizeHttpUrl(rawUrl: unknown, fallback: string, allowInsecureHttp = false): string {
 	if (typeof rawUrl === 'string' && rawUrl.trim()) {
 		try {
 			const parsed = new URL(rawUrl.trim());
-			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+			if (isAllowedOriginUrl(parsed, allowInsecureHttp)) {
 				return parsed.href;
 			}
 		} catch {
@@ -230,6 +314,8 @@ export function discoverFediScrobbleProfile(
 		(options.knownHosts ?? []).map(normalizeHostEntry).filter((h) => h.length > 0)
 	);
 
+	const allowInsecureHttp = Boolean(options.allowInsecureHttp);
+
 	if (fields && fields.length > 0) {
 		for (const field of fields) {
 			const verified = Boolean(field.verified_at);
@@ -244,7 +330,7 @@ export function discoverFediScrobbleProfile(
 			} catch {
 				continue;
 			}
-			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+			if (!isAllowedOriginUrl(parsed, allowInsecureHttp)) continue;
 
 			const pathMatch = parsed.pathname.match(USER_PATH_RE);
 			if (!pathMatch?.[1]) continue;
@@ -278,7 +364,7 @@ export function discoverFediScrobbleProfile(
 			} catch {
 				continue;
 			}
-			if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+			if (!isAllowedOriginUrl(parsed, allowInsecureHttp)) continue;
 
 			const pathMatch = parsed.pathname.match(USER_PATH_RE);
 			if (!pathMatch?.[1]) continue;
@@ -737,9 +823,10 @@ export function registerFediScrobblePillElement(
 				? `${safeOrigin.replace(/\/+$/, '')}/users/${encodeURIComponent(handle)}`
 				: '#';
 			const safeHref = sanitizeHttpUrl(track.url, fallbackHref);
+			const safeCover = track.cover_url ? sanitizeHttpUrl(track.cover_url, '') : '';
 			const coverHtml =
-				!hideArtwork && track.cover_url && /^https?:\/\//i.test(track.cover_url)
-					? `<img class="cover" src="${escapeHtml(track.cover_url)}" alt="" loading="lazy" />`
+				!hideArtwork && safeCover
+					? `<img class="cover" src="${escapeHtml(safeCover)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
 					: `<span class="note" aria-hidden="true">&#9835;</span>`;
 
 			this.root.innerHTML = `
