@@ -202,6 +202,7 @@
 
 <svelte:head>
 	<title>Listens · FediScrobble</title>
+	<link rel="canonical" href={`${data.publicOrigin}/listens`} />
 	<meta
 		name="description"
 		content="Public plays from this FediScrobble node and its subscribed music relays."

@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { actors, releases, scrobbles } from '#lib/server/db/schema';
@@ -17,8 +17,9 @@ const sseConnectionsByIp = new Map<string, number>();
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
-function formatSse(event: string, data: unknown): Uint8Array {
-	return new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+function formatSse(event: string, data: unknown, id?: string): Uint8Array {
+	const idLine = id ? `id: ${id}\n` : '';
+	return new TextEncoder().encode(`${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 export const GET: RequestHandler = async ({ request, url, getClientAddress }) => {
@@ -42,11 +43,61 @@ export const GET: RequestHandler = async ({ request, url, getClientAddress }) =>
 			headers: CORS_HEADERS
 		});
 	}
+	const lastEventId = (request.headers.get('last-event-id') || '').trim();
 	const replayParam = Number.parseInt(url.searchParams.get('replay') || '0', 10);
 	const replayCount = Number.isFinite(replayParam) ? Math.min(10, Math.max(0, replayParam)) : 0;
 
 	let initialEvents: PublicListenEvent[] = [];
-	if (replayCount > 0) {
+	if (lastEventId) {
+		const [anchor] = await db
+			.select({ listenedAt: scrobbles.listenedAt })
+			.from(scrobbles)
+			.where(and(eq(scrobbles.id, lastEventId), eq(scrobbles.visibility, 'public')))
+			.limit(1);
+		if (anchor) {
+			const missedRows = await db
+				.select({
+					id: scrobbles.id,
+					trackName: scrobbles.trackName,
+					artistName: scrobbles.artistName,
+					albumName: scrobbles.albumName,
+					listenedAt: scrobbles.listenedAt,
+					source: scrobbles.source,
+					actorHandle: actors.handle,
+					actorDisplayName: actors.displayName,
+					actorUri: actors.uri,
+					coverUrl: releases.coverUrl
+				})
+				.from(scrobbles)
+				.innerJoin(actors, eq(scrobbles.actorId, actors.id))
+				.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(
+					and(
+						eq(scrobbles.visibility, 'public'),
+						or(
+							gt(scrobbles.listenedAt, anchor.listenedAt),
+							and(eq(scrobbles.listenedAt, anchor.listenedAt), gt(scrobbles.id, lastEventId))
+						)
+					)
+				)
+				.orderBy(asc(scrobbles.listenedAt), asc(scrobbles.id))
+				.limit(10);
+			initialEvents = missedRows.map((r) => ({
+				id: r.id,
+				track: r.trackName,
+				artist: r.artistName,
+				album: r.albumName,
+				cover_url: r.coverUrl,
+				listened_at: r.listenedAt.toISOString(),
+				source: r.source,
+				actor: {
+					handle: r.actorHandle,
+					display_name: r.actorDisplayName || r.actorHandle,
+					uri: r.actorUri
+				}
+			}));
+		}
+	} else if (replayCount > 0) {
 		const rows = await db
 			.select({
 				id: scrobbles.id,
@@ -150,12 +201,12 @@ export const GET: RequestHandler = async ({ request, url, getClientAddress }) =>
 			controller.enqueue(formatSse('hello', { service: 'fediscrobble', version: '1.0' }));
 
 			for (const ev of initialEvents) {
-				controller.enqueue(formatSse('listen', ev));
+				controller.enqueue(formatSse('listen', ev, ev.id));
 			}
 
 			unsubscribe = subscribePublicListens((ev) => {
 				try {
-					controller.enqueue(formatSse('listen', ev));
+					controller.enqueue(formatSse('listen', ev, ev.id));
 				} catch {
 					cleanup();
 				}

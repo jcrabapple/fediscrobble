@@ -60,7 +60,7 @@ describe('EntityHero and public tag discovery links', () => {
 		expect(typeaheadSrc).toContain("heading: 'Tags'");
 		expect(typeaheadSrc).toContain('results.tags');
 		expect(typeaheadSrc).toContain('Search music, tags, or listeners');
-		expect(layoutSrc.match(/resolve\('\/tags'\)/g)).toHaveLength(2);
+		expect(layoutSrc.match(/resolve\('\/tags'\)/g)).toHaveLength(3);
 		expect(tagPageSrc).toContain('href="/tags"');
 		expect(tagPageSrc).toContain('All tags');
 		expect(userTagsSrc).toContain('href="/tags"');

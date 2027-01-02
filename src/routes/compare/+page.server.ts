@@ -1,4 +1,8 @@
+import { eq, sql } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
+import { db } from '#lib/server/db';
+import { scrobbles } from '#lib/server/db/schema';
+import { discoverAndBackfillRemoteActorOutbox } from '#lib/server/federation';
 import { resolvePublicActor } from '#lib/server/public-api';
 import { isAcceptedFollower } from '#lib/server/social';
 import { computeTasteCompatibility, type CompatibilityPeriod } from '#lib/server/taste';
@@ -23,6 +27,19 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		} else if (!actorB) {
 			errorMessage = `Could not find listener "${handleB}"`;
 		} else {
+			if (process.env.FEDISCROBBLE_DISABLE_FEDERATION !== '1') {
+				for (const target of [actorA.actor, actorB.actor]) {
+					if (!target.isLocal && target.uri.startsWith('http')) {
+						const [countRow] = await db
+							.select({ c: sql<number>`count(*)` })
+							.from(scrobbles)
+							.where(eq(scrobbles.actorId, target.id));
+						if (Number(countRow?.c ?? 0) === 0) {
+							void discoverAndBackfillRemoteActorOutbox(target.id, target.uri, 20);
+						}
+					}
+				}
+			}
 			const viewerId = locals.user?.actor.id;
 			const [canViewA, canViewB] = await Promise.all([
 				isAcceptedFollower(viewerId, actorA.actor.id),

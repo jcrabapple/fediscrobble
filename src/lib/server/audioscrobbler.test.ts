@@ -305,4 +305,87 @@ describe('Legacy Last.fm Audioscrobbler /2.0/ endpoint', () => {
 		expect(dupIdx).toBeGreaterThan(firstIdx);
 		expect(thirdIdx).toBeGreaterThan(dupIdx);
 	});
+
+	it('allows accepted followers to view followers-only tracks in user.getrecenttracks', async () => {
+		const { actors, apFollows, localAccounts, scrobbles } = await import('./db/schema');
+		const { hashScrobbleToken } = await import('./auth');
+
+		const [ownerActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/lfmowner',
+				handle: '@lfmowner@fediscrobble.app',
+				displayName: 'LFM Owner',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: ownerActor.id,
+			username: 'lfmowner',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@lfmowner',
+			accessToken: '',
+			defaultVisibility: 'followers',
+			requireFollowApproval: true
+		});
+		const followerToken = 'fs_lfm_follower_tok_1';
+		const [followerActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/lfmfollower',
+				handle: '@lfmfollower@fediscrobble.app',
+				displayName: 'LFM Follower',
+				isLocal: true
+			})
+			.returning();
+		await db.insert(localAccounts).values({
+			actorId: followerActor.id,
+			username: 'lfmfollower',
+			instanceDomain: 'dmv.community',
+			mastodonActorUri: 'https://dmv.community/@lfmfollower',
+			accessToken: '',
+			scrobbleTokenHash: hashScrobbleToken(followerToken)
+		});
+		await db.insert(scrobbles).values({
+			actorId: ownerActor.id,
+			trackName: 'Private Encore',
+			artistName: 'Secret Band',
+			albumName: '',
+			normalizedTrackKey: 'secret band::private encore',
+			normalizedArtistKey: 'secret band',
+			visibility: 'followers',
+			source: 'audioscrobbler',
+			listenedAt: new Date('2026-07-05T12:00:00Z')
+		});
+
+		// Stranger cannot see followers-only track
+		const strangerReq = makeFormRequest({
+			method: 'user.getRecentTracks',
+			user: 'lfmowner',
+			format: 'json'
+		});
+		const strangerRes = await audioscrobblerPost({
+			request: strangerReq,
+			url: new URL(strangerReq.url)
+		} as Parameters<typeof audioscrobblerPost>[0]);
+		expect(await strangerRes.text()).not.toContain('Private Encore');
+
+		// Accepted follower can see followers-only track
+		await db.insert(apFollows).values({
+			followerActorId: followerActor.id,
+			targetActorId: ownerActor.id,
+			state: 'accepted'
+		});
+		const followerReq = makeFormRequest({
+			method: 'user.getRecentTracks',
+			user: 'lfmowner',
+			sk: followerToken,
+			format: 'json'
+		});
+		const followerRes = await audioscrobblerPost({
+			request: followerReq,
+			url: new URL(followerReq.url)
+		} as Parameters<typeof audioscrobblerPost>[0]);
+		expect(await followerRes.text()).toContain('Private Encore');
+	});
 });

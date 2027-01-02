@@ -6,6 +6,9 @@
 		sizeClass?: string;
 		roundedClass?: string;
 		spinning?: boolean;
+		priority?: boolean;
+		width?: number;
+		height?: number;
 	}
 
 	let {
@@ -14,7 +17,10 @@
 		seed = 'FediScrobble',
 		sizeClass = 'h-12 w-12',
 		roundedClass = 'rounded-lg',
-		spinning = false
+		spinning = false,
+		priority = false,
+		width,
+		height
 	}: Props = $props();
 
 	let failedSrc = $state<string | null>(null);
@@ -41,7 +47,11 @@
 		<img
 			{src}
 			{alt}
-			loading="lazy"
+			{width}
+			{height}
+			loading={priority ? 'eager' : 'lazy'}
+			decoding={priority ? 'sync' : 'async'}
+			fetchpriority={priority ? 'high' : undefined}
 			onerror={() => {
 				failedSrc = src;
 			}}

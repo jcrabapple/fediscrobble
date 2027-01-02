@@ -306,7 +306,7 @@ export async function getEntityPersonalTags(params: {
 	viewerTags: string[] | null;
 	viewerVisibility: ScrobbleVisibility | null;
 }> {
-	// PC-3: Direct entity views show public + unlisted personal tags (never followers-only to non-followers)
+	// PC-3: Global/entity community tag counts include only public personal tags
 	const [communityRows, viewerRows] = await Promise.all([
 		db
 			.select({
@@ -319,7 +319,7 @@ export async function getEntityPersonalTags(params: {
 				and(
 					eq(userTags.entityType, params.entityType),
 					eq(userTags.normalizedEntityKey, params.normalizedEntityKey),
-					inArray(userTags.visibility, ['public', 'unlisted'])
+					eq(userTags.visibility, 'public')
 				)
 			)
 			.groupBy(userTags.normalizedTag)

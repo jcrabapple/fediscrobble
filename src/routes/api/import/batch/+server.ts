@@ -12,6 +12,7 @@ const ALLOWED_SOURCES = new Set([
 	'spotify',
 	'panoscrobbler',
 	'maloja',
+	'fediscrobble-portable',
 	'archive-import'
 ]);
 

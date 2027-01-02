@@ -26,6 +26,7 @@
 		content="Compare music listening history, artist overlap, shared albums, and fresh picks between any two FediScrobble listeners or federated handles."
 	/>
 	<meta property="og:url" content={`${data.publicOrigin}/compare`} />
+	<link rel="canonical" href={`${data.publicOrigin}/compare`} />
 	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />

@@ -67,7 +67,7 @@ describe('metadata normalization', () => {
 		expect(normalizeTrackKey('!!!', 'Chk Chk Chk')).not.toBe('::chk chk chk');
 	});
 
-	it('resists ReDoS on adversarial bracketed edition strings', () => {
+	it('resists ReDoS on adversarial bracketed edition strings and preserves (Live)/(Version)', () => {
 		const adversarial = `Track (${' live'.repeat(2000)}`;
 		const start = performance.now();
 		const cleaned = stripEditionSuffixes(adversarial);
@@ -75,8 +75,22 @@ describe('metadata normalization', () => {
 
 		expect(elapsedMs).toBeLessThan(100);
 		expect(cleaned.length).toBeGreaterThan(0);
-		expect(stripEditionSuffixes('Song Name (Live at Red Rocks)')).toBe('Song Name');
+		expect(stripEditionSuffixes('Song Name (Live at Red Rocks)')).toBe(
+			'Song Name (Live at Red Rocks)'
+		);
+		expect(stripEditionSuffixes("Song Name (Taylor's Version)")).toBe(
+			"Song Name (Taylor's Version)"
+		);
 		expect(stripEditionSuffixes('Song Name [2024 Remaster]')).toBe('Song Name');
+		expect(stripEditionSuffixes('Song Name （Remastered）')).toBe('Song Name');
+		expect(normalizeTrackKey('宇多田ヒカル', 'が')).not.toBe(
+			normalizeTrackKey('宇多田ヒカル', 'か')
+		);
+		expect(normalizeTrackKey('Artist', 'Song (Live)')).not.toBe(
+			normalizeTrackKey('Artist', 'Song')
+		);
+		// Preserves Indic/Thai combining marks (\p{M}) in keys
+		expect(normalizeTrackKey('Artist', 'क\u093e')).not.toBe(normalizeTrackKey('Artist', 'क'));
 	});
 
 	it('cleans EP/Single suffixes and extracts primary artists for artwork search', () => {

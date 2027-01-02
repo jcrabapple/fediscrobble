@@ -9,6 +9,8 @@ services:
       PORT: '3042'
       HOST: '0.0.0.0'
       BODY_SIZE_LIMIT: '12M'
+      ADDRESS_HEADER: '${ADDRESS_HEADER:-}'
+      XFF_DEPTH: '${XFF_DEPTH:-1}'
       DATABASE_URL: '/app/data/fediscrobble.db'
       PUBLIC_ORIGIN: '${PUBLIC_ORIGIN:-https://fediscrobble.app}'
       ORIGIN: '${ORIGIN:-https://fediscrobble.app}'
@@ -17,6 +19,8 @@ services:
       ADMIN_USERNAMES: '${ADMIN_USERNAMES:-}'
       CRON_SECRET: '${CRON_SECRET:-}'
       LASTFM_API_KEY: '${LASTFM_API_KEY:-}'
+      SPOTIFY_CLIENT_ID: '${SPOTIFY_CLIENT_ID:-}'
+      SPOTIFY_CLIENT_SECRET: '${SPOTIFY_CLIENT_SECRET:-}'
       ENCRYPTION_KEY: '${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env (openssl rand -hex 32)}'
     volumes:
       - ./data:/app/data

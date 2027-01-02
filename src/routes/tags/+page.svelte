@@ -15,6 +15,7 @@
 
 <svelte:head>
 	<title>{data.q ? `Tags: ${data.q}` : 'Tags'} · FediScrobble</title>
+	<link rel="canonical" href={`${data.publicOrigin}/tags`} />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

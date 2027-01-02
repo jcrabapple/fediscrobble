@@ -8,7 +8,7 @@ import { federation, getPublicOrigin } from '#lib/server/federation';
 import '#lib/server/atproto';
 import { getSessionUser } from '#lib/server/auth';
 import { PRIVATE_NO_STORE } from '#lib/server/mobile';
-import { backfillNormalizedArtistKeys } from '#lib/server/scrobble';
+import { backfillNormalizedArtistKeys, runNormalizationV2Backfill } from '#lib/server/scrobble';
 import { startWeeklyDigestScheduler, stopWeeklyDigestScheduler } from '#lib/server/scheduler';
 import { closeAllPublicStreams } from '#lib/server/stream';
 
@@ -68,6 +68,7 @@ if (!isBuildOrTest) {
 	reconcileLocalActorsOrigin();
 	try {
 		backfillNormalizedArtistKeys();
+		runNormalizationV2Backfill();
 	} catch {
 		// Schema may not be pushed yet during initial CLI setup
 	}
@@ -189,6 +190,26 @@ export const preFedifyHandle: HookHandle = async ({ event, resolve }) => {
 	}
 	if (!response.headers.has('x-frame-options')) {
 		response.headers.set('x-frame-options', 'SAMEORIGIN');
+	}
+	if (pathname.startsWith('/1/') || pathname === '/2.0' || pathname === '/2.0/') {
+		const hasAuth =
+			Boolean(event.request.headers.get('authorization')) ||
+			event.url.searchParams.has('token') ||
+			event.url.searchParams.has('sk');
+		if (hasAuth) {
+			response.headers.set('cache-control', PRIVATE_NO_STORE['Cache-Control']);
+		}
+		const existingVary = response.headers.get('vary');
+		if (!existingVary) {
+			response.headers.set('vary', 'Authorization');
+		} else if (
+			!existingVary
+				.split(',')
+				.map((v) => v.trim().toLowerCase())
+				.includes('authorization')
+		) {
+			response.headers.set('vary', `${existingVary}, Authorization`);
+		}
 	}
 	if (!response.headers.has('content-security-policy')) {
 		const contentType = response.headers.get('content-type') ?? '';

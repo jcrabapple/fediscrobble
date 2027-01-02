@@ -26,6 +26,37 @@
 	let activeTab = $derived<SettingsTab>(parseSettingsTab(page.url.searchParams.get('tab')));
 	let neighborOptOutStatus = $state<string | null>(null);
 	let motionStatus = $state<string | null>(null);
+	let deleteConfirmUsername = $state('');
+	let deletingAccount = $state(false);
+	let deleteAccountError = $state<string | null>(null);
+
+	async function handleDeleteAccount(e: SubmitEvent) {
+		e.preventDefault();
+		deleteAccountError = null;
+		const confirmTrimmed = deleteConfirmUsername.trim();
+		if (confirmTrimmed.toLowerCase() !== data.account.username.toLowerCase()) {
+			deleteAccountError = `Type "${data.account.username}" to confirm permanent deletion.`;
+			return;
+		}
+		deletingAccount = true;
+		try {
+			const res = await fetch('/api/settings/account', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ confirmUsername: confirmTrimmed })
+			});
+			if (!res.ok) {
+				const errBody = await parseJsonSafe<{ message?: string }>(res);
+				deleteAccountError = errBody.message ?? 'Could not delete account. Please try again.';
+				return;
+			}
+			window.location.href = '/';
+		} catch {
+			deleteAccountError = 'Network error while deleting account. Please try again.';
+		} finally {
+			deletingAccount = false;
+		}
+	}
 
 	function handleReducedMotionChange(nextReduced: boolean) {
 		setMotionReduced(nextReduced);
@@ -85,12 +116,14 @@
 	let collagePeriod = $state<StatsPeriod>('7d');
 	let collageLabels = $state(true);
 	let collagePostMastodon = $state(false);
+	let collageMastodonMode = $state<'boost' | 'native'>('boost');
 	let postingCollage = $state(false);
 	let collageStatus = $state<{ text: string; isError: boolean } | null>(null);
 
 	let digestEnabled = $state(false);
 	let digestSize = $state<3 | 4 | 5>(3);
 	let digestMastodon = $state(false);
+	let digestMastodonMode = $state<'boost' | 'native'>('boost');
 	let digestSaving = $state(false);
 	let digestStatus = $state<{ text: string; isError: boolean } | null>(null);
 
@@ -175,6 +208,9 @@
 			digestEnabled = data.weeklyDigest.enabled;
 			digestSize = data.weeklyDigest.size;
 			digestMastodon = data.weeklyDigest.postToMastodon;
+			digestMastodonMode = data.weeklyDigest.postToMastodon
+				? (data.weeklyDigest.mastodonMode ?? 'boost')
+				: 'boost';
 			atHandle = data.atprotoMirror?.handle ?? '';
 			atSyncOutbound = data.atprotoMirror?.syncOutbound ?? data.atprotoOAuthEnabled;
 			atSyncInbound = data.atprotoMirror?.syncInbound ?? true;
@@ -187,7 +223,7 @@
 		`${data.publicOrigin}/@${encodeURIComponent(data.account.username)}`
 	);
 	let collageImageUrl = $derived(
-		`/api/v1/actors/${encodeURIComponent(data.account.username)}/collage.png?size=${collageSize}&period=${collagePeriod}&labels=${collageLabels ? '1' : '0'}&v=${data.account.totalScrobbles}`
+		`/api/v1/actors/${encodeURIComponent(data.account.username)}/collage.png?size=${collageSize}&period=${collagePeriod}&labels=${collageLabels ? '1' : '0'}&public_only=1&v=${data.account.totalScrobbles}`
 	);
 	let badgeImageUrl = $derived(
 		`${data.publicOrigin}/api/v1/actors/${encodeURIComponent(data.account.username)}/badge.svg`
@@ -356,10 +392,15 @@
 					size: collageSize,
 					period: collagePeriod,
 					showLabels: collageLabels,
-					postToMastodon: collagePostMastodon
+					postToMastodon: collagePostMastodon,
+					...(collagePostMastodon ? { mastodonMode: collageMastodonMode } : {})
 				})
 			});
-			const body = await parseJsonSafe<{ mastodonUrl?: string | null; albumCount?: number }>(res);
+			const body = await parseJsonSafe<{
+				mastodonUrl?: string | null;
+				mastodonWarning?: string | null;
+				albumCount?: number;
+			}>(res);
 			if (!res.ok) {
 				collageStatus = {
 					text: body.message || `Collage post failed (${res.status})`,
@@ -369,9 +410,11 @@
 			}
 			collageStatus = {
 				text: body.mastodonUrl
-					? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers and ${data.account.instanceDomain}.`
+					? collageMastodonMode === 'boost'
+						? `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers and boosted it on ${data.account.instanceDomain}.`
+						: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers and ${data.account.instanceDomain}.`
 					: collagePostMastodon
-						? `Published ${collageSize}x${collageSize} collage to your followers (cross-posting to ${data.account.instanceDomain} failed — try signing out and back in to grant permission to upload images).`
+						? `Published ${collageSize}x${collageSize} collage to your followers. ${body.mastodonWarning || `Cross-posting to ${data.account.instanceDomain} failed — try signing out and back in to re-authorize.`}`
 						: `Published ${collageSize}x${collageSize} collage (${body.albumCount} albums) to your followers.`,
 				isError: false
 			};
@@ -395,7 +438,8 @@
 				body: JSON.stringify({
 					enabled: digestEnabled,
 					size: digestSize,
-					postToMastodon: digestMastodon
+					postToMastodon: digestMastodon,
+					...(digestMastodon ? { mastodonMode: digestMastodonMode } : {})
 				})
 			});
 			const body = await parseJsonSafe(res);
@@ -1113,6 +1157,50 @@
 					<p class="fs-meta mt-2 text-[var(--fs-muted)]" role="status">{motionStatus}</p>
 				{/if}
 			</section>
+
+			<section
+				class="mt-6 rounded-xl border border-[var(--fs-danger)]/45 bg-[var(--fs-danger)]/5 p-4"
+			>
+				<h3 class="fs-body font-semibold text-[var(--fs-danger)]">Danger zone — Delete account</h3>
+				<p class="fs-meta mt-1 [text-wrap:pretty] text-[var(--fs-muted)]">
+					Permanently delete your account, all scrobbles, loved tracks, tags, edit rules, collages,
+					and API tokens from this server. FediScrobble will also send a signed ActivityPub
+					<code class="font-mono text-[var(--fs-ink)]">Delete</code> notice to your followers and subscribed
+					relays, and attempt to revoke connected Mastodon and ATProto tokens. This cannot be undone.
+				</p>
+				<form
+					onsubmit={handleDeleteAccount}
+					class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
+				>
+					<div class="min-w-0 flex-1">
+						<label
+							for="delete-account-confirm"
+							class="fs-meta block font-medium text-[var(--fs-ink)]"
+						>
+							Type <strong class="font-mono">{data.account.username}</strong> to confirm
+						</label>
+						<input
+							id="delete-account-confirm"
+							type="text"
+							autocomplete="off"
+							bind:value={deleteConfirmUsername}
+							placeholder={data.account.username}
+							class="fs-input fs-meta mt-1.5 w-full"
+						/>
+					</div>
+					<ActionButton
+						type="submit"
+						pending={deletingAccount}
+						pendingLabel="Deleting…"
+						disabled={deleteConfirmUsername.trim().toLowerCase() !==
+							data.account.username.toLowerCase()}
+						class="min-h-10 shrink-0 rounded-lg border border-[var(--fs-danger)]/60 bg-[var(--fs-danger)] px-4 py-2 text-sm font-semibold text-[#1a0508] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+					>
+						Delete account
+					</ActionButton>
+				</form>
+				<StatusBanner message={deleteAccountError} tone="error" class="mt-3" />
+			</section>
 		</div>
 
 		<!-- Panel 2: Collage & Digest -->
@@ -1181,6 +1269,40 @@
 							/>
 							Also cross-post this collage to {data.account.instanceDomain}
 						</label>
+						{#if collagePostMastodon}
+							<fieldset
+								class="fs-meta space-y-1.5 rounded-[var(--fs-radius-md)] border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-[var(--fs-muted)]"
+							>
+								<legend class="px-1 font-medium text-[var(--fs-ink)]">Cross-post mode</legend>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="collage-mastodon-mode"
+										value="boost"
+										bind:group={collageMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Boost FediScrobble post</span>
+										— Boosts your FediScrobble post on Mastodon so followers of both accounts only see
+										it once.
+									</span>
+								</label>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="collage-mastodon-mode"
+										value="native"
+										bind:group={collageMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Post natively to Mastodon</span>
+										— Publishes a separate native post from your Mastodon account with cover art attached.
+									</span>
+								</label>
+							</fieldset>
+						{/if}
 					</div>
 
 					<div class="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
@@ -1232,6 +1354,40 @@
 							/>
 							Cross-post to {data.account.instanceDomain}
 						</label>
+						{#if digestMastodon}
+							<fieldset
+								class="fs-meta space-y-1.5 rounded-[var(--fs-radius-md)] border border-[var(--fs-line)] bg-[var(--fs-surface-raised)] p-3 text-[var(--fs-muted)]"
+							>
+								<legend class="px-1 font-medium text-[var(--fs-ink)]">Cross-post mode</legend>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="digest-mastodon-mode"
+										value="boost"
+										bind:group={digestMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Boost FediScrobble post</span>
+										— Boosts your FediScrobble post on Mastodon so followers of both accounts only see
+										it once.
+									</span>
+								</label>
+								<label class="flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="digest-mastodon-mode"
+										value="native"
+										bind:group={digestMastodonMode}
+										class="mt-0.5 accent-[var(--fs-accent)]"
+									/>
+									<span>
+										<span class="font-medium text-[var(--fs-ink)]">Post natively to Mastodon</span>
+										— Publishes a separate native post from your Mastodon account with cover art attached.
+									</span>
+								</label>
+							</fieldset>
+						{/if}
 						<div class="flex flex-wrap items-end gap-3 pt-1">
 							<label class="flex flex-col gap-1.5 text-[var(--fs-muted)]">
 								<span class="font-medium text-[var(--fs-ink)]">Grid size</span>
@@ -1369,6 +1525,7 @@
 					<img
 						src={`/api/v1/actors/${encodeURIComponent(data.account.username)}/badge.svg`}
 						alt={`Live listening badge for ${data.account.handle}`}
+						height="32"
 						class="h-8"
 					/>
 				</div>

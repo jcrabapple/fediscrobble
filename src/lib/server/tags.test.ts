@@ -189,7 +189,7 @@ describe('personal tags, tag clouds and visibility (PC-3)', () => {
 		expect(publicDetail.total_count).toBe(1);
 		expect(publicDetail.items[0]?.entity_type).toBe('artist');
 
-		// Direct entity view shows public + unlisted to any viewer, never followers to strangers
+		// Community entity tags show public only; owner sees their own unlisted/followers tags
 		const built = buildEntityTagKey({ entityType: 'artist', artist: 'Visibility Artist' })!;
 		const direct = await getEntityPersonalTags({
 			entityType: 'artist',
@@ -198,7 +198,7 @@ describe('personal tags, tag clouds and visibility (PC-3)', () => {
 		});
 		const directNames = direct.userTags.map((t) => t.tag);
 		expect(directNames).toContain('visible-tag');
-		expect(directNames).toContain('unlisted-tag');
+		expect(directNames).not.toContain('unlisted-tag');
 		expect(directNames).not.toContain('followers-tag');
 		expect(direct.viewerTags).toBeNull();
 

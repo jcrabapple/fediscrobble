@@ -14,6 +14,12 @@
 
 <svelte:head>
 	<title>{data.profile.displayName} · Tags · FediScrobble</title>
+	{#if data.profile.username}
+		<link
+			rel="canonical"
+			href={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}/tags`}
+		/>
+	{/if}
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

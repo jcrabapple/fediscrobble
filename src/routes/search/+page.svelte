@@ -37,6 +37,7 @@
 
 <svelte:head>
 	<title>{data.q ? `Search: ${data.q}` : 'Search'} · FediScrobble</title>
+	<meta name="robots" content="noindex, follow" />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">

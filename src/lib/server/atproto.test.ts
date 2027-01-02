@@ -72,7 +72,7 @@ describe('ATProto <-> ActivityPub scrobble bridge (fm.teal.feed.play)', () => {
 			releaseMbid: '22222222-3333-4444-5555-666666666666',
 			recordingMbid: '77777777-8888-9999-aaaa-bbbbbbbbbbbb',
 			source: 'atproto',
-			apActivityUri: 'at://did:plc:test123/fm.teal.feed.play/3ktest'
+			apActivityUri: null
 		});
 	});
 
@@ -359,6 +359,110 @@ describe('ATProto <-> ActivityPub scrobble bridge (fm.teal.feed.play)', () => {
 			const recs = await fetchAtProtoTealPlays('https://pds.example.com', 'did:plc:alpha1', 50);
 			expect(recs).toHaveLength(1);
 			expect(recs[0]?.value.trackName).toBe('Alpha Song');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('skips outbound ATProto updateAtProtoPlayRecord for non-public scrobbles', async () => {
+		const { updateAtProtoPlayRecord } = await import('./atproto');
+		const fetchMock = vi.spyOn(globalThis, 'fetch');
+		try {
+			await updateAtProtoPlayRecord({
+				scrobbleId: 'scrob-priv-1',
+				actorId: 'actor-does-not-matter',
+				trackName: 'Secret Track',
+				artistName: 'Secret Artist',
+				albumName: 'Secret Album',
+				durationMs: 180000,
+				releaseMbid: null,
+				recordingMbid: null,
+				visibility: 'followers',
+				listenedAt: new Date(),
+				atprotoUri: 'at://did:plc:test/fm.teal.feed.play/rkey1'
+			});
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('paginates past out-of-order playedTime and stops early when page is entirely knownUris', async () => {
+		const seenCursors: Array<string | null> = [];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = new URL(
+				typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+			);
+			const collection = url.searchParams.get('collection');
+			const cursor = url.searchParams.get('cursor');
+			if (collection !== TEAL_PLAY_COLLECTION) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ records: [] }), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				);
+			}
+			seenCursors.push(cursor);
+			if (!cursor) {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							records: [
+								{
+									uri: 'at://did:plc:p/fm.teal.feed.play/r1',
+									value: {
+										$type: TEAL_PLAY_COLLECTION,
+										trackName: 'Old Played Time',
+										artists: [{ artistName: 'A' }],
+										playedTime: '2020-01-01T00:00:00Z'
+									}
+								}
+							],
+							cursor: 'c2'
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					)
+				);
+			}
+			if (cursor === 'c2') {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							records: [
+								{
+									uri: 'at://did:plc:p/fm.teal.feed.play/known',
+									value: {
+										$type: TEAL_PLAY_COLLECTION,
+										trackName: 'Known',
+										artists: [{ artistName: 'B' }],
+										playedTime: '2026-01-01T00:00:00Z'
+									}
+								}
+							],
+							cursor: 'c3'
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					)
+				);
+			}
+			return Promise.resolve(
+				new Response(JSON.stringify({ records: [] }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+		});
+
+		try {
+			const recs = await fetchAtProtoTealPlays('https://pds.example.com', 'did:plc:p', 1, {
+				sinceMs: Date.parse('2025-01-01T00:00:00Z'),
+				maxPages: 5,
+				knownUris: new Set(['at://did:plc:p/fm.teal.feed.play/known'])
+			});
+			// Did not break on page 1 despite playedTime < sinceMs; stopped on page 2 (all known)
+			expect(seenCursors).toEqual([null, 'c2']);
+			expect(recs).toHaveLength(2);
 		} finally {
 			fetchMock.mockRestore();
 		}

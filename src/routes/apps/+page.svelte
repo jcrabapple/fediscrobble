@@ -109,6 +109,7 @@
 		content="Scrobble to FediScrobble from Android, Chrome, Firefox, macOS, Linux, Windows, and compatible ListenBrainz, Last.fm, and Plex music players."
 	/>
 	<meta property="og:url" content={`${data.publicOrigin}/apps`} />
+	<link rel="canonical" href={`${data.publicOrigin}/apps`} />
 	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />

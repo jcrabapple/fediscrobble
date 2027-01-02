@@ -276,6 +276,7 @@
 		>
 			<p>FediScrobble · Open music scrobbling across ActivityPub, ListenBrainz, and ATProto.</p>
 			<div class="flex flex-wrap items-center gap-5">
+				<a href={resolve('/tags')} class="hover:text-[var(--fs-ink)]">Tags</a>
 				<a href={resolve('/apps')} class="hover:text-[var(--fs-ink)]">Apps &amp; extensions</a>
 				<a href={resolve('/developers')} class="hover:text-[var(--fs-ink)]">Developers</a>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -->
