@@ -258,6 +258,7 @@
 		content="Federated music scrobbling & live listening club. Track your plays across Mastodon, ListenBrainz, Plex, and Bluesky — zero timeline spam."
 	/>
 	<meta property="og:url" content={`${data.publicOrigin}/`} />
+	<link rel="canonical" href={`${data.publicOrigin}/`} />
 	<meta property="og:image" content={`${data.publicOrigin}/og-card.png`} />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
@@ -393,14 +394,10 @@
 					</div>
 
 					<div class="flex flex-wrap items-center gap-2.5">
-						<a
-							href="https://github.com/jcrabapple/fediscrobble-android"
-							target="_blank"
-							rel="noopener noreferrer"
-							class="fs-btn-ghost"
-						>
-							Android app <span aria-hidden="true">↗</span>
-						</a>
+						<a href={resolve('/apps')} class="fs-btn-ghost">Apps &amp; extensions</a>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -->
+						<a href={`${resolve('/settings')}?tab=bridges`} class="fs-btn-ghost">Streaming sync</a>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
 						<CopyButton
 							text={data.publicOrigin}
 							label="Copy server URL"

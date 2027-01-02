@@ -498,4 +498,69 @@ describe('duplicate scanner and merge-clean workflow', () => {
 		expect(rich.score).toBe(11);
 		expect(rich.artistMbidsCount).toBe(1);
 	});
+
+	it('respects short-track durations, blocks transitive chaining past windowMs, and requires matching track on ISRC', () => {
+		const [guardActor] = db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/dupguard',
+				handle: '@dupguard@fediscrobble.app',
+				displayName: 'Guard User',
+				isLocal: true
+			})
+			.returning({ id: actors.id })
+			.all();
+
+		const base = new Date('2025-12-01T12:00:00Z').getTime();
+		// Legitimate back-to-back repeats of a 30s track (32s apart >= 30s * 0.85 = 25.5s)
+		insertRawScrobble(guardActor.id, {
+			trackName: 'Short Interlude',
+			artistName: 'Guard Band',
+			durationMs: 30_000,
+			listenedAt: new Date(base)
+		});
+		insertRawScrobble(guardActor.id, {
+			trackName: 'Short Interlude',
+			artistName: 'Guard Band',
+			durationMs: 30_000,
+			listenedAt: new Date(base + 32_000)
+		});
+
+		// Transitive chain test (window 120s): 0s, 90s, 180s -> only 0s & 90s cluster (180s - 0s > 120s)
+		const c1 = insertRawScrobble(guardActor.id, {
+			trackName: 'Chain Song',
+			artistName: 'Chain Band',
+			listenedAt: new Date(base + 600_000)
+		});
+		const c2 = insertRawScrobble(guardActor.id, {
+			trackName: 'Chain Song',
+			artistName: 'Chain Band',
+			listenedAt: new Date(base + 690_000)
+		});
+		const c3 = insertRawScrobble(guardActor.id, {
+			trackName: 'Chain Song',
+			artistName: 'Chain Band',
+			listenedAt: new Date(base + 780_000)
+		});
+
+		// Mismatched titles sharing the same bad ISRC must not merge
+		insertRawScrobble(guardActor.id, {
+			trackName: 'Track Alpha',
+			artistName: 'ISRC Band',
+			isrc: 'USZZZ9900001',
+			listenedAt: new Date(base + 1_200_000)
+		});
+		insertRawScrobble(guardActor.id, {
+			trackName: 'Completely Different Beta',
+			artistName: 'ISRC Band',
+			isrc: 'USZZZ9900001',
+			listenedAt: new Date(base + 1_210_000)
+		});
+
+		const scan = scanDuplicateScrobbles(guardActor.id, { windowSeconds: 120 });
+		expect(scan.clusters).toHaveLength(1);
+		const ids = scan.clusters[0].plays.map((p) => p.id).sort();
+		expect(ids).toEqual([c1, c2].sort());
+		expect(ids).not.toContain(c3);
+	});
 });

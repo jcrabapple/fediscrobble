@@ -12,6 +12,7 @@ import {
 	hashScrobbleToken,
 	isInstanceAdmin,
 	normalizeInstanceDomain,
+	resolveOAuthInstanceDomain,
 	sanitizeUsername,
 	syncLocalActorFromMastodon
 } from './auth';
@@ -86,12 +87,18 @@ describe('sanitizeUsername & scrobble tokens', () => {
 	});
 
 	it('redirects externally to Mastodon OAuth authorize URL on POST /auth/login', async () => {
-		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-			new Response(JSON.stringify({ client_id: 'cid_123', client_secret: 'csec_456' }), {
-				status: 200,
-				headers: { 'Content-Type': 'application/json' }
-			})
-		);
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (u.includes('/.well-known/webfinger')) {
+				return Promise.resolve(new Response('not found', { status: 404 }));
+			}
+			return Promise.resolve(
+				new Response(JSON.stringify({ client_id: 'cid_123', client_secret: 'csec_456' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+		});
 
 		try {
 			const form = new FormData();
@@ -165,7 +172,8 @@ describe('sanitizeUsername & scrobble tokens', () => {
 					),
 					cookies: mockCookies
 				} as unknown as Parameters<typeof callbackGet>[0])
-			).rejects.toMatchObject({ status: 403 });
+			).rejects.toMatchObject({ status: 302, location: '/#join' });
+			expect(cookieJar.get(AUTH_ERROR_COOKIE_NAME)).toContain('evil.example');
 		} finally {
 			fetchMock.mockRestore();
 		}
@@ -642,12 +650,18 @@ describe('landing ?/login form action and OAuth callback recovery', () => {
 	});
 
 	it('sets OAuth state cookie and redirects to remote authorize URL for a valid handle', async () => {
-		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-			new Response(JSON.stringify({ client_id: 'landing_cid', client_secret: 'landing_sec' }), {
-				status: 200,
-				headers: { 'Content-Type': 'application/json' }
-			})
-		);
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (u.includes('/.well-known/webfinger')) {
+				return Promise.resolve(new Response('not found', { status: 404 }));
+			}
+			return Promise.resolve(
+				new Response(JSON.stringify({ client_id: 'landing_cid', client_secret: 'landing_sec' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+		});
 		const { jar, setCalls, cookies } = makeMockCookies();
 
 		try {
@@ -820,6 +834,63 @@ describe('landing ?/login form action and OAuth callback recovery', () => {
 			} finally {
 				fetchMock.mockRestore();
 			}
+		}
+	});
+
+	it('includes read:search and drops read:follows in upfront OAUTH_SCOPES and resolves split-domain WebFinger', async () => {
+		expect(OAUTH_SCOPES).toBe('read:accounts read:search write:statuses write:media');
+		expect(OAUTH_SCOPES).not.toContain('read:follows');
+
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+			new Response(
+				JSON.stringify({
+					subject: 'acct:alice@example.org',
+					links: [
+						{
+							rel: 'self',
+							type: 'application/activity+json',
+							href: 'https://social.example.org/users/alice'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/jrd+json' } }
+			)
+		);
+		try {
+			expect(await resolveOAuthInstanceDomain('@alice@example.org')).toBe('social.example.org');
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it('matches Pixelfed single-segment actor URLs in isInstanceAdmin', async () => {
+		const id = crypto.randomUUID();
+		db.insert(actors)
+			.values({
+				id,
+				uri: `https://fediscrobble.app/users/pix_${id}`,
+				handle: `@pix_${id}@fediscrobble.app`,
+				displayName: 'Pix Admin',
+				isLocal: true
+			})
+			.run();
+		db.insert(localAccounts)
+			.values({
+				actorId: id,
+				username: `pix_${id}`,
+				instanceDomain: 'pixelfed.example',
+				mastodonActorUri: 'https://pixelfed.example/pixadmin',
+				accessToken: encryptSecret('tok_pix')
+			})
+			.run();
+
+		const prevHandles = process.env.ADMIN_HANDLES;
+		process.env.ADMIN_HANDLES = '@pixadmin@pixelfed.example';
+		try {
+			expect(await isInstanceAdmin(id, `pix_${id}`, `@pix_${id}@fediscrobble.app`)).toBe(true);
+		} finally {
+			if (prevHandles === undefined) delete process.env.ADMIN_HANDLES;
+			else process.env.ADMIN_HANDLES = prevHandles;
 		}
 	});
 });

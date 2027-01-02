@@ -1,11 +1,30 @@
 import { json } from '@sveltejs/kit';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { releases, scrobbles, trackFeedback } from '#lib/server/db/schema';
 import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
 
 const MAX_LIMIT = 100;
+
+function parseBoundTimestamp(raw: string | null): Date | null {
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	if (/^-?\d{1,13}$/.test(trimmed)) {
+		const num = Number(trimmed);
+		if (!Number.isFinite(num)) return null;
+		const ms = Math.abs(num) < 10_000_000_000 ? num * 1000 : num;
+		const d = new Date(ms);
+		return Number.isNaN(d.getTime()) ? null : d;
+	}
+	const d = new Date(trimmed);
+	return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function escapeLike(input: string): string {
+	return input.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+}
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const auth = await authenticateMobile(request, url);
@@ -18,7 +37,34 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	const rawOffset = Number.parseInt(url.searchParams.get('offset') || '0', 10);
 	const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
 
-	const where = eq(scrobbles.actorId, auth.actor.id);
+	const conditions = [eq(scrobbles.actorId, auth.actor.id)];
+	const maxTs = parseBoundTimestamp(url.searchParams.get('max_ts'));
+	const minTs = parseBoundTimestamp(url.searchParams.get('min_ts'));
+	if (maxTs) {
+		conditions.push(lt(scrobbles.listenedAt, maxTs));
+	}
+	if (minTs) {
+		conditions.push(gte(scrobbles.listenedAt, minTs));
+	}
+
+	const mediaPlayer = (url.searchParams.get('media_player') || '').trim();
+	if (mediaPlayer) {
+		conditions.push(eq(scrobbles.mediaPlayer, mediaPlayer));
+	}
+
+	const q = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 120);
+	if (q) {
+		const pattern = `%${escapeLike(q)}%`;
+		const searchCond = or(
+			sql`lower(${scrobbles.trackName}) LIKE ${pattern} ESCAPE '\\'`,
+			sql`lower(${scrobbles.artistName}) LIKE ${pattern} ESCAPE '\\'`,
+			sql`lower(${scrobbles.albumName}) LIKE ${pattern} ESCAPE '\\'`,
+			sql`lower(coalesce(${scrobbles.albumArtist}, '')) LIKE ${pattern} ESCAPE '\\'`
+		);
+		if (searchCond) conditions.push(searchCond);
+	}
+
+	const where = conditions.length === 1 ? conditions[0] : and(...conditions);
 	const [rows, totalRow] = await Promise.all([
 		db
 			.select({
@@ -27,6 +73,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
 				albumArtist: scrobbles.albumArtist,
+				mediaPlayer: scrobbles.mediaPlayer,
 				durationMs: scrobbles.durationMs,
 				visibility: scrobbles.visibility,
 				source: scrobbles.source,
@@ -78,6 +125,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				artist: r.artistName,
 				album: r.albumName || null,
 				album_artist: r.albumArtist ?? null,
+				media_player: r.mediaPlayer ?? null,
 				duration_ms: r.durationMs ?? null,
 				visibility: r.visibility,
 				source: r.source,

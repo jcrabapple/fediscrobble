@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import { editRules, releases, scrobbles } from './db/schema';
 import {
@@ -8,7 +8,13 @@ import {
 	type BatchWorkerRule,
 	type ReplaceRegexJobItem
 } from './edit-rule-worker';
-import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
+import {
+	isReleaseArtworkEligible,
+	normalizeAlbumKey,
+	normalizeKeyPart,
+	normalizeTrackKey,
+	resolveReleaseArtwork
+} from './metadata';
 
 export type RuleKind = 'exact' | 'regex';
 export type RuleTargetField = 'track' | 'artist' | 'album' | 'album_artist';
@@ -1897,12 +1903,12 @@ function upsertReleaseInTx(
 	tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
 	artistName: string,
 	albumName: string
-): string | null {
+): { id: string; shouldResolveArtwork: boolean } | null {
 	const cleanAlbum = albumName.trim();
 	if (!cleanAlbum) return null;
 	const normalizedKey = normalizeAlbumKey(artistName, cleanAlbum);
 	let existing = tx
-		.select({ id: releases.id })
+		.select()
 		.from(releases)
 		.where(eq(releases.normalizedKey, normalizedKey))
 		.limit(1)
@@ -1918,13 +1924,30 @@ function upsertReleaseInTx(
 			.onConflictDoNothing({ target: releases.normalizedKey })
 			.run();
 		existing = tx
-			.select({ id: releases.id })
+			.select()
 			.from(releases)
 			.where(eq(releases.normalizedKey, normalizedKey))
 			.limit(1)
 			.get();
 	}
-	return existing?.id ?? null;
+	if (!existing) return null;
+	return {
+		id: existing.id,
+		shouldResolveArtwork: !existing.coverUrl && isReleaseArtworkEligible(existing)
+	};
+}
+
+function parseEditRuleCursor(
+	raw: string | null | undefined
+): { listenedAtMs: number; id: string } | null {
+	if (!raw) return null;
+	const trimmed = raw.trim();
+	const sep = trimmed.indexOf(':');
+	if (sep <= 0 || sep === trimmed.length - 1) return null;
+	const ms = Number(trimmed.slice(0, sep));
+	const id = trimmed.slice(sep + 1);
+	if (!Number.isFinite(ms) || !Number.isInteger(ms) || !id) return null;
+	return { listenedAtMs: ms, id };
 }
 
 export interface RetroactiveApplySample {
@@ -1938,14 +1961,18 @@ export async function applyEditRulesRetroactively(params: {
 	ruleId?: string | null;
 	dryRun?: boolean;
 	limit?: number;
+	cursor?: string | null;
 }): Promise<{
 	scanned: number;
 	matched: number;
 	updated: number;
 	samples: RetroactiveApplySample[];
+	nextCursor: string | null;
+	hasMore: boolean;
 }> {
 	const limit = Math.min(MAX_BULK_EDIT_ROWS, Math.max(1, Math.floor(params.limit ?? 2000)));
 	const dryRun = params.dryRun !== false;
+	const parsedCursor = parseEditRuleCursor(params.cursor);
 
 	let rulesToRun: EditRuleDto[];
 	if (params.ruleId) {
@@ -1961,22 +1988,55 @@ export async function applyEditRulesRetroactively(params: {
 		rulesToRun = getEnabledEditRulesForActor(params.actorId);
 	}
 
-	const rows = db
+	const whereClause = parsedCursor
+		? and(
+				eq(scrobbles.actorId, params.actorId),
+				or(
+					lt(scrobbles.listenedAt, new Date(parsedCursor.listenedAtMs)),
+					and(
+						eq(scrobbles.listenedAt, new Date(parsedCursor.listenedAtMs)),
+						lt(scrobbles.id, parsedCursor.id)
+					)
+				)
+			)
+		: eq(scrobbles.actorId, params.actorId);
+
+	const fetchedRows = db
 		.select({
 			id: scrobbles.id,
 			artistName: scrobbles.artistName,
 			trackName: scrobbles.trackName,
 			albumName: scrobbles.albumName,
-			albumArtist: scrobbles.albumArtist
+			albumArtist: scrobbles.albumArtist,
+			normalizedArtistKey: scrobbles.normalizedArtistKey,
+			normalizedTrackKey: scrobbles.normalizedTrackKey,
+			releaseId: scrobbles.releaseId,
+			recordingMbid: scrobbles.recordingMbid,
+			trackMbId: scrobbles.trackMbId,
+			artistMbidsJson: scrobbles.artistMbidsJson,
+			isrc: scrobbles.isrc,
+			originUrl: scrobbles.originUrl,
+			mediaPlayer: scrobbles.mediaPlayer,
+			durationMs: scrobbles.durationMs,
+			visibility: scrobbles.visibility,
+			listenedAt: scrobbles.listenedAt,
+			apActivityUri: scrobbles.apActivityUri,
+			atprotoUri: scrobbles.atprotoUri,
+			atprotoAlphaUri: scrobbles.atprotoAlphaUri
 		})
 		.from(scrobbles)
-		.where(eq(scrobbles.actorId, params.actorId))
-		.orderBy(desc(scrobbles.listenedAt))
-		.limit(limit)
+		.where(whereClause)
+		.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
+		.limit(limit + 1)
 		.all();
 
+	const hasMore = fetchedRows.length > limit;
+	const rows = hasMore ? fetchedRows.slice(0, limit) : fetchedRows;
+	const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
+	const nextCursor = hasMore && lastRow ? `${lastRow.listenedAt.getTime()}:${lastRow.id}` : null;
+
 	const matches: Array<{
-		id: string;
+		row: (typeof rows)[number];
 		before: RuleSampleFields;
 		after: RuleSampleFields;
 		ruleIds: string[];
@@ -1996,7 +2056,7 @@ export async function applyEditRulesRetroactively(params: {
 		const outcome = evaluations[i];
 		if (outcome.matched) {
 			matches.push({
-				id: rows[i].id,
+				row: rows[i],
 				before: outcome.before,
 				after: outcome.after,
 				ruleIds: outcome.appliedRuleIds
@@ -2006,15 +2066,31 @@ export async function applyEditRulesRetroactively(params: {
 
 	let updated = 0;
 	if (!dryRun && matches.length > 0) {
+		const { dispatchEditSyncHooks, migrateActorEntityReferencesInTx, parseStoredArtistMbids } =
+			await import('./scrobble');
+		type ScrobbleVisibility = import('./scrobble').ScrobbleVisibility;
+		type FederatedScrobblePayload = import('./scrobble').FederatedScrobblePayload;
+		type EntityReferenceChange = import('./scrobble').EntityReferenceChange;
+
 		const now = new Date();
 		const ruleCounts = new Map<string, number>();
+		const artworkIds = new Set<string>();
+		const syncPayloads: FederatedScrobblePayload[] = [];
+		const entityChanges: EntityReferenceChange[] = [];
 
 		db.transaction(
 			(tx) => {
 				for (const m of matches) {
-					const releaseId = m.after.album
-						? upsertReleaseInTx(tx, m.after.artist, m.after.album)
+					const releaseArtist = m.after.album_artist.trim() || m.after.artist;
+					const releaseRes = m.after.album
+						? upsertReleaseInTx(tx, releaseArtist, m.after.album)
 						: null;
+					const releaseId = releaseRes?.id ?? null;
+					if (releaseRes?.shouldResolveArtwork) {
+						artworkIds.add(releaseRes.id);
+					}
+					const nextArtistKey = normalizeKeyPart(m.after.artist);
+					const nextTrackKey = normalizeTrackKey(m.after.artist, m.after.track);
 					const res = tx
 						.update(scrobbles)
 						.set({
@@ -2022,17 +2098,70 @@ export async function applyEditRulesRetroactively(params: {
 							trackName: m.after.track,
 							albumName: m.after.album,
 							albumArtist: m.after.album_artist || null,
-							normalizedArtistKey: normalizeKeyPart(m.after.artist),
-							normalizedTrackKey: normalizeTrackKey(m.after.artist, m.after.track),
+							normalizedArtistKey: nextArtistKey,
+							normalizedTrackKey: nextTrackKey,
 							releaseId,
 							updatedAt: now
 						})
-						.where(and(eq(scrobbles.id, m.id), eq(scrobbles.actorId, params.actorId)))
+						.where(and(eq(scrobbles.id, m.row.id), eq(scrobbles.actorId, params.actorId)))
 						.run();
 					updated += res.changes;
+					const oldAlbumArtist = m.row.albumArtist?.trim() || m.row.artistName;
+					entityChanges.push({
+						oldArtistKey: m.row.normalizedArtistKey || normalizeKeyPart(m.row.artistName),
+						oldTrackKey: m.row.normalizedTrackKey,
+						oldAlbumKey: m.row.albumName
+							? normalizeAlbumKey(oldAlbumArtist, m.row.albumName)
+							: null,
+						oldReleaseId: m.row.releaseId ?? null,
+						newArtistName: m.after.artist,
+						newTrackName: m.after.track,
+						newAlbumName: m.after.album,
+						newArtistKey: nextArtistKey,
+						newTrackKey: nextTrackKey,
+						newAlbumKey: m.after.album ? normalizeAlbumKey(releaseArtist, m.after.album) : null,
+						newReleaseId: releaseId
+					});
+					if (
+						syncPayloads.length < 50 &&
+						(m.row.apActivityUri || m.row.atprotoUri || m.row.atprotoAlphaUri)
+					) {
+						const relMbid = releaseId
+							? (tx
+									.select({ mbid: releases.mbid })
+									.from(releases)
+									.where(eq(releases.id, releaseId))
+									.limit(1)
+									.get()?.mbid ?? null)
+							: null;
+						syncPayloads.push({
+							scrobbleId: m.row.id,
+							actorId: params.actorId,
+							trackName: m.after.track,
+							artistName: m.after.artist,
+							albumName: m.after.album,
+							albumArtist: m.after.album_artist || null,
+							durationMs: m.row.durationMs ?? null,
+							releaseMbid: relMbid,
+							recordingMbid: m.row.recordingMbid ?? null,
+							trackMbId: m.row.trackMbId ?? null,
+							artistMbids: parseStoredArtistMbids(m.row.artistMbidsJson),
+							isrc: m.row.isrc ?? null,
+							originUrl: m.row.originUrl ?? null,
+							mediaPlayer: m.row.mediaPlayer ?? null,
+							visibility: (m.row.visibility as ScrobbleVisibility) || 'public',
+							listenedAt: m.row.listenedAt,
+							apActivityUri: m.row.apActivityUri,
+							atprotoUri: m.row.atprotoUri,
+							atprotoAlphaUri: m.row.atprotoAlphaUri
+						});
+					}
 					for (const rid of m.ruleIds) {
 						ruleCounts.set(rid, (ruleCounts.get(rid) ?? 0) + 1);
 					}
+				}
+				if (entityChanges.length > 0) {
+					migrateActorEntityReferencesInTx(tx, params.actorId, entityChanges);
 				}
 				for (const [rid, count] of ruleCounts.entries()) {
 					tx.update(editRules)
@@ -2046,6 +2175,13 @@ export async function applyEditRulesRetroactively(params: {
 			},
 			{ behavior: 'immediate' }
 		);
+
+		for (const relId of artworkIds) {
+			void resolveReleaseArtwork(relId);
+		}
+		for (const payload of syncPayloads) {
+			dispatchEditSyncHooks(payload);
+		}
 	}
 
 	return {
@@ -2053,9 +2189,11 @@ export async function applyEditRulesRetroactively(params: {
 		matched: matches.length,
 		updated,
 		samples: matches.slice(0, 12).map((m) => ({
-			id: m.id,
+			id: m.row.id,
 			before: m.before,
 			after: m.after
-		}))
+		})),
+		nextCursor,
+		hasMore
 	};
 }

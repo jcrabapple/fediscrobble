@@ -300,7 +300,16 @@ export async function discoverAtProtoOAuthServer(
 		token_endpoint?: unknown;
 		pushed_authorization_request_endpoint?: unknown;
 		revocation_endpoint?: unknown;
+		scopes_supported?: unknown;
 	}>(asRes);
+
+	if (
+		Array.isArray(asData?.scopes_supported) &&
+		asData.scopes_supported.length > 0 &&
+		!asData.scopes_supported.includes('atproto')
+	) {
+		throw new Error('Authorization server does not advertise support for the atproto scope');
+	}
 
 	const metaIssuer =
 		typeof asData?.issuer === 'string' ? asData.issuer.trim().replace(/\/+$/, '') : '';

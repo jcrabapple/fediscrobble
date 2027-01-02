@@ -22,6 +22,7 @@ interface RecordingFeedbackBody {
 		additional_info?: {
 			duration_ms?: number | null;
 			release_mbid?: string | null;
+			fediscrobble_visibility?: 'public' | 'unlisted' | 'followers' | null;
 		} | null;
 	} | null;
 }

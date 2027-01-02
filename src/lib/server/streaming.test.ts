@@ -1202,4 +1202,63 @@ describe('Streaming pollers: concurrency coalescing', () => {
 		expect(body.errors[0].provider).toBe('lastfm');
 		expect(body.errors[0].message).toBeTruthy();
 	});
+
+	it('walks oldest-first 10-page chunks for Last.fm incremental outages >2000 plays', async () => {
+		const initialWatermark = new Date('2025-12-10T00:00:00Z');
+		await db.insert(mirrors).values({
+			actorId: actorAId,
+			provider: 'lastfm',
+			handle: 'outage_user',
+			credentialsEnc: encryptStreamingCredentials({
+				provider: 'lastfm',
+				username: 'outage_user',
+				apiKey: 'lfm_outage_key'
+			}),
+			watermarkAt: initialWatermark,
+			enabled: true,
+			syncInbound: true
+		});
+
+		const requestedPages: number[] = [];
+		const baseSec = Math.floor(Date.parse('2025-12-11T00:00:00Z') / 1000);
+		vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const url = new URL(
+				typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+			);
+			const page = Number(url.searchParams.get('page') ?? '1');
+			const limit = Number(url.searchParams.get('limit') ?? '50');
+			expect(limit).toBe(200);
+			requestedPages.push(page);
+			// Simulate 12 total pages (>2,000 plays): poll must fetch page 1, then 12 down to 3 (10 oldest pages)
+			const uts = baseSec + (13 - page) * 300;
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						recenttracks: {
+							track: [
+								{
+									name: `Outage Track p${page}`,
+									artist: { '#text': 'Outage Band' },
+									album: { '#text': 'Outage LP' },
+									date: { uts: String(uts) }
+								}
+							],
+							'@attr': { totalPages: '12', total: '2400', page: String(page) }
+						}
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+		});
+
+		const res = await syncActorStreamingMirror(actorAId, 'lastfm');
+		expect(requestedPages).toEqual([1, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+		expect(res.fetched).toBe(10);
+		const [after] = await db
+			.select()
+			.from(mirrors)
+			.where(and(eq(mirrors.actorId, actorAId), eq(mirrors.provider, 'lastfm')));
+		// Watermark advances only to page 3's timestamp (never skipping pages 2 or 1)
+		expect(after?.watermarkAt?.getTime()).toBe((baseSec + (13 - 3) * 300) * 1000);
+	});
 });

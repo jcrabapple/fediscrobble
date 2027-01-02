@@ -161,7 +161,7 @@ export async function getGlobalDiscovery(rawPeriod: LeaderboardPeriod = 'week') 
 		})
 		.from(scrobbles)
 		.where(periodClause)
-		.groupBy(scrobbles.artistName)
+		.groupBy(scrobbles.normalizedArtistKey)
 		.orderBy(desc(sql`count(*)`))
 		.limit(10);
 

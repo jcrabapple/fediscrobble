@@ -1,11 +1,11 @@
 import { PRIVATE_NO_STORE } from './mobile';
 import {
 	exportActivityStreamsArchive,
-	exportCsvArchive,
-	exportJsonlArchive,
-	exportLastFmCsvArchive,
 	exportListenBrainzArchive,
-	exportPortableTakeoutArchive
+	exportPortableTakeoutArchive,
+	streamCsvArchive,
+	streamJsonlArchive,
+	streamLastFmCsvArchive
 } from './portability';
 
 export interface ExportArchiveOptions {
@@ -58,8 +58,7 @@ export async function handleExportArchive({
 	}
 
 	if (format === 'lastfm-csv') {
-		const csv = await exportLastFmCsvArchive(actorId);
-		return new Response(csv, {
+		return new Response(streamLastFmCsvArchive(actorId), {
 			status: 200,
 			headers: {
 				...PRIVATE_NO_STORE,
@@ -70,8 +69,7 @@ export async function handleExportArchive({
 	}
 
 	if (format === 'csv') {
-		const csv = await exportCsvArchive(actorId);
-		return new Response(csv, {
+		return new Response(streamCsvArchive(actorId), {
 			status: 200,
 			headers: {
 				...PRIVATE_NO_STORE,
@@ -82,8 +80,7 @@ export async function handleExportArchive({
 	}
 
 	if (format === 'jsonl') {
-		const jsonl = await exportJsonlArchive(actorId);
-		return new Response(jsonl, {
+		return new Response(streamJsonlArchive(actorId), {
 			status: 200,
 			headers: {
 				...PRIVATE_NO_STORE,

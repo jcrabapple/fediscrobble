@@ -2,7 +2,7 @@ import { error } from '@sveltejs/kit';
 import { and, eq, gte } from 'drizzle-orm';
 import { db } from './db';
 import { nowPlaying, releases, scrobbles } from './db/schema';
-import { shareSpinToFediverse } from './federation';
+import { shareSpinToFediverse, type MastodonCrossPostMode } from './federation';
 
 export interface ShareAccountSpinParams {
 	actorId: string;
@@ -13,13 +13,14 @@ export interface ShareAccountSpinParams {
 	useNowPlaying?: boolean;
 	comment?: string;
 	postToMastodon?: boolean;
+	mastodonMode?: MastodonCrossPostMode;
 	fallbackNowPlayingReleaseCover?: boolean;
 	missingTargetMessage: string;
 }
 
 export async function shareAccountSpin(
 	params: ShareAccountSpinParams
-): Promise<{ noteUri: string; mastodonUrl: string | null }> {
+): Promise<{ noteUri: string; mastodonUrl: string | null; mastodonWarning: string | null }> {
 	let trackName = '';
 	let artistName = '';
 	let albumName = '';
@@ -96,6 +97,7 @@ export async function shareAccountSpin(
 		albumName,
 		coverUrl,
 		comment: params.comment,
-		postToMastodon: Boolean(params.postToMastodon)
+		postToMastodon: Boolean(params.postToMastodon),
+		mastodonMode: params.mastodonMode
 	});
 }

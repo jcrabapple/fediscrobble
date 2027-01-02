@@ -18,6 +18,12 @@
 
 <svelte:head>
 	<title>{data.listen.track} — {data.listen.artist} · FediScrobble</title>
+	{#if data.listen.actor.username}
+		<link
+			rel="canonical"
+			href={`${data.publicOrigin}/users/${encodeURIComponent(data.listen.actor.username)}/listens/${encodeURIComponent(data.listen.id)}`}
+		/>
+	{/if}
 	<meta
 		name="description"
 		content={`${data.listen.actor.display_name} listened to ${data.listen.track} by ${data.listen.artist} on FediScrobble.`}

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { and, eq, gte, inArray, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db';
 import { nowPlaying, releases, scrobbles } from '#lib/server/db/schema';
@@ -20,6 +20,8 @@ const MAX_BATCH_TIMESTAMPS = 50;
 const MAX_CANDIDATE_SCROBBLES = 1000;
 const MIN_QUERY_EPOCH_MS = Date.UTC(1990, 0, 1);
 const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+const MAX_TRACK_SPAN_MS = 2 * 60 * 60 * 1000;
+const COMPLETION_TIMESTAMP_SOURCES = new Set(['spotify', 'plex']);
 
 function isTimestampInAllowedRange(date: Date): boolean {
 	const ms = date.getTime();
@@ -55,6 +57,8 @@ function clampWindowSeconds(raw: string | number | null | undefined): number {
 
 async function resolveMatchesForTimestamps(
 	actorId: string,
+	username: string | null,
+	origin: string,
 	timestamps: Array<{ raw: string; date: Date }>,
 	windowSec: number
 ): Promise<Map<string, ListeningAtMatch>> {
@@ -67,13 +71,12 @@ async function resolveMatchesForTimestamps(
 
 	let hasRecentQuery = false;
 
-	const maxTrackSpanMs = 30 * 60 * 1000;
 	const rawIntervals: Array<{ startMs: number; endMs: number }> = [];
 	for (const { date } of timestamps) {
 		const ms = date.getTime();
 		rawIntervals.push({
-			startMs: ms - windowMs - maxTrackSpanMs,
-			endMs: ms + windowMs
+			startMs: ms - windowMs - MAX_TRACK_SPAN_MS,
+			endMs: ms + windowMs + MAX_TRACK_SPAN_MS
 		});
 		if (Math.abs(nowMs - ms) <= windowMs) {
 			hasRecentQuery = true;
@@ -88,6 +91,8 @@ async function resolveMatchesForTimestamps(
 	const [candidateScrobbles, currentNowPlaying] = await Promise.all([
 		db
 			.select({
+				id: scrobbles.id,
+				source: scrobbles.source,
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
@@ -104,6 +109,7 @@ async function resolveMatchesForTimestamps(
 					timeWindowPredicates.length === 1 ? timeWindowPredicates[0] : or(...timeWindowPredicates)
 				)
 			)
+			.orderBy(desc(scrobbles.listenedAt))
 			.limit(MAX_CANDIDATE_SCROBBLES),
 		hasRecentQuery
 			? db
@@ -136,12 +142,14 @@ async function resolveMatchesForTimestamps(
 		let bestDeltaMs = Infinity;
 
 		for (const row of candidateScrobbles) {
-			const startMs = row.listenedAt.getTime();
+			const rowMs = row.listenedAt.getTime();
 			const trackSpanMs =
 				typeof row.durationMs === 'number' && row.durationMs > 0
-					? Math.min(row.durationMs, maxTrackSpanMs)
+					? Math.min(row.durationMs, MAX_TRACK_SPAN_MS)
 					: 0;
-			const endMs = startMs + trackSpanMs;
+			const isCompletionSource = COMPLETION_TIMESTAMP_SOURCES.has(row.source);
+			const startMs = isCompletionSource ? rowMs - trackSpanMs : rowMs;
+			const endMs = isCompletionSource ? rowMs : rowMs + trackSpanMs;
 			const delta =
 				targetMs >= startMs && targetMs <= endMs
 					? 0
@@ -170,9 +178,13 @@ async function resolveMatchesForTimestamps(
 				album: currentNowPlaying.albumName,
 				cover_url: currentNowPlaying.coverUrl ?? currentNowPlaying.releaseCoverUrl ?? null,
 				listened_at: null,
-				delta_seconds: Math.round(Math.abs(nowMs - targetMs) / 1000)
+				delta_seconds: Math.round(Math.abs(nowMs - targetMs) / 1000),
+				listen_url: null
 			});
 		} else if (best) {
+			const listenUrl = username
+				? `${origin}/users/${encodeURIComponent(username)}/listens/${encodeURIComponent(best.id)}`
+				: null;
 			results.set(raw, {
 				matched: true,
 				live: false,
@@ -182,7 +194,8 @@ async function resolveMatchesForTimestamps(
 				album: best.albumName,
 				cover_url: best.coverUrl,
 				listened_at: best.listenedAt.toISOString(),
-				delta_seconds: Math.round(bestDeltaMs / 1000)
+				delta_seconds: Math.round(bestDeltaMs / 1000),
+				listen_url: listenUrl
 			});
 		} else {
 			results.set(raw, {
@@ -194,7 +207,8 @@ async function resolveMatchesForTimestamps(
 				album: null,
 				cover_url: null,
 				listened_at: null,
-				delta_seconds: null
+				delta_seconds: null,
+				listen_url: null
 			});
 		}
 	}
@@ -254,7 +268,13 @@ export const GET: RequestHandler = async ({ params, url }) => {
 		parsedList.push({ raw, date });
 	}
 
-	const matches = await resolveMatchesForTimestamps(resolved.actor.id, parsedList, windowSec);
+	const matches = await resolveMatchesForTimestamps(
+		resolved.actor.id,
+		resolved.username,
+		origin,
+		parsedList,
+		windowSec
+	);
 	const historicalCutoffMs = (windowSec + 120) * 1000;
 	const isHistorical = parsedList.every((p) => Date.now() - p.date.getTime() > historicalCutoffMs);
 	const cacheControl = isHistorical ? 'public, max-age=3600' : 'public, max-age=30';
@@ -342,7 +362,13 @@ export const POST: RequestHandler = async ({ params, request, url }) => {
 	const origin = getPublicOrigin(url.origin);
 	const profileUrl = resolvePublicProfileWebUrl(resolved.actor, resolved.username, origin);
 
-	const matches = await resolveMatchesForTimestamps(resolved.actor.id, parsedList, windowSec);
+	const matches = await resolveMatchesForTimestamps(
+		resolved.actor.id,
+		resolved.username,
+		origin,
+		parsedList,
+		windowSec
+	);
 	const historicalCutoffMs = (windowSec + 120) * 1000;
 	const isHistorical = parsedList.every((p) => Date.now() - p.date.getTime() > historicalCutoffMs);
 	const cacheControl = isHistorical ? 'public, max-age=3600' : 'public, max-age=30';

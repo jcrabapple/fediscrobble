@@ -9,6 +9,7 @@ import {
 } from './audioscrobbler';
 import { getActorLikes, recordLbFeedback } from './listenbrainz';
 import { getProfileChartPage } from './scrobble';
+import { isAcceptedFollower } from './social';
 import {
 	addActorEntityTags,
 	buildEntityTagKey,
@@ -146,11 +147,17 @@ export async function handleAudioscrobblerExtended(
 		const target = await resolveLfmUser(params);
 		if (!target) return lfmErrorResponse(6, 'User not found', asJson, 404);
 		const session = await resolveSessionActor(params);
-		const isSelf = Boolean(session && session.actor.id === target.actor.id);
+		const canViewFollowersOnly = Boolean(
+			session &&
+			(session.actor.id === target.actor.id ||
+				(await isAcceptedFollower(session.actor.id, target.actor.id)))
+		);
 		const limit = parsePositiveInt(params.get('limit'), 50, 200);
 		const page = parsePositiveInt(params.get('page'), 1, 100000);
 
-		const visibilities = isSelf ? ['public', 'unlisted', 'followers'] : ['public', 'unlisted'];
+		const visibilities = canViewFollowersOnly
+			? ['public', 'unlisted', 'followers']
+			: ['public', 'unlisted'];
 		const conditions = [
 			eq(scrobbles.actorId, target.actor.id),
 			inArray(scrobbles.visibility, visibilities)
@@ -236,13 +243,17 @@ export async function handleAudioscrobblerExtended(
 		const target = await resolveLfmUser(params);
 		if (!target) return lfmErrorResponse(6, 'User not found', asJson, 404);
 		const session = await resolveSessionActor(params);
-		const isSelf = Boolean(session && session.actor.id === target.actor.id);
+		const canViewFollowersOnly = Boolean(
+			session &&
+			(session.actor.id === target.actor.id ||
+				(await isAcceptedFollower(session.actor.id, target.actor.id)))
+		);
 		const limit = parsePositiveInt(params.get('limit'), 50, 200);
 		const page = parsePositiveInt(params.get('page'), 1, 100000);
 		const likes = await getActorLikes(target.actor.id, {
 			limit: 1000,
 			offset: 0,
-			includeFollowersOnly: isSelf
+			includeFollowersOnly: canViewFollowersOnly
 		});
 		const { slice, total, totalPages, page: safePage } = paginate(likes.items, page, limit);
 
@@ -289,7 +300,11 @@ export async function handleAudioscrobblerExtended(
 		const target = await resolveLfmUser(params);
 		if (!target) return lfmErrorResponse(6, 'User not found', asJson, 404);
 		const session = await resolveSessionActor(params);
-		const isSelf = Boolean(session && session.actor.id === target.actor.id);
+		const canViewFollowersOnly = Boolean(
+			session &&
+			(session.actor.id === target.actor.id ||
+				(await isAcceptedFollower(session.actor.id, target.actor.id)))
+		);
 		const period = parseLfmPeriod(params.get('period'));
 		const limit = parsePositiveInt(params.get('limit'), 50, 200);
 		const page = parsePositiveInt(params.get('page'), 1, 100000);
@@ -305,7 +320,7 @@ export async function handleAudioscrobblerExtended(
 			period,
 			page,
 			pageSize: limit,
-			includeFollowersOnly: isSelf
+			includeFollowersOnly: canViewFollowersOnly
 		});
 
 		const attr = {
@@ -388,20 +403,34 @@ export async function handleAudioscrobblerExtended(
 	if (method === 'user.getfriends') {
 		const target = await resolveLfmUser(params);
 		if (!target) return lfmErrorResponse(6, 'User not found', asJson, 404);
+		const session = await resolveSessionActor(params);
+		const isSelfOrFollower = Boolean(
+			session &&
+			(session.actor.id === target.actor.id ||
+				(await isAcceptedFollower(session.actor.id, target.actor.id)))
+		);
+		const isLocked =
+			Boolean(target.account.requireFollowApproval) ||
+			target.account.defaultVisibility === 'followers';
 		const limit = parsePositiveInt(params.get('limit'), 50, 200);
 		const page = parsePositiveInt(params.get('page'), 1, 100000);
-		const rows = await db
-			.select({
-				handle: actors.handle,
-				displayName: actors.displayName,
-				uri: actors.uri,
-				username: localAccounts.username
-			})
-			.from(apFollows)
-			.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
-			.leftJoin(localAccounts, eq(localAccounts.actorId, actors.id))
-			.where(and(eq(apFollows.followerActorId, target.actor.id), eq(apFollows.state, 'accepted')))
-			.orderBy(asc(apFollows.createdAt));
+		const rows =
+			isLocked && !isSelfOrFollower
+				? []
+				: await db
+						.select({
+							handle: actors.handle,
+							displayName: actors.displayName,
+							uri: actors.uri,
+							username: localAccounts.username
+						})
+						.from(apFollows)
+						.innerJoin(actors, eq(apFollows.targetActorId, actors.id))
+						.leftJoin(localAccounts, eq(localAccounts.actorId, actors.id))
+						.where(
+							and(eq(apFollows.followerActorId, target.actor.id), eq(apFollows.state, 'accepted'))
+						)
+						.orderBy(asc(apFollows.createdAt));
 		const { slice, total, totalPages, page: safePage } = paginate(rows, page, limit);
 		if (asJson) {
 			return lfmJson({

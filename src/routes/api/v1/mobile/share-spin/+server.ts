@@ -16,7 +16,13 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		use_now_playing?: boolean;
 		comment?: string;
 		post_to_mastodon?: boolean;
+		mastodon_mode?: string;
 	} | null;
+
+	const mastodonMode =
+		body?.mastodon_mode === 'boost' || body?.mastodon_mode === 'native'
+			? body.mastodon_mode
+			: undefined;
 
 	try {
 		const result = await shareAccountSpin({
@@ -28,6 +34,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			useNowPlaying: body?.use_now_playing,
 			comment: typeof body?.comment === 'string' ? body.comment : undefined,
 			postToMastodon: Boolean(body?.post_to_mastodon),
+			mastodonMode,
 			fallbackNowPlayingReleaseCover: true,
 			missingTargetMessage: 'Provide scrobble_id or use_now_playing'
 		});

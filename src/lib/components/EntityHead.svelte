@@ -14,6 +14,9 @@
 <svelte:head>
 	<title>{title}</title>
 	<meta name="description" content={description} />
+	{#if canonicalUrl}
+		<link rel="canonical" href={canonicalUrl} />
+	{/if}
 	<meta property="og:type" content={ogType} />
 	<meta property="og:title" content={title} />
 	<meta property="og:description" content={ogDescription} />

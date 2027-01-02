@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import {
 	actors,
@@ -13,7 +13,13 @@ import {
 	userTags
 } from './db/schema';
 import { getPublicOrigin } from './federation';
-import { recordScrobblesBatch, type ScrobbleInput, type ScrobbleVisibility } from './scrobble';
+import { parseAccountPrefs } from './scheduler';
+import {
+	recordScrobblesBatch,
+	type ArtistMbidCredit,
+	type ScrobbleInput,
+	type ScrobbleVisibility
+} from './scrobble';
 import { assertPublicHttpUrl, readBoundedJson, readBoundedText, safePublicFetch } from './url';
 import { parseCsvRows, parseImportTimestamp, parseLastFmCsvDetailed } from '#lib/import-parsers';
 
@@ -242,6 +248,12 @@ export async function importLastFmEntries(
 	visibility: ScrobbleVisibility = 'public',
 	options?: { singleTransaction?: boolean }
 ): Promise<{ parsed: number; imported: number; duplicates: number }> {
+	const [acct] = await db
+		.select({ prefsJson: localAccounts.prefsJson })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1);
+	const applyRulesOnImport = parseAccountPrefs(acct?.prefsJson).applyEditRulesOnImport;
 	const batch = await recordScrobblesBatch(
 		actorId,
 		entries.map((entry) => ({
@@ -258,7 +270,8 @@ export async function importLastFmEntries(
 		})),
 		{
 			...(options?.singleTransaction ? { chunkSize: Math.max(1, entries.length) } : {}),
-			skipArtworkLookup: true
+			skipArtworkLookup: true,
+			skipEditRules: !applyRulesOnImport
 		}
 	);
 
@@ -273,10 +286,17 @@ export interface IncomingBatchListen {
 	artistName?: unknown;
 	trackName?: unknown;
 	albumName?: unknown;
+	albumArtist?: unknown;
 	listenedAt?: unknown;
 	durationMs?: unknown;
 	releaseMbid?: unknown;
 	recordingMbid?: unknown;
+	trackMbId?: unknown;
+	artistMbids?: unknown;
+	isrc?: unknown;
+	originUrl?: unknown;
+	mediaPlayer?: unknown;
+	visibility?: unknown;
 }
 
 export interface BatchImportResult {
@@ -361,17 +381,66 @@ export async function importNormalizedBatch(
 			typeof item.recordingMbid === 'string' && item.recordingMbid.trim()
 				? item.recordingMbid.trim()
 				: null;
+		const albumArtist =
+			typeof item.albumArtist === 'string' && item.albumArtist.trim()
+				? item.albumArtist.trim().slice(0, 300)
+				: null;
+		const trackMbId =
+			typeof item.trackMbId === 'string' && item.trackMbId.trim() ? item.trackMbId.trim() : null;
+		const isrc = typeof item.isrc === 'string' && item.isrc.trim() ? item.isrc.trim() : null;
+		const originUrl =
+			typeof item.originUrl === 'string' && item.originUrl.trim() ? item.originUrl.trim() : null;
+		const mediaPlayer =
+			typeof item.mediaPlayer === 'string' && item.mediaPlayer.trim()
+				? item.mediaPlayer.trim().slice(0, 120)
+				: null;
+		let artistMbids: ArtistMbidCredit[] | null = null;
+		if (Array.isArray(item.artistMbids)) {
+			const clean: ArtistMbidCredit[] = [];
+			for (const entry of item.artistMbids.slice(0, 20)) {
+				if (typeof entry === 'string' && entry.trim()) {
+					clean.push({
+						name: clean.length === 0 ? artistName : `Artist ${clean.length + 1}`,
+						mbid: entry.trim()
+					});
+				} else if (
+					entry &&
+					typeof entry === 'object' &&
+					typeof (entry as { name?: unknown }).name === 'string' &&
+					(entry as { name: string }).name.trim()
+				) {
+					const rawMbid = (entry as { mbid?: unknown }).mbid;
+					clean.push({
+						name: (entry as { name: string }).name.trim(),
+						mbid: typeof rawMbid === 'string' && rawMbid.trim() ? rawMbid.trim() : null
+					});
+				}
+			}
+			if (clean.length > 0) artistMbids = clean;
+		}
+		const itemVisibility: ScrobbleVisibility =
+			item.visibility === 'public' ||
+			item.visibility === 'unlisted' ||
+			item.visibility === 'followers'
+				? item.visibility
+				: visibility;
 
 		validInputs.push({
 			artistName,
 			trackName,
 			albumName,
+			...(albumArtist ? { albumArtist } : {}),
 			listenedAt,
 			durationMs,
 			releaseMbid,
 			recordingMbid,
+			...(trackMbId ? { trackMbId } : {}),
+			...(artistMbids ? { artistMbids } : {}),
+			...(isrc ? { isrc } : {}),
+			...(originUrl ? { originUrl } : {}),
+			...(mediaPlayer ? { mediaPlayer } : {}),
 			source,
-			visibility,
+			visibility: itemVisibility,
 			skipFederation: true,
 			skipStream: true
 		});
@@ -387,9 +456,17 @@ export async function importNormalizedBatch(
 		};
 	}
 
+	const [acct] = await db
+		.select({ prefsJson: localAccounts.prefsJson })
+		.from(localAccounts)
+		.where(eq(localAccounts.actorId, actorId))
+		.limit(1);
+	const applyRulesOnImport = parseAccountPrefs(acct?.prefsJson).applyEditRulesOnImport;
+
 	const batch = await recordScrobblesBatch(actorId, validInputs, {
 		chunkSize: validInputs.length,
-		skipArtworkLookup: true
+		skipArtworkLookup: true,
+		skipEditRules: !applyRulesOnImport
 	});
 
 	return {
@@ -599,20 +676,145 @@ export async function exportLastFmCsvArchive(actorId: string): Promise<string> {
 
 	const lines: string[] = [LASTFM_CSV_HEADER_COLUMNS.join(',')];
 	for (const { scrobble } of rows) {
-		const isoUtc = scrobble.listenedAt.toISOString().replace(/\.\d{3}Z$/, 'Z');
-		const durationSeconds =
-			scrobble.durationMs && scrobble.durationMs > 0 ? Math.round(scrobble.durationMs / 1000) : '';
-		const cells: unknown[] = [
-			scrobble.artistName,
-			scrobble.albumName,
-			scrobble.trackName,
-			isoUtc,
-			scrobble.albumArtist ?? '',
-			durationSeconds
-		];
-		lines.push(cells.map((c) => csvEscapeCell(c)).join(','));
+		lines.push(formatLastFmCsvRow(scrobble));
 	}
 	return lines.join('\r\n');
+}
+
+const EXPORT_STREAM_BATCH_SIZE = 500;
+
+function formatCsvRow(scrobble: typeof scrobbles.$inferSelect, mbid: string | null): string {
+	const meta = buildListenMetadata(scrobble, mbid);
+	const cells: unknown[] = [
+		Math.floor(scrobble.listenedAt.getTime() / 1000),
+		scrobble.listenedAt.toISOString(),
+		scrobble.artistName,
+		meta.artistMbids.join(';'),
+		scrobble.albumName,
+		meta.releaseMbid ?? '',
+		scrobble.trackName,
+		meta.trackMbid ?? '',
+		scrobble.recordingMbid ?? '',
+		meta.isrc ?? '',
+		scrobble.durationMs ?? '',
+		scrobble.visibility,
+		scrobble.source
+	];
+	return cells.map((c) => csvEscapeCell(c)).join(',');
+}
+
+function formatLastFmCsvRow(scrobble: typeof scrobbles.$inferSelect): string {
+	const isoUtc = scrobble.listenedAt.toISOString().replace(/\.\d{3}Z$/, 'Z');
+	const durationSeconds =
+		scrobble.durationMs && scrobble.durationMs > 0 ? Math.round(scrobble.durationMs / 1000) : '';
+	const cells: unknown[] = [
+		scrobble.artistName,
+		scrobble.albumName,
+		scrobble.trackName,
+		isoUtc,
+		scrobble.albumArtist ?? '',
+		durationSeconds
+	];
+	return cells.map((c) => csvEscapeCell(c)).join(',');
+}
+
+function formatJsonlItem(scrobble: typeof scrobbles.$inferSelect, mbid: string | null): string {
+	const meta = buildListenMetadata(scrobble, mbid);
+	return JSON.stringify({
+		listened_at: Math.floor(scrobble.listenedAt.getTime() / 1000),
+		track_metadata: {
+			artist_name: scrobble.artistName,
+			track_name: scrobble.trackName,
+			...(scrobble.albumName ? { release_name: scrobble.albumName } : {}),
+			...(scrobble.albumArtist ? { album_artist: scrobble.albumArtist } : {}),
+			additional_info: {
+				...(scrobble.durationMs ? { duration_ms: scrobble.durationMs } : {}),
+				...(meta.releaseMbid ? { release_mbid: meta.releaseMbid } : {}),
+				...(scrobble.recordingMbid ? { recording_mbid: scrobble.recordingMbid } : {}),
+				...(meta.trackMbid ? { track_mbid: meta.trackMbid } : {}),
+				...(meta.artistMbids.length > 0 ? { artist_mbids: meta.artistMbids } : {}),
+				...(meta.isrc ? { isrc: meta.isrc } : {}),
+				...(meta.originUrl ? { origin_url: meta.originUrl } : {}),
+				...(meta.mediaPlayer ? { media_player: meta.mediaPlayer } : {}),
+				submission_client: scrobble.source,
+				fediscrobble_visibility: scrobble.visibility
+			}
+		}
+	});
+}
+
+function createExportStream(
+	actorId: string,
+	header: string | null,
+	separator: string,
+	formatRow: (scrobble: typeof scrobbles.$inferSelect, mbid: string | null) => string
+): ReadableStream<Uint8Array> {
+	const encoder = new TextEncoder();
+	let cursorMs: number | null = null;
+	let cursorId: string | null = null;
+	let wroteHeader = header === null;
+	let wroteAnyRow = false;
+
+	return new ReadableStream<Uint8Array>({
+		pull(controller) {
+			if (!wroteHeader && header !== null) {
+				wroteHeader = true;
+				controller.enqueue(encoder.encode(header));
+				return;
+			}
+			const cursorClause =
+				cursorMs !== null && cursorId !== null
+					? or(
+							lt(scrobbles.listenedAt, new Date(cursorMs)),
+							and(eq(scrobbles.listenedAt, new Date(cursorMs)), lt(scrobbles.id, cursorId))
+						)
+					: undefined;
+			const whereClause = cursorClause
+				? and(eq(scrobbles.actorId, actorId), cursorClause)
+				: eq(scrobbles.actorId, actorId);
+			const rows = db
+				.select({ scrobble: scrobbles, mbid: releases.mbid })
+				.from(scrobbles)
+				.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
+				.where(whereClause)
+				.orderBy(desc(scrobbles.listenedAt), desc(scrobbles.id))
+				.limit(EXPORT_STREAM_BATCH_SIZE)
+				.all();
+			if (rows.length === 0) {
+				controller.close();
+				return;
+			}
+			let chunk = '';
+			for (const { scrobble, mbid } of rows) {
+				if (wroteAnyRow || header !== null) {
+					chunk += separator;
+				}
+				wroteAnyRow = true;
+				chunk += formatRow(scrobble, mbid);
+			}
+			const last = rows[rows.length - 1].scrobble;
+			cursorMs = last.listenedAt.getTime();
+			cursorId = last.id;
+			controller.enqueue(encoder.encode(chunk));
+			if (rows.length < EXPORT_STREAM_BATCH_SIZE) {
+				controller.close();
+			}
+		}
+	});
+}
+
+export function streamCsvArchive(actorId: string): ReadableStream<Uint8Array> {
+	return createExportStream(actorId, CSV_HEADER_COLUMNS.join(','), '\r\n', formatCsvRow);
+}
+
+export function streamLastFmCsvArchive(actorId: string): ReadableStream<Uint8Array> {
+	return createExportStream(actorId, LASTFM_CSV_HEADER_COLUMNS.join(','), '\r\n', (s) =>
+		formatLastFmCsvRow(s)
+	);
+}
+
+export function streamJsonlArchive(actorId: string): ReadableStream<Uint8Array> {
+	return createExportStream(actorId, null, '\n', formatJsonlItem);
 }
 
 /**

@@ -1,12 +1,18 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { CORS_HEADERS, corsPreflight, resolvePublicActor } from '#lib/server/public-api';
+import {
+	CORS_HEADERS,
+	buildPublicReadCacheHeaders,
+	corsPreflight,
+	resolveOptionalViewer,
+	resolvePublicActor
+} from '#lib/server/public-api';
 import { isAcceptedFollower } from '#lib/server/social';
 import { computeTasteCompatibility, type CompatibilityPeriod } from '#lib/server/taste';
 
 export const OPTIONS: RequestHandler = () => corsPreflight();
 
-export const GET: RequestHandler = async ({ locals, url }) => {
+export const GET: RequestHandler = async ({ locals, request, url }) => {
 	const handleA = url.searchParams.get('a')?.trim() || '';
 	const handleB = url.searchParams.get('b')?.trim() || '';
 	if (!handleA || !handleB) {
@@ -30,7 +36,8 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 		);
 	}
 
-	const viewerId = locals.user?.actor.id;
+	const viewer = await resolveOptionalViewer(request, url, locals);
+	const viewerId = viewer?.actor.id;
 	const [canViewA, canViewB] = await Promise.all([
 		isAcceptedFollower(viewerId, actorA.actor.id),
 		isAcceptedFollower(viewerId, actorB.actor.id)
@@ -52,10 +59,6 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 	const includesPrivateData = Boolean(viewerId && (canViewA || canViewB));
 
 	return json(comparison, {
-		headers: {
-			...CORS_HEADERS,
-			'Cache-Control': includesPrivateData ? 'private, no-store' : 'public, max-age=60',
-			...(includesPrivateData ? { Vary: 'Cookie' } : {})
-		}
+		headers: buildPublicReadCacheHeaders(includesPrivateData, 60)
 	});
 };

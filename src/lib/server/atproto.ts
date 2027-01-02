@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { discoverAtProtoOAuthServer, dpopFetch, refreshAtProtoOAuthToken } from './atproto-oauth';
 import { decryptSecret, encryptSecret } from './crypto';
 import { db } from './db';
@@ -155,7 +155,7 @@ export function tealPlayRecordToScrobbleInput(
 		listenedAt,
 		source: 'atproto',
 		visibility: options?.visibility ?? 'public',
-		apActivityUri: atUri,
+		apActivityUri: null,
 		atprotoUri: isAlpha ? null : atUri,
 		atprotoAlphaUri: isAlpha ? atUri : null,
 		skipFederation: options?.skipFederation ?? true
@@ -251,12 +251,12 @@ export async function fetchAtProtoTealPlays(
 	pdsUrl: string,
 	did: string,
 	limit = 50,
-	options?: { sinceMs?: number; maxPages?: number }
+	options?: { sinceMs?: number; maxPages?: number; knownUris?: Set<string> }
 ): Promise<Array<{ uri: string; value: TealPlayRecord }>> {
 	const safeOrigin = assertPublicHttpUrl(pdsUrl, 'PDS URL').origin;
 	const pageLimit = Math.min(100, Math.max(1, limit));
-	const maxPages = Math.min(5, Math.max(1, options?.maxPages ?? 3));
-	const sinceMs = options?.sinceMs ?? 0;
+	const maxPages = Math.min(20, Math.max(1, options?.maxPages ?? 3));
+	const knownUris = options?.knownUris;
 
 	const seenUris = new Set<string>();
 	const collected: Array<{ uri: string; value: TealPlayRecord }> = [];
@@ -290,21 +290,19 @@ export async function fetchAtProtoTealPlays(
 				cursor?: string;
 			};
 			const pageRecords = data.records ?? [];
-			let reachedWatermark = false;
 
 			for (const rec of pageRecords) {
 				if (!rec?.uri || seenUris.has(rec.uri)) continue;
 				seenUris.add(rec.uri);
 				collected.push(rec);
-				if (sinceMs > 0 && rec.value?.playedTime) {
-					const ts = Date.parse(rec.value.playedTime);
-					if (Number.isFinite(ts) && ts <= sinceMs) {
-						reachedWatermark = true;
-					}
-				}
 			}
 
-			if (!data.cursor || pageRecords.length < pageLimit || reachedWatermark) {
+			const allKnown =
+				pageRecords.length > 0 &&
+				Boolean(knownUris) &&
+				pageRecords.every((r) => Boolean(r?.uri && knownUris!.has(r.uri)));
+
+			if (!data.cursor || pageRecords.length < pageLimit || allKnown) {
 				break;
 			}
 			cursor = data.cursor;
@@ -478,6 +476,7 @@ async function createOutboundAtProtoClient(
 			: '';
 		let tokenEndpoint = mirror.oauthTokenEndpoint || '';
 		let dpopNonce = mirror.oauthDpopNonce || '';
+		let asDpopNonce = mirror.oauthAsDpopNonce || '';
 		let expiresAtMs = mirror.oauthTokenExpiresAt?.getTime() ?? 0;
 
 		if (!accessToken || !dpopKeyJwk) {
@@ -497,6 +496,7 @@ async function createOutboundAtProtoClient(
 					: '';
 				tokenEndpoint = latest.oauthTokenEndpoint || tokenEndpoint;
 				dpopNonce = latest.oauthDpopNonce || dpopNonce;
+				asDpopNonce = latest.oauthAsDpopNonce || asDpopNonce;
 				expiresAtMs = latest.oauthTokenExpiresAt?.getTime() ?? 0;
 				return true;
 			};
@@ -537,11 +537,13 @@ async function createOutboundAtProtoClient(
 							effectiveTokenEndpoint = server.tokenEndpoint;
 						}
 						const clientId = `${getPublicOrigin()}/oauth-client-metadata.json`;
+						const latestAsNonce = latest.oauthAsDpopNonce || asDpopNonce || undefined;
 						const refreshed = await refreshAtProtoOAuthToken({
 							refreshToken: latestRefreshToken,
 							dpopKeyJwk,
 							tokenEndpoint: effectiveTokenEndpoint,
-							clientId
+							clientId,
+							dpopNonce: latestAsNonce
 						});
 						await db
 							.update(mirrors)
@@ -551,7 +553,8 @@ async function createOutboundAtProtoClient(
 									? encryptMirrorSecret(refreshed.refreshToken)
 									: null,
 								oauthTokenEndpoint: effectiveTokenEndpoint,
-								oauthTokenExpiresAt: refreshed.expiresAt
+								oauthTokenExpiresAt: refreshed.expiresAt,
+								oauthAsDpopNonce: refreshed.dpopNonce || latestAsNonce || null
 							})
 							.where(eq(mirrors.id, mirror.id));
 						return true;
@@ -742,6 +745,7 @@ function parseAtProtoUriParts(atUri: string | null | undefined): {
 }
 
 export async function updateAtProtoPlayRecord(payload: FederatedScrobblePayload): Promise<void> {
+	if (payload.visibility !== 'public') return;
 	const uris = [payload.atprotoUri, payload.atprotoAlphaUri].filter((u): u is string =>
 		Boolean(u && u.startsWith('at://'))
 	);
@@ -890,8 +894,27 @@ export async function syncActorAtProtoMirror(actorId: string): Promise<{
 		.limit(1);
 	const visibility = (localAcct?.defaultVisibility || 'public') as ScrobbleVisibility;
 
-	const records = await fetchAtProtoTealPlays(mirror.pdsUrl, mirror.did, 50, {
-		sinceMs: mirror.watermarkAt?.getTime() ?? 0
+	const existingUriRows = await db
+		.select({
+			atprotoUri: scrobbles.atprotoUri,
+			atprotoAlphaUri: scrobbles.atprotoAlphaUri
+		})
+		.from(scrobbles)
+		.where(
+			and(
+				eq(scrobbles.actorId, actorId),
+				or(isNotNull(scrobbles.atprotoUri), isNotNull(scrobbles.atprotoAlphaUri))
+			)
+		);
+	const knownUris = new Set<string>();
+	for (const row of existingUriRows) {
+		if (row.atprotoUri) knownUris.add(row.atprotoUri);
+		if (row.atprotoAlphaUri) knownUris.add(row.atprotoAlphaUri);
+	}
+
+	const records = await fetchAtProtoTealPlays(mirror.pdsUrl, mirror.did, 100, {
+		maxPages: mirror.watermarkAt ? 5 : 20,
+		knownUris
 	});
 	let imported = 0;
 	let duplicates = 0;
