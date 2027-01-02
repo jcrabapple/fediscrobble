@@ -2009,6 +2009,7 @@ export interface SearchTrackResult {
 	artist: string;
 	track: string;
 	album: string;
+	cover_url: string | null;
 	plays: number;
 	url: string;
 }
@@ -2152,9 +2153,11 @@ export async function searchAll(options: {
 						artistName: scrobbles.artistName,
 						albumName: scrobbles.albumName,
 						normalizedTrackKey: scrobbles.normalizedTrackKey,
+						coverUrl: sql<string | null>`max(${releases.coverUrl})`.as('cover_url'),
 						plays: sql<number>`count(*)`.as('plays')
 					})
 					.from(scrobbles)
+					.leftJoin(releases, eq(scrobbles.releaseId, releases.id))
 					.where(
 						and(
 							scrobbleScopeFilter,
@@ -2216,6 +2219,7 @@ export async function searchAll(options: {
 			artist: t.artistName,
 			track: t.trackName,
 			album: t.albumName,
+			cover_url: t.coverUrl ?? null,
 			plays: Number(t.plays),
 			url: trackHref(t.artistName, t.trackName)
 		})),

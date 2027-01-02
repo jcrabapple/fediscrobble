@@ -9,6 +9,7 @@
 	import CollagePreview from '#lib/components/CollagePreview.svelte';
 	import FormField from '#lib/components/FormField.svelte';
 	import InlineScrobbleEditor from '#lib/components/InlineScrobbleEditor.svelte';
+	import LibraryEntityPicker from '#lib/components/LibraryEntityPicker.svelte';
 	import ListeningActivityChart from '#lib/components/ListeningActivityChart.svelte';
 	import ManualScrobbleModal from '#lib/components/ManualScrobbleModal.svelte';
 	import ObsessionCard from '#lib/components/ObsessionCard.svelte';
@@ -19,6 +20,7 @@
 	import TopChartDrawer from '#lib/components/TopChartDrawer.svelte';
 	import { announceAssertive, announcePolite } from '#lib/announcer.svelte';
 	import { formatAlbumBatchSummary } from '#lib/album-batch';
+	import type { CatalogEntitySelection } from '#lib/curation';
 	import { albumHref, artistHref, formatUtcTimestamp, trackHref } from '#lib/entity-urls';
 	import { createFocusRegistry, focusAfterRemoval } from '#lib/focus';
 	import { formatScrobbleSource } from '#lib/format-source';
@@ -42,10 +44,17 @@
 
 	let showPinFeatured = $state(false);
 	let featType = $state<'album' | 'track' | 'artist'>('album');
+	let featSelected = $state<CatalogEntitySelection | null>(null);
+	let featSearchQuery = $state('');
+	let featCustomMode = $state(false);
 	let featTitle = $state('');
-	let featSubtitle = $state('');
+	let featArtist = $state('');
+	let featNote = $state('');
 	let featAction = $state<'save' | 'clear' | null>(null);
 	let featSaving = $derived(featAction !== null);
+	let canSaveFeatured = $derived(
+		featCustomMode ? Boolean(featTitle.trim()) : Boolean(featSelected)
+	);
 	let featError = $state<string | null>(null);
 
 	let sharingKey = $state<string | null>(null);
@@ -506,10 +515,16 @@
 	let collageSize = $state<3 | 4 | 5>(3);
 	let collageLabels = $state(true);
 
+	let rotSelected = $state<CatalogEntitySelection | null>(null);
+	let rotSearchQuery = $state('');
+	let rotCustomMode = $state(false);
 	let rotArtist = $state('');
 	let rotAlbum = $state('');
 	let rotNote = $state('');
 	let rotSaving = $state(false);
+	let canAddRotation = $derived(
+		rotCustomMode ? Boolean(rotArtist.trim() && rotAlbum.trim()) : Boolean(rotSelected)
+	);
 	let removingRotationId = $state<string | null>(null);
 	let rotMsg = $state<{ text: string; isError: boolean } | null>(null);
 
@@ -826,16 +841,75 @@
 			await closeFeaturedEditor();
 			return;
 		}
-		const visibleFeatured = showFeaturedPin ? data.featured : null;
+		const visibleFeatured = showFeaturedPin ? data.featuredResolved : null;
 		featType = visibleFeatured?.type ?? 'album';
-		featTitle = visibleFeatured?.title ?? '';
-		featSubtitle = visibleFeatured?.subtitle ?? '';
+		featNote = visibleFeatured?.resolvedNote ?? visibleFeatured?.note ?? '';
+		if (visibleFeatured && (visibleFeatured.source === 'custom' || !visibleFeatured.isLinkable)) {
+			featCustomMode = true;
+			featSelected = null;
+			featSearchQuery = '';
+			featTitle = visibleFeatured.title;
+			featArtist =
+				visibleFeatured.type === 'artist'
+					? ''
+					: (visibleFeatured.resolvedArtist ?? visibleFeatured.artist ?? '');
+		} else if (visibleFeatured) {
+			featCustomMode = false;
+			const resolvedArtist =
+				visibleFeatured.type === 'artist'
+					? undefined
+					: (visibleFeatured.resolvedArtist ?? visibleFeatured.artist);
+			featSelected = {
+				type: visibleFeatured.type,
+				title: visibleFeatured.title,
+				artist: resolvedArtist,
+				album: visibleFeatured.album,
+				releaseId: visibleFeatured.releaseId,
+				coverUrl: visibleFeatured.resolvedCoverUrl ?? visibleFeatured.coverUrl ?? null
+			};
+			featSearchQuery =
+				resolvedArtist && visibleFeatured.type !== 'artist'
+					? `${visibleFeatured.title} — ${resolvedArtist}`
+					: visibleFeatured.title;
+			featTitle = '';
+			featArtist = '';
+		} else {
+			featCustomMode = false;
+			featSelected = null;
+			featSearchQuery = '';
+			featTitle = '';
+			featArtist = '';
+		}
 		featError = null;
 		showPinFeatured = true;
 		await tick();
 		if (showPinFeatured && featTypeEl?.isConnected) {
 			featTypeEl.focus();
 		}
+	}
+
+	function handleFeaturedTypeChange(nextType: 'album' | 'track' | 'artist') {
+		featType = nextType;
+		if (featSelected && featSelected.type !== nextType) {
+			featSelected = null;
+			featSearchQuery = '';
+		}
+		if (nextType === 'artist') {
+			featArtist = '';
+		}
+	}
+
+	function enterFeaturedCustomMode(prefillQuery: string) {
+		featCustomMode = true;
+		featSelected = null;
+		featTitle = prefillQuery;
+		featArtist = '';
+	}
+
+	function exitFeaturedCustomMode() {
+		featCustomMode = false;
+		featTitle = '';
+		featArtist = '';
 	}
 
 	async function closeFeaturedEditor() {
@@ -848,32 +922,55 @@
 
 	async function saveFeatured(clear = false) {
 		if (featAction !== null) return;
+		if (!clear && !canSaveFeatured) return;
 		featAction = clear ? 'clear' : 'save';
 		featError = null;
 		let saved = false;
 		try {
+			const featuredPayload = clear
+				? null
+				: featCustomMode
+					? {
+							type: featType,
+							title: featTitle.trim(),
+							artist: featType === 'artist' ? undefined : featArtist.trim() || undefined,
+							note: featNote.trim() || undefined,
+							source: 'custom' as const
+						}
+					: {
+							type: featSelected!.type,
+							title: featSelected!.title,
+							artist: featSelected!.type === 'artist' ? undefined : featSelected!.artist,
+							album: featSelected!.album,
+							note: featNote.trim() || undefined,
+							releaseId: featSelected!.releaseId,
+							coverUrl: featSelected!.coverUrl ?? undefined,
+							source: 'catalog' as const
+						};
+
 			const res = await fetch('/api/settings/featured', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					featured: clear
-						? null
-						: {
-								type: featType,
-								title: featTitle,
-								subtitle: featSubtitle
-							}
-				})
+				body: JSON.stringify({ featured: featuredPayload })
 			});
 			if (!res.ok) {
-				featError = `Could not save featured pick (${res.status}).`;
+				const msg = `Could not save featured pick (${res.status}).`;
+				featError = msg;
+				announceAssertive(msg);
 				return;
 			}
 			showPinFeatured = false;
 			saved = true;
+			announcePolite(
+				clear
+					? 'Cleared featured pick.'
+					: `Saved featured ${featuredPayload?.type}: ${featuredPayload?.title}.`
+			);
 			await invalidateAll();
 		} catch (err) {
-			featError = err instanceof Error ? err.message : 'Network error';
+			const msg = err instanceof Error ? err.message : 'Network error';
+			featError = msg;
+			announceAssertive(msg);
 		} finally {
 			featAction = null;
 		}
@@ -917,10 +1014,24 @@
 		}
 	}
 
+	function enterRotationCustomMode(prefillQuery: string) {
+		rotCustomMode = true;
+		rotSelected = null;
+		rotAlbum = prefillQuery;
+		rotArtist = '';
+	}
+
+	function exitRotationCustomMode() {
+		rotCustomMode = false;
+		rotArtist = '';
+		rotAlbum = '';
+	}
+
 	async function addToRotation(e: SubmitEvent) {
 		e.preventDefault();
-		const artistName = rotArtist.trim();
-		const albumName = rotAlbum.trim();
+		const isCustom = rotCustomMode;
+		const artistName = isCustom ? rotArtist.trim() : (rotSelected?.artist?.trim() ?? '');
+		const albumName = isCustom ? rotAlbum.trim() : (rotSelected?.title.trim() ?? '');
 		if (!artistName || !albumName) return;
 		rotSaving = true;
 		rotMsg = null;
@@ -931,7 +1042,10 @@
 				body: JSON.stringify({
 					artistName,
 					albumName,
-					note: rotNote.trim()
+					note: rotNote.trim(),
+					releaseId: isCustom ? null : (rotSelected?.releaseId ?? null),
+					coverUrl: isCustom ? null : (rotSelected?.coverUrl ?? null),
+					source: isCustom ? 'custom' : 'catalog'
 				})
 			});
 			const body = (await res.json().catch(() => ({}))) as { message?: string };
@@ -941,6 +1055,9 @@
 				announceAssertive(msg);
 				return;
 			}
+			rotSelected = null;
+			rotSearchQuery = '';
+			rotCustomMode = false;
 			rotArtist = '';
 			rotAlbum = '';
 			rotNote = '';
@@ -1208,26 +1325,78 @@
 			</div>
 		</div>
 
-		{#if showFeaturedPin && data.featured}
-			<div class="mt-5 border-t border-[var(--fs-line)] pt-4">
-				<p class="fs-meta font-medium text-[var(--fs-muted)]">
-					Pinned {data.featured.type}:
-					<strong class="font-semibold text-[var(--fs-ink)]">{data.featured.title}</strong>
-					{#if data.featured.subtitle}
-						<span> · {data.featured.subtitle}</span>
+		{#if showFeaturedPin && data.featuredResolved}
+			<div
+				class="mt-5 flex items-center gap-3.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] p-3.5"
+			>
+				<AlbumArt
+					src={data.featuredResolved.resolvedCoverUrl ?? null}
+					alt=""
+					seed={`${data.featuredResolved.resolvedArtist ?? data.featuredResolved.title}:${data.featuredResolved.title}`}
+					sizeClass="h-12 w-12"
+					roundedClass="rounded-lg"
+				/>
+				<div class="min-w-0 flex-1">
+					<!-- eslint-disable svelte/no-navigation-without-resolve -->
+					<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+						<span class="text-[11px] font-semibold tracking-wider text-[var(--fs-muted)] uppercase">
+							Pinned {data.featuredResolved.type}:
+						</span>
+						{#if data.featuredResolved.entityHref}
+							<a
+								href={data.featuredResolved.entityHref}
+								class="fs-body fs-link truncate font-semibold"
+							>
+								{data.featuredResolved.title}
+							</a>
+						{:else}
+							<strong class="fs-body truncate font-semibold text-[var(--fs-ink)]">
+								{data.featuredResolved.title}
+							</strong>
+						{/if}
+						{#if data.featuredResolved.resolvedArtist && data.featuredResolved.type !== 'artist'}
+							<span class="fs-meta text-[var(--fs-muted)]">by</span>
+							{#if data.featuredResolved.artistHref}
+								<a href={data.featuredResolved.artistHref} class="fs-meta fs-link truncate">
+									{data.featuredResolved.resolvedArtist}
+								</a>
+							{:else}
+								<span class="fs-meta truncate text-[var(--fs-muted)]">
+									{data.featuredResolved.resolvedArtist}
+								</span>
+							{/if}
+						{/if}
+						{#if !data.featuredResolved.isLinkable && data.featuredResolved.source === 'custom'}
+							<span
+								class="rounded border border-[var(--fs-line)] bg-[var(--fs-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--fs-muted)]"
+							>
+								Unlinked entry
+							</span>
+						{/if}
+					</div>
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					{#if data.featuredResolved.resolvedNote}
+						<p class="fs-meta mt-0.5 truncate text-[var(--fs-muted)]">
+							{data.featuredResolved.resolvedNote}
+						</p>
 					{/if}
-				</p>
+				</div>
 			</div>
 		{/if}
 
 		{#if showPinFeatured && data.isOwner}
-			<div id="featured-pick-panel" class="mt-5 border-t border-[var(--fs-line)] pt-5">
-				<div class="grid items-end gap-3 sm:grid-cols-12">
-					<FormField id="feat-type" label="Featured type" class="sm:col-span-2">
+			<div
+				id="featured-pick-panel"
+				class="mt-5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] p-4 sm:p-5"
+			>
+				<div class="grid items-start gap-4 sm:grid-cols-12">
+					<FormField id="feat-type" label="Type" class="sm:col-span-2">
 						<select
 							id="feat-type"
 							bind:this={featTypeEl}
-							bind:value={featType}
+							value={featType}
+							onchange={(e) =>
+								handleFeaturedTypeChange(e.currentTarget.value as 'album' | 'track' | 'artist')}
 							class="fs-input w-full"
 						>
 							<option value="album">Album</option>
@@ -1235,21 +1404,86 @@
 							<option value="artist">Artist</option>
 						</select>
 					</FormField>
-					<FormField id="feat-title" label="Featured title" class="sm:col-span-5">
+
+					{#if !featCustomMode}
+						<div class="sm:col-span-6">
+							<LibraryEntityPicker
+								id="feat-search"
+								entityType={featType}
+								label="Search"
+								defaultScope="me"
+								selected={featSelected}
+								bind:query={featSearchQuery}
+								disabled={featSaving}
+								onselect={(entity: CatalogEntitySelection) => {
+									featSelected = entity;
+									featError = null;
+								}}
+								onclear={() => {
+									featSelected = null;
+								}}
+								onusecustom={enterFeaturedCustomMode}
+							/>
+						</div>
+					{:else}
+						<div class="space-y-3 sm:col-span-6">
+							<div
+								class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface)] px-3 py-2"
+							>
+								<p class="fs-meta text-[var(--fs-muted)]">
+									Custom entry — displays as plain text without a catalog link.
+								</p>
+								<button
+									type="button"
+									onclick={exitFeaturedCustomMode}
+									class="fs-link fs-meta shrink-0"
+								>
+									Search library instead
+								</button>
+							</div>
+							<div class="grid gap-3 {featType === 'artist' ? '' : 'sm:grid-cols-2'}">
+								<FormField
+									id="feat-title"
+									label={featType === 'album'
+										? 'Album title'
+										: featType === 'track'
+											? 'Track title'
+											: 'Artist name'}
+								>
+									<input
+										id="feat-title"
+										type="text"
+										bind:value={featTitle}
+										placeholder={featType === 'album'
+											? 'e.g. Even In Arcadia'
+											: featType === 'track'
+												? 'e.g. Emergence'
+												: 'e.g. Sleep Token'}
+										class="fs-input w-full"
+									/>
+								</FormField>
+								{#if featType !== 'artist'}
+									<FormField id="feat-artist" label="Artist (optional)">
+										<input
+											id="feat-artist"
+											type="text"
+											bind:value={featArtist}
+											placeholder="e.g. Sleep Token"
+											class="fs-input w-full"
+										/>
+									</FormField>
+								{/if}
+							</div>
+						</div>
+					{/if}
+
+					<FormField id="feat-note" label="Note (optional)" class="sm:col-span-4">
 						<input
-							id="feat-title"
+							id="feat-note"
 							type="text"
-							bind:value={featTitle}
-							placeholder="e.g. Even In Arcadia"
-							class="fs-input w-full"
-						/>
-					</FormField>
-					<FormField id="feat-subtitle" label="Artist or note" class="sm:col-span-5">
-						<input
-							id="feat-subtitle"
-							type="text"
-							bind:value={featSubtitle}
-							placeholder="e.g. Sleep Token"
+							bind:value={featNote}
+							maxlength="200"
+							placeholder="Add a short liner note…"
 							class="fs-input w-full"
 						/>
 					</FormField>
@@ -1257,12 +1491,12 @@
 				{#if featError}
 					<p role="alert" class="fs-meta mt-2.5 text-[var(--fs-danger)]">{featError}</p>
 				{/if}
-				<div class="mt-3 flex flex-wrap gap-2.5">
+				<div class="mt-4 flex flex-wrap gap-2.5">
 					<ActionButton
 						type="button"
 						pending={featAction === 'save'}
 						pendingLabel="Saving…"
-						disabled={featSaving || !featTitle.trim()}
+						disabled={featSaving || !canSaveFeatured}
 						onclick={() => saveFeatured(false)}
 						class="fs-btn-primary"
 					>
@@ -1741,27 +1975,57 @@
 			{#if data.rotation.length > 0}
 				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
 					{#each data.rotation as item (item.id)}
-						<div class="flex flex-col">
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a href={albumHref(item.artistName, item.albumName)} class="flex min-w-0 flex-col">
-								<AlbumArt
-									src={item.coverUrl}
-									alt=""
-									seed={`${item.artistName}:${item.albumName}`}
-									sizeClass="aspect-square w-full"
-									roundedClass="rounded-xl"
-								/>
-								<span class="fs-body fs-link mt-2 truncate font-semibold text-[var(--fs-ink)]">
-									{item.albumName}
-								</span>
-							</a>
-							<p class="fs-meta truncate text-[var(--fs-muted)]">
-								<a href={artistHref(item.artistName)} class="fs-link-muted">{item.artistName}</a>
-							</p>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
-							{#if item.note}
-								<p class="fs-meta mt-1 break-words text-[var(--fs-muted)]">{item.note}</p>
-							{/if}
+						<article
+							class="flex flex-col justify-between gap-2.5 rounded-xl border border-[var(--fs-line)] bg-[var(--fs-surface)] p-3"
+						>
+							<div class="min-w-0">
+								<!-- eslint-disable svelte/no-navigation-without-resolve -->
+								{#if item.albumHref}
+									<a href={item.albumHref} class="flex min-w-0 flex-col">
+										<AlbumArt
+											src={item.coverUrl}
+											alt=""
+											seed={`${item.artistName}:${item.albumName}`}
+											sizeClass="aspect-square w-full"
+											roundedClass="rounded-lg"
+										/>
+										<span class="fs-body fs-link mt-2.5 truncate font-semibold">
+											{item.albumName}
+										</span>
+									</a>
+								{:else}
+									<div class="flex min-w-0 flex-col">
+										<AlbumArt
+											src={item.coverUrl}
+											alt=""
+											seed={`${item.artistName}:${item.albumName}`}
+											sizeClass="aspect-square w-full"
+											roundedClass="rounded-lg"
+										/>
+										<span class="fs-body mt-2.5 truncate font-semibold text-[var(--fs-ink)]">
+											{item.albumName}
+										</span>
+									</div>
+								{/if}
+								<p class="fs-meta mt-0.5 truncate text-[var(--fs-muted)]">
+									{#if item.artistHref}
+										<a href={item.artistHref} class="fs-link-muted">{item.artistName}</a>
+									{:else}
+										<span>{item.artistName}</span>
+									{/if}
+								</p>
+								<!-- eslint-enable svelte/no-navigation-without-resolve -->
+								{#if !item.albumHref && !item.artistHref}
+									<span
+										class="mt-1.5 inline-block rounded border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--fs-muted)]"
+									>
+										Unlinked entry
+									</span>
+								{/if}
+								{#if item.note}
+									<p class="fs-meta mt-1.5 break-words text-[var(--fs-muted)]">{item.note}</p>
+								{/if}
+							</div>
 							{#if data.isOwner}
 								<ActionButton
 									{@attach rotationRemoveEls.attach(item.id)}
@@ -1769,12 +2033,12 @@
 									pending={removingRotationId === item.id}
 									pendingLabel="Removing…"
 									onclick={() => removeFromRotation(item.id)}
-									class="fs-meta mt-1.5 min-h-8 self-start px-2 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)] disabled:cursor-not-allowed disabled:opacity-55"
+									class="fs-meta min-h-8 self-start px-1.5 py-1 text-[var(--fs-muted)] hover:text-[var(--fs-danger)] disabled:cursor-not-allowed disabled:opacity-55"
 								>
 									Remove
 								</ActionButton>
 							{/if}
-						</div>
+						</article>
 					{/each}
 				</div>
 			{:else}
@@ -1784,51 +2048,110 @@
 			{/if}
 
 			{#if data.isOwner && data.rotation.length < 10}
-				<form
-					onsubmit={addToRotation}
-					class="fs-panel mt-5 grid items-end gap-3 p-4 sm:grid-cols-12"
-				>
-					<FormField id="rot-artist" label="Artist" class="sm:col-span-3">
-						<input
-							id="rot-artist"
-							type="text"
-							bind:value={rotArtist}
-							required
-							autocapitalize="words"
-							placeholder="e.g. Sleep Token"
-							class="fs-input w-full"
-						/>
-					</FormField>
-					<FormField id="rot-album" label="Album" class="sm:col-span-4">
-						<input
-							id="rot-album"
-							type="text"
-							bind:value={rotAlbum}
-							required
-							autocapitalize="words"
-							placeholder="e.g. Even In Arcadia"
-							class="fs-input w-full"
-						/>
-					</FormField>
-					<FormField id="rot-note" label="Liner note (optional)" class="sm:col-span-3">
-						<input
-							id="rot-note"
-							type="text"
-							bind:value={rotNote}
-							maxlength="140"
-							autocapitalize="sentences"
-							placeholder="Up to 140 characters"
-							class="fs-input w-full"
-						/>
-					</FormField>
-					<ActionButton
-						type="submit"
-						pending={rotSaving}
-						pendingLabel="Adding…"
-						class="fs-btn-primary sm:col-span-2"
-					>
-						Add record
-					</ActionButton>
+				<form onsubmit={addToRotation} class="fs-panel mt-5 space-y-3 p-4">
+					{#if !rotCustomMode}
+						<div class="grid items-end gap-3 sm:grid-cols-12">
+							<div class="sm:col-span-7">
+								<LibraryEntityPicker
+									id="rot-search"
+									entityType="album"
+									label="Album"
+									defaultScope="me"
+									selected={rotSelected}
+									bind:query={rotSearchQuery}
+									disabled={rotSaving}
+									compact={true}
+									onselect={(entity: CatalogEntitySelection) => {
+										rotSelected = entity;
+										rotMsg = null;
+									}}
+									onclear={() => {
+										rotSelected = null;
+									}}
+									onusecustom={enterRotationCustomMode}
+								/>
+							</div>
+							<FormField id="rot-note" label="Liner note (optional)" class="sm:col-span-3">
+								<input
+									id="rot-note"
+									type="text"
+									bind:value={rotNote}
+									maxlength="140"
+									autocapitalize="sentences"
+									placeholder="Liner note (optional)"
+									class="fs-input w-full"
+								/>
+							</FormField>
+							<ActionButton
+								type="submit"
+								pending={rotSaving}
+								pendingLabel="Adding…"
+								disabled={rotSaving || !canAddRotation}
+								class="fs-btn-primary sm:col-span-2"
+							>
+								Add record
+							</ActionButton>
+						</div>
+					{:else}
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-surface-tint)] px-3 py-2"
+						>
+							<p class="fs-meta text-[var(--fs-muted)]">
+								Custom entry — this record will display as plain text without catalog links.
+							</p>
+							<button
+								type="button"
+								onclick={exitRotationCustomMode}
+								class="fs-link fs-meta shrink-0"
+							>
+								Search library instead
+							</button>
+						</div>
+						<div class="grid items-end gap-3 sm:grid-cols-12">
+							<FormField id="rot-artist" label="Artist" class="sm:col-span-3">
+								<input
+									id="rot-artist"
+									type="text"
+									bind:value={rotArtist}
+									required
+									autocapitalize="words"
+									placeholder="e.g. Local Press"
+									class="fs-input w-full"
+								/>
+							</FormField>
+							<FormField id="rot-album" label="Album" class="sm:col-span-4">
+								<input
+									id="rot-album"
+									type="text"
+									bind:value={rotAlbum}
+									required
+									autocapitalize="words"
+									placeholder="e.g. Midnight Demos"
+									class="fs-input w-full"
+								/>
+							</FormField>
+							<FormField id="rot-note" label="Liner note (optional)" class="sm:col-span-3">
+								<input
+									id="rot-note"
+									type="text"
+									bind:value={rotNote}
+									maxlength="140"
+									autocapitalize="sentences"
+									placeholder="Up to 140 characters"
+									class="fs-input w-full"
+								/>
+							</FormField>
+							<ActionButton
+								type="submit"
+								pending={rotSaving}
+								pendingLabel="Adding…"
+								disabled={rotSaving || !canAddRotation}
+								class="fs-btn-primary sm:col-span-2"
+							>
+								Add record
+							</ActionButton>
+						</div>
+					{/if}
 				</form>
 			{/if}
 

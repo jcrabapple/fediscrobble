@@ -280,6 +280,8 @@ export const rotationItems = sqliteTable(
 		actorId: text('actor_id')
 			.notNull()
 			.references(() => actors.id, { onDelete: 'cascade' }),
+		releaseId: text('release_id').references(() => releases.id, { onDelete: 'set null' }),
+		entitySource: text('entity_source'), // 'catalog' | 'custom' | null (legacy)
 		artistName: text('artist_name').notNull(),
 		albumName: text('album_name').notNull(),
 		coverUrl: text('cover_url'),

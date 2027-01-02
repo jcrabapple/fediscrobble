@@ -582,28 +582,60 @@ export async function addRotationItem(
 		albumName: string;
 		coverUrl?: string | null;
 		note?: string;
+		releaseId?: string | null;
+		source?: 'catalog' | 'custom';
 	}
 ) {
-	const artistName = input.artistName.trim();
-	const albumName = input.albumName.trim();
+	let artistName = input.artistName.trim();
+	let albumName = input.albumName.trim();
 	if (!artistName || !albumName) {
 		throw new Error('artistName and albumName are required');
 	}
 
-	let coverUrl: string | null;
+	const entitySource: 'catalog' | 'custom' | null =
+		input.source === 'catalog' || input.source === 'custom' ? input.source : null;
+	let releaseId: string | null = null;
+	let coverUrl: string | null = null;
+
 	if (input.coverUrl && input.coverUrl.trim()) {
 		coverUrl = assertPublicHttpUrl(input.coverUrl, 'cover URL').href;
-	} else {
-		// Look up known release artwork if available
-		const key = normalizeAlbumKey(artistName, albumName);
-		const [rel] = await db
-			.select({
-				coverUrl: releases.coverUrl
-			})
-			.from(releases)
-			.where(eq(releases.normalizedKey, key))
-			.limit(1);
-		coverUrl = rel?.coverUrl ?? (await lookupAlbumArtwork(artistName, albumName));
+	}
+
+	if (entitySource !== 'custom') {
+		let matchedRelease: typeof releases.$inferSelect | undefined;
+		const requestedReleaseId = input.releaseId?.trim() || null;
+		if (requestedReleaseId) {
+			const [byId] = await db
+				.select()
+				.from(releases)
+				.where(eq(releases.id, requestedReleaseId))
+				.limit(1);
+			matchedRelease = byId;
+		}
+		if (!matchedRelease) {
+			const key = normalizeAlbumKey(artistName, albumName);
+			const [byKey] = await db
+				.select()
+				.from(releases)
+				.where(eq(releases.normalizedKey, key))
+				.limit(1);
+			matchedRelease = byKey;
+		}
+
+		if (matchedRelease) {
+			releaseId = matchedRelease.id;
+			if (entitySource === 'catalog') {
+				artistName = matchedRelease.artistName;
+				albumName = matchedRelease.albumName;
+			}
+			if (!coverUrl) {
+				coverUrl = matchedRelease.coverUrl ?? null;
+			}
+		}
+
+		if (!coverUrl) {
+			coverUrl = await lookupAlbumArtwork(artistName, albumName);
+		}
 	}
 
 	const existing = await getRotationCrate(actorId);
@@ -617,6 +649,8 @@ export async function addRotationItem(
 		.insert(rotationItems)
 		.values({
 			actorId,
+			releaseId,
+			entitySource,
 			artistName,
 			albumName,
 			coverUrl,

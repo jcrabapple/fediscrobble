@@ -103,8 +103,22 @@ if (typeof (globalThis as { Temporal?: unknown }).Temporal === 'undefined') {
 export interface FeaturedPin {
 	type: 'album' | 'track' | 'artist';
 	title: string;
+	artist?: string;
+	album?: string;
+	note?: string;
+	releaseId?: string;
+	coverUrl?: string;
+	source?: 'catalog' | 'custom';
 	subtitle?: string;
 	url?: string;
+}
+
+export function formatFeaturedPinText(pin: FeaturedPin): string {
+	const detailParts = [pin.artist?.trim(), pin.note?.trim()].filter((part): part is string =>
+		Boolean(part)
+	);
+	const detail = detailParts.length > 0 ? detailParts.join(' · ') : pin.subtitle?.trim();
+	return detail ? `${pin.title} — ${detail}` : pin.title;
 }
 
 export { getPublicOrigin };
@@ -660,8 +674,8 @@ federation
 		if (row.actor.featuredItemJson) {
 			try {
 				const pin = JSON.parse(row.actor.featuredItemJson) as FeaturedPin;
-				if (pin?.title) {
-					const rawFeatured = pin.subtitle ? `${pin.title} — ${pin.subtitle}` : pin.title;
+				if (pin?.title && ['album', 'track', 'artist'].includes(pin.type)) {
+					const rawFeatured = formatFeaturedPinText(pin);
 					profileAttachments.push(
 						new PropertyValue({
 							name: `Featured ${pin.type}`,
@@ -1034,8 +1048,8 @@ federation.setFeaturedDispatcher('/users/{identifier}/featured', async (ctx, ide
 
 	try {
 		const pin = JSON.parse(row.actor.featuredItemJson) as FeaturedPin;
-		if (!pin?.title) return { items: [] };
-		const pinText = `Pinned ${pin.type}: ${pin.title}${pin.subtitle ? ` — ${pin.subtitle}` : ''}`;
+		if (!pin?.title || !['album', 'track', 'artist'].includes(pin.type)) return { items: [] };
+		const pinText = `Pinned ${pin.type}: ${formatFeaturedPinText(pin)}`;
 		const note = new Note({
 			id: new URL(`/users/${encodeURIComponent(identifier)}#featured`, ctx.origin),
 			attribution: ctx.getActorUri(identifier),
