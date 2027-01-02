@@ -1,3 +1,6 @@
+export type OAuthErrorCode =
+	'access_denied' | 'invalid_request' | 'temporarily_unavailable' | 'server_error';
+
 export interface MobileAuthQueryParams {
 	codeChallenge: string;
 	codeChallengeMethod: 'S256';
@@ -22,9 +25,25 @@ export function buildMobileAuthQueryString(
 }
 
 export function buildMobileActionHref(
-	actionName: 'approve' | 'login',
+	actionName: 'approve' | 'login' | 'cancel',
 	params: MobileAuthQueryParams,
 	options?: { forceSwitch?: boolean }
 ): string {
 	return `?/${actionName}&${buildMobileAuthQueryString(params, options)}`;
+}
+
+export function buildMobileErrorRedirectUrl(
+	redirectUri: string,
+	errorCode: OAuthErrorCode,
+	errorDescription: string,
+	state?: string | null
+): string {
+	const parts = [
+		`error=${encodeURIComponent(errorCode)}`,
+		`error_description=${encodeURIComponent(errorDescription)}`
+	];
+	if (state) {
+		parts.push(`state=${encodeURIComponent(state)}`);
+	}
+	return `${redirectUri.trim()}?${parts.join('&')}`;
 }

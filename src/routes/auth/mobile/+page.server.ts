@@ -1,6 +1,10 @@
-import { error, fail, redirect } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import type { MobileAuthQueryParams } from '#lib/mobile-auth';
+import {
+	buildMobileErrorRedirectUrl,
+	type MobileAuthQueryParams,
+	type OAuthErrorCode
+} from '#lib/mobile-auth';
 import {
 	createMobileAuthCode,
 	isAllowedMobileRedirectUri,
@@ -43,7 +47,18 @@ export const load: PageServerLoad = ({ url, locals }) => {
 
 	const params = validateMobileParams(codeChallenge, codeChallengeMethod, state, redirectUri);
 	if (!params) {
-		error(400, 'Invalid mobile authorization request parameters.');
+		return {
+			invalidRequest: {
+				message:
+					'This authorization request is missing required sign-in parameters or they are invalid.',
+				returnRedirectUri: isAllowedMobileRedirectUri(redirectUri) ? redirectUri : null,
+				state: state && state.length <= 128 ? state : null
+			},
+			params: null,
+			prefillHandle: '',
+			forceSwitch: false,
+			signedInUser: null
+		};
 	}
 
 	const signedInUser =
@@ -58,6 +73,7 @@ export const load: PageServerLoad = ({ url, locals }) => {
 			: null;
 
 	return {
+		invalidRequest: null,
 		params,
 		prefillHandle,
 		forceSwitch,
@@ -122,5 +138,30 @@ export const actions: Actions = {
 		}
 
 		redirect(302, result.authorizeUrl, { external: true });
+	},
+
+	cancel: async ({ request }) => {
+		const formData = await request.formData();
+		const redirectUri = formStr(formData, 'redirect_uri');
+		const state = formStr(formData, 'state');
+		const rawErrorCode = formStr(formData, 'error_code');
+
+		if (!isAllowedMobileRedirectUri(redirectUri)) {
+			return fail(400, {
+				error: 'Invalid mobile callback URI. Please restart sign-in from the FediScrobble app.'
+			});
+		}
+
+		const errorCode: OAuthErrorCode =
+			rawErrorCode === 'invalid_request' ? 'invalid_request' : 'access_denied';
+		const description =
+			errorCode === 'invalid_request'
+				? 'Invalid mobile authorization request parameters.'
+				: 'Sign-in was cancelled.';
+		const safeState = state && state.length <= 128 ? state : null;
+
+		redirect(302, buildMobileErrorRedirectUrl(redirectUri, errorCode, description, safeState), {
+			external: true
+		});
 	}
 };
