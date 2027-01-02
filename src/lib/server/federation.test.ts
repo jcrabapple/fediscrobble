@@ -918,4 +918,142 @@ describe('Fedify ActivityPub endpoints & Listen(Audio) round-trip', () => {
 			decryptSpy.mockRestore();
 		}
 	});
+
+	it('enforces actor ownership on inbound Delete and Undo(Listen) activities', async () => {
+		const [alice] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://remote.example/users/alice',
+				handle: '@alice@remote.example',
+				displayName: 'Alice Remote',
+				isLocal: false
+			})
+			.returning({ id: actors.id });
+
+		await db.insert(actors).values({
+			uri: 'https://remote.example/users/bob',
+			handle: '@bob@remote.example',
+			displayName: 'Bob Remote',
+			isLocal: false
+		});
+
+		const deleteUri = 'https://remote.example/users/alice/listens/listen-delete-1';
+		const undoUri = 'https://remote.example/users/alice/listens/listen-undo-2';
+		const now = new Date('2026-12-10T12:00:00Z');
+
+		await db.insert(scrobbles).values([
+			{
+				actorId: alice.id,
+				trackName: 'Delete Target',
+				artistName: 'Remote Artist',
+				normalizedTrackKey: 'remote artist::delete target',
+				listenedAt: now,
+				apActivityUri: deleteUri
+			},
+			{
+				actorId: alice.id,
+				trackName: 'Undo Target',
+				artistName: 'Remote Artist',
+				normalizedTrackKey: 'remote artist::undo target',
+				listenedAt: new Date(now.getTime() + 60_000),
+				apActivityUri: undoUri
+			}
+		]);
+
+		const deliverInboxActivity = async (activity: Record<string, unknown>) => {
+			await federation.processQueuedTask(undefined, {
+				type: 'inbox',
+				id: crypto.randomUUID(),
+				baseUrl: 'https://fediscrobble.app',
+				activity: {
+					'@context': 'https://www.w3.org/ns/activitystreams',
+					...activity
+				},
+				started: new Date().toISOString(),
+				attempt: 0,
+				identifier: null,
+				traceContext: {}
+			});
+		};
+
+		// Cross-actor Delete from bob@remote.example must not delete alice's scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/bob/activities/delete-1',
+			type: 'Delete',
+			actor: 'https://remote.example/users/bob',
+			object: deleteUri
+		});
+
+		// Cross-actor Undo(Listen) from bob@remote.example (with explicit Listen.actor) must not delete alice's scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/bob/activities/undo-1',
+			type: 'Undo',
+			actor: 'https://remote.example/users/bob',
+			object: {
+				type: 'Listen',
+				id: undoUri,
+				actor: 'https://remote.example/users/alice'
+			}
+		});
+
+		// Cross-actor Undo(Listen) from bob@remote.example (omitting inline Listen.actor) must also not delete alice's scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/bob/activities/undo-2',
+			type: 'Undo',
+			actor: 'https://remote.example/users/bob',
+			object: {
+				type: 'Listen',
+				id: undoUri
+			}
+		});
+
+		// Delete from an unknown same-origin actor must exit safely without deleting alice's scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/unknown/activities/delete-1',
+			type: 'Delete',
+			actor: 'https://remote.example/users/unknown',
+			object: deleteUri
+		});
+
+		const remainingAfterCrossActor = await db
+			.select({ apActivityUri: scrobbles.apActivityUri })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, alice.id));
+		expect(remainingAfterCrossActor.map((row) => row.apActivityUri).sort()).toEqual([
+			deleteUri,
+			undoUri
+		]);
+
+		// Self-Delete from alice@remote.example must delete her own scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/alice/activities/delete-1',
+			type: 'Delete',
+			actor: 'https://remote.example/users/alice',
+			object: deleteUri
+		});
+
+		const remainingAfterSelfDelete = await db
+			.select({ apActivityUri: scrobbles.apActivityUri })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, alice.id));
+		expect(remainingAfterSelfDelete.map((row) => row.apActivityUri)).toEqual([undoUri]);
+
+		// Self-Undo(Listen) from alice@remote.example must delete her own scrobble
+		await deliverInboxActivity({
+			id: 'https://remote.example/users/alice/activities/undo-1',
+			type: 'Undo',
+			actor: 'https://remote.example/users/alice',
+			object: {
+				type: 'Listen',
+				id: undoUri,
+				actor: 'https://remote.example/users/alice'
+			}
+		});
+
+		const remainingAfterSelfUndo = await db
+			.select({ apActivityUri: scrobbles.apActivityUri })
+			.from(scrobbles)
+			.where(eq(scrobbles.actorId, alice.id));
+		expect(remainingAfterSelfUndo).toEqual([]);
+	});
 });
