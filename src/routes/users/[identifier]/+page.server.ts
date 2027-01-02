@@ -4,8 +4,12 @@ import type { Actions, PageServerLoad } from './$types';
 import { MAX_ALBUM_BATCH_TRACKS } from '#lib/album-batch';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
+import {
+	parseFeaturedPin,
+	resolveFeaturedPinView,
+	resolveRotationCrateViews
+} from '#lib/server/curation';
 import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
-import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
 import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
 import { attachObsessionCovers, getActiveObsessionForViewer } from '#lib/server/reports';
@@ -378,29 +382,11 @@ export async function _loadProfilePageData(args: {
 		});
 	}
 
-	let featured: FeaturedPin | null = null;
-	if (row.featuredItemJson) {
-		try {
-			const parsed = JSON.parse(row.featuredItemJson) as Partial<FeaturedPin> | null;
-			if (
-				parsed &&
-				(parsed.type === 'album' || parsed.type === 'track' || parsed.type === 'artist') &&
-				typeof parsed.title === 'string' &&
-				parsed.title.trim()
-			) {
-				featured = {
-					type: parsed.type,
-					title: parsed.title,
-					...(typeof parsed.subtitle === 'string' && parsed.subtitle
-						? { subtitle: parsed.subtitle }
-						: {}),
-					...(typeof parsed.url === 'string' && parsed.url ? { url: parsed.url } : {})
-				};
-			}
-		} catch {
-			featured = null;
-		}
-	}
+	const featured = parseFeaturedPin(row.featuredItemJson);
+	const [featuredResolved, resolvedRotation] = await Promise.all([
+		resolveFeaturedPinView(featured),
+		resolveRotationCrateViews(rotation)
+	]);
 
 	const rawActiveObsession = getActiveObsessionForViewer(row.actorId, canViewFollowersOnly);
 	const [activeObsession = null] = rawActiveObsession
@@ -429,9 +415,10 @@ export async function _loadProfilePageData(args: {
 		},
 		publicOrigin,
 		featured,
+		featuredResolved,
 		activeObsession,
 		milestones,
-		rotation,
+		rotation: resolvedRotation,
 		recentLikes,
 		calendarMonths,
 		tasteWithViewer,

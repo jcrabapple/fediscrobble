@@ -38,18 +38,24 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		albumName?: string;
 		coverUrl?: string | null;
 		note?: string;
+		releaseId?: string | null;
+		source?: 'catalog' | 'custom';
 	} | null;
 
 	if (!body?.artistName?.trim() || !body?.albumName?.trim()) {
 		error(400, 'artistName and albumName are required');
 	}
 
+	const source = body.source === 'catalog' || body.source === 'custom' ? body.source : undefined;
+
 	try {
 		const item = await addRotationItem(locals.user.actor.id, {
 			artistName: body.artistName,
 			albumName: body.albumName,
 			coverUrl: body.coverUrl,
-			note: body.note
+			note: body.note,
+			releaseId: body.releaseId,
+			source
 		});
 		return json({ item }, { status: 201 });
 	} catch (err) {
