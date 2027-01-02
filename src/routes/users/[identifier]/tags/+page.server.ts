@@ -4,8 +4,18 @@ import { resolveOptionalViewer, resolvePublicActor } from '#lib/server/public-ap
 import { isAcceptedFollower } from '#lib/server/social';
 import { getActorTagCloud, getActorTaggedEntities } from '#lib/server/tags';
 
-export const load: PageServerLoad = async ({ params, request, url, locals }) => {
-	const resolved = await resolvePublicActor(params.identifier);
+export async function _loadUserTagsPageData({
+	identifier,
+	request,
+	url,
+	locals
+}: {
+	identifier: string;
+	request: Request;
+	url: URL;
+	locals: App.Locals;
+}) {
+	const resolved = await resolvePublicActor(identifier);
 	if (!resolved) {
 		error(404, 'Listener not found.');
 	}
@@ -40,4 +50,7 @@ export const load: PageServerLoad = async ({ params, request, url, locals }) => 
 		selectedTag: taggedEntities?.tag ?? null,
 		taggedEntities: taggedEntities?.items ?? []
 	};
-};
+}
+
+export const load: PageServerLoad = ({ params, request, url, locals }) =>
+	_loadUserTagsPageData({ identifier: params.identifier, request, url, locals });

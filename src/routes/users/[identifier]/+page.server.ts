@@ -4,20 +4,24 @@ import type { Actions, PageServerLoad } from './$types';
 import { MAX_ALBUM_BATCH_TRACKS } from '#lib/album-batch';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
-import { EditRuleError, upsertRememberedExactRule } from '#lib/server/edit-rules';
 import type { FeaturedPin } from '#lib/server/federation';
 import { getPublicOrigin } from '#lib/server/federation';
-import { deleteLbListen, getActorLikes, recordLbFeedback } from '#lib/server/listenbrainz';
+import { getActorLikes } from '#lib/server/listenbrainz';
 import { attachObsessionCovers, getActiveObsessionForViewer } from '#lib/server/reports';
 import { normalizeIsrc, normalizeMbid } from '#lib/server/musicbrainz';
 import {
-	bulkEditScrobbles,
+	deleteOwnedScrobble,
+	editOwnedScrobble,
+	formStr,
+	toggleOwnedScrobbleLove,
+	verifyProfileOwner
+} from '#lib/server/profile-actions';
+import {
 	getActorCalendarMonths,
 	getProfileStats,
 	parseStatsPeriod,
 	recordScrobble,
 	recordScrobblesBatch,
-	updateScrobbleMetadata,
 	type ArtistMbidCredit,
 	type ScrobbleInput,
 	type ScrobbleVisibility
@@ -28,11 +32,7 @@ import {
 	getActorMilestonesAndStreaks,
 	getRotationCrate
 } from '#lib/server/taste';
-
-function formStr(formData: FormData, key: string): string {
-	const val = formData.get(key);
-	return typeof val === 'string' ? val.trim() : '';
-}
+import { parseVisibility, parseVisibilityOrDefault } from '#lib/server/visibility';
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const LOCAL_DATETIME_RE =
@@ -42,13 +42,6 @@ const ISO_DATETIME_WITH_TZ_RE =
 const MAX_UNIX_TIMESTAMP_SEC = 32_503_680_000; // Year 3000 UTC
 const MAX_SCROBBLE_FIELD_LEN = 300;
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
-
-function parseVisibility(raw: string | null | undefined): ScrobbleVisibility | null {
-	if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
-		return raw;
-	}
-	return null;
-}
 
 function isValidCalendarDateTime(
 	year: number,
@@ -208,37 +201,6 @@ function parseJumpDateToMaxTs(raw: string | null): number | null {
 	const iso = parseIsoCalendarDate(raw.trim());
 	if (!iso) return null;
 	return Math.floor(Date.UTC(iso.year, iso.month - 1, iso.day + 1, 0, 0, 0, 0) / 1000);
-}
-
-async function verifyProfileOwner(identifier: string, locals: App.Locals) {
-	if (!locals.user) {
-		return {
-			ok: false as const,
-			status: 401 as const,
-			error: 'You must be signed in to manage your listening history.'
-		};
-	}
-
-	const lowerIdentifier = identifier.trim().toLowerCase();
-	const [row] = await db
-		.select({ actorId: localAccounts.actorId })
-		.from(localAccounts)
-		.where(sql`lower(${localAccounts.username}) = ${lowerIdentifier}`)
-		.limit(1);
-
-	if (!row) {
-		return { ok: false as const, status: 404 as const, error: 'Listener not found.' };
-	}
-
-	if (locals.user.actor.id !== row.actorId) {
-		return {
-			ok: false as const,
-			status: 403 as const,
-			error: 'You can only manage spins on your own profile.'
-		};
-	}
-
-	return { ok: true as const, actorId: row.actorId };
 }
 
 export async function _loadProfilePageData(args: {
@@ -440,7 +402,7 @@ export async function _loadProfilePageData(args: {
 		period,
 		isOwner,
 		defaultVisibility: isOwner
-			? (parseVisibility(locals.user?.account.defaultVisibility) ?? 'public')
+			? parseVisibilityOrDefault(locals.user?.account.defaultVisibility)
 			: null,
 		filters: {
 			q: query,
@@ -466,48 +428,16 @@ export async function _deleteScrobbleAction(args: {
 	request: Request;
 	locals: App.Locals;
 }) {
-	const auth = await verifyProfileOwner(args.identifier, args.locals);
-	if (!auth.ok) {
-		return fail(auth.status, { action: 'deleteScrobble' as const, error: auth.error });
+	const result = await deleteOwnedScrobble(args);
+	if (!result.ok) {
+		return result.failure;
 	}
-
-	const formData = await args.request.formData();
-	const scrobbleId = formStr(formData, 'scrobbleId');
-	if (!scrobbleId) {
-		return fail(400, { action: 'deleteScrobble' as const, error: 'Missing scrobble ID.' });
-	}
-
-	const [target] = await db
-		.select({
-			id: scrobbles.id,
-			actorId: scrobbles.actorId,
-			trackName: scrobbles.trackName
-		})
-		.from(scrobbles)
-		.where(eq(scrobbles.id, scrobbleId))
-		.limit(1);
-
-	if (!target) {
-		return fail(404, { action: 'deleteScrobble' as const, error: 'Scrobble not found.' });
-	}
-
-	if (target.actorId !== auth.actorId) {
-		return fail(403, {
-			action: 'deleteScrobble' as const,
-			error: 'You can only delete your own scrobbles.'
-		});
-	}
-
-	await deleteLbListen({
-		actorId: auth.actorId,
-		recordingMsid: target.id
-	});
 
 	return {
 		action: 'deleteScrobble' as const,
 		ok: true as const,
-		scrobbleId: target.id,
-		trackName: target.trackName
+		scrobbleId: result.scrobbleId,
+		trackName: result.trackName
 	};
 }
 
@@ -516,66 +446,7 @@ export async function _toggleLoveAction(args: {
 	request: Request;
 	locals: App.Locals;
 }) {
-	const auth = await verifyProfileOwner(args.identifier, args.locals);
-	if (!auth.ok) {
-		return fail(auth.status, { action: 'toggleLove' as const, error: auth.error });
-	}
-
-	const formData = await args.request.formData();
-	const scrobbleId = formStr(formData, 'scrobbleId');
-	const rawScore = formStr(formData, 'score');
-	if (!scrobbleId || (rawScore !== '1' && rawScore !== '0')) {
-		return fail(400, { action: 'toggleLove' as const, error: 'Invalid feedback request.' });
-	}
-
-	const [target] = await db
-		.select({
-			id: scrobbles.id,
-			actorId: scrobbles.actorId,
-			trackName: scrobbles.trackName,
-			artistName: scrobbles.artistName,
-			albumName: scrobbles.albumName,
-			durationMs: scrobbles.durationMs,
-			recordingMbid: scrobbles.recordingMbid
-		})
-		.from(scrobbles)
-		.where(eq(scrobbles.id, scrobbleId))
-		.limit(1);
-
-	if (!target) {
-		return fail(404, { action: 'toggleLove' as const, error: 'Scrobble not found.' });
-	}
-
-	if (target.actorId !== auth.actorId) {
-		return fail(403, {
-			action: 'toggleLove' as const,
-			error: 'You can only love tracks on your own profile.'
-		});
-	}
-
-	const score: 0 | 1 = rawScore === '1' ? 1 : 0;
-	await recordLbFeedback({
-		actorId: auth.actorId,
-		recordingMbid: target.recordingMbid ?? null,
-		recordingMsid: target.id,
-		score,
-		trackMetadata: {
-			artist_name: target.artistName,
-			track_name: target.trackName,
-			release_name: target.albumName || null,
-			additional_info: {
-				duration_ms: target.durationMs ?? null
-			}
-		}
-	});
-
-	return {
-		action: 'toggleLove' as const,
-		ok: true as const,
-		scrobbleId: target.id,
-		loved: score === 1,
-		trackName: target.trackName
-	};
+	return toggleOwnedScrobbleLove(args);
 }
 
 export async function _editScrobbleAction(args: {
@@ -583,156 +454,7 @@ export async function _editScrobbleAction(args: {
 	request: Request;
 	locals: App.Locals;
 }) {
-	const auth = await verifyProfileOwner(args.identifier, args.locals);
-	if (!auth.ok) {
-		return fail(auth.status, { action: 'editScrobble' as const, error: auth.error });
-	}
-
-	const formData = await args.request.formData();
-	const scrobbleId = formStr(formData, 'scrobbleId');
-	const trackName = formStr(formData, 'trackName');
-	const artistName = formStr(formData, 'artistName');
-	const albumName = formStr(formData, 'albumName');
-	const albumArtist = formStr(formData, 'albumArtist');
-	const recordingMbid = formStr(formData, 'recordingMbid');
-	const releaseMbid = formStr(formData, 'releaseMbid');
-	const isrc = formStr(formData, 'isrc');
-	const rememberRule =
-		formData.get('rememberRule') === 'on' || formData.get('rememberRule') === '1';
-	const applyToMatching =
-		formData.get('applyToMatching') === 'on' || formData.get('applyToMatching') === '1';
-
-	if (!scrobbleId) {
-		return fail(400, {
-			action: 'editScrobble' as const,
-			error: 'Missing scrobble ID.',
-			scrobbleId,
-			trackName,
-			artistName,
-			albumName
-		});
-	}
-
-	const [original] = await db
-		.select({
-			artistName: scrobbles.artistName,
-			trackName: scrobbles.trackName,
-			albumName: scrobbles.albumName
-		})
-		.from(scrobbles)
-		.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, auth.actorId)))
-		.limit(1);
-
-	const metadataPatch = {
-		...(formData.has('albumArtist') ? { albumArtist: albumArtist || null } : {}),
-		...(formData.has('recordingMbid') ? { recordingMbid: recordingMbid || null } : {}),
-		...(releaseMbid ? { releaseMbid } : {}),
-		...(formData.has('isrc') ? { isrc: isrc || null } : {})
-	};
-
-	const result = updateScrobbleMetadata(auth.actorId, scrobbleId, {
-		trackName,
-		artistName,
-		albumName,
-		...metadataPatch
-	});
-
-	if (result.status === 'invalid') {
-		return fail(400, {
-			action: 'editScrobble' as const,
-			error: result.error,
-			scrobbleId,
-			trackName,
-			artistName,
-			albumName
-		});
-	}
-
-	if (result.status === 'not_found') {
-		return fail(404, {
-			action: 'editScrobble' as const,
-			error: 'Scrobble not found.',
-			scrobbleId
-		});
-	}
-
-	if (result.status === 'forbidden') {
-		return fail(403, {
-			action: 'editScrobble' as const,
-			error: 'You can only edit your own scrobbles.',
-			scrobbleId
-		});
-	}
-
-	let bulkUpdated = 0;
-	let ruleId: string | null = null;
-	try {
-		if (applyToMatching && original) {
-			const bulk = bulkEditScrobbles(auth.actorId, {
-				match: {
-					excludeScrobbleIds: [scrobbleId],
-					artist: original.artistName,
-					track: original.trackName,
-					album: original.albumName || undefined,
-					matchEmptyAlbum: original.albumName === ''
-				},
-				update: {
-					artist: artistName,
-					track: trackName,
-					album: albumName,
-					...metadataPatch
-				},
-				rememberRule
-			});
-			if (bulk.status === 'invalid') {
-				return fail(400, {
-					action: 'editScrobble' as const,
-					error: bulk.error,
-					scrobbleId,
-					trackName,
-					artistName,
-					albumName
-				});
-			}
-			bulkUpdated = bulk.updated;
-			ruleId = bulk.ruleId;
-		} else if (rememberRule && original) {
-			const rule = upsertRememberedExactRule({
-				actorId: auth.actorId,
-				matchArtist: original.artistName,
-				matchTrack: original.trackName,
-				matchAlbum: original.albumName || null,
-				replaceArtist: artistName,
-				replaceTrack: trackName,
-				replaceAlbum: albumName,
-				replaceAlbumArtist: albumArtist || null
-			});
-			ruleId = rule.id;
-		}
-	} catch (err) {
-		if (err instanceof EditRuleError) {
-			return fail(err.status, {
-				action: 'editScrobble' as const,
-				error: err.message,
-				scrobbleId,
-				trackName,
-				artistName,
-				albumName
-			});
-		}
-		throw err;
-	}
-
-	return {
-		action: 'editScrobble' as const,
-		ok: true as const,
-		scrobbleId: result.scrobble.id,
-		trackName: result.scrobble.trackName,
-		artistName: result.scrobble.artistName,
-		albumName: result.scrobble.albumName,
-		bulkUpdated,
-		ruleId
-	};
+	return editOwnedScrobble(args);
 }
 
 export async function _addScrobbleAction(args: {
