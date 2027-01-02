@@ -3,11 +3,12 @@
 	import EntityHead from '#lib/components/EntityHead.svelte';
 	import EntityHero from '#lib/components/EntityHero.svelte';
 	import EntityPeriodBar from '#lib/components/EntityPeriodBar.svelte';
+	import EntityPersonalSummary from '#lib/components/EntityPersonalSummary.svelte';
 	import EntityRecentPlays from '#lib/components/EntityRecentPlays.svelte';
 	import EntityTopListeners from '#lib/components/EntityTopListeners.svelte';
 	import EntityTopTracks from '#lib/components/EntityTopTracks.svelte';
 	import TagEditor from '#lib/components/TagEditor.svelte';
-	import { albumHref, artistHref } from '#lib/entity-urls';
+	import { albumHref, artistHref, viewerLibraryEntityHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -16,6 +17,15 @@
 	let albumTitle = $derived(entity.album ?? '');
 	let canonicalPath = $derived(albumHref(entity.artist, albumTitle));
 	let metaLine = $derived(entity.release_year ? `Released ${entity.release_year}` : null);
+	let isPersonalScope = $derived(data.scope === 'mine');
+	let viewerPlaysHref = $derived(
+		viewerLibraryEntityHref({
+			username: data.viewer?.username,
+			entityType: 'album',
+			artist: entity.artist,
+			releaseId: entity.release_id
+		})
+	);
 </script>
 
 <EntityHead
@@ -41,6 +51,7 @@
 		totalPlays={entity.stats.total_plays}
 		totalListeners={entity.stats.total_listeners}
 		viewerPlays={entity.stats.viewer_plays}
+		{viewerPlaysHref}
 		tags={entity.tags}
 		bio={entity.bio}
 		backHref={artistHref(entity.artist)}
@@ -61,21 +72,41 @@
 		heading="Tracklist & listening ledger"
 		{canonicalPath}
 		activePeriod={data.period}
+		activeScope={data.scope}
+		showScopeToggle={Boolean(data.viewer)}
 	/>
 
 	<div class="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-12">
 		<div class="min-w-0 space-y-10 lg:col-span-8">
 			<EntityTopTracks
 				tracks={entity.top_tracks}
-				heading="Most played tracks"
-				emptyMessage="No track plays recorded in this period."
+				heading={isPersonalScope ? 'Your most played tracks' : 'Most played tracks'}
+				emptyMessage={isPersonalScope
+					? 'No personal track plays recorded in this period.'
+					: 'No track plays recorded in this period.'}
 			/>
 
-			<EntityRecentPlays plays={entity.recent_plays} variant="album" />
+			<EntityRecentPlays
+				plays={entity.recent_plays}
+				variant="album"
+				heading={isPersonalScope ? 'Your recent plays' : 'Recent plays'}
+				emptyMessage={isPersonalScope
+					? 'No personal plays in this period.'
+					: 'No recent plays in this period.'}
+			/>
 		</div>
 
 		<aside class="min-w-0 space-y-8 lg:col-span-4">
-			<EntityTopListeners listeners={entity.top_listeners} />
+			{#if isPersonalScope}
+				<EntityPersonalSummary
+					totalPlays={entity.viewer_summary?.total_plays ?? entity.stats.viewer_plays ?? 0}
+					firstPlayed={entity.viewer_summary?.first_played ?? null}
+					lastPlayed={entity.viewer_summary?.last_played ?? null}
+					libraryHref={viewerPlaysHref}
+				/>
+			{:else}
+				<EntityTopListeners listeners={entity.top_listeners} />
+			{/if}
 
 			{#if data.otherAlbums.length > 0}
 				<section>

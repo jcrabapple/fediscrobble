@@ -48,11 +48,13 @@ import {
 	extractAtProtoRkey,
 	extractLocalUsernameFromUri,
 	listenPermalinkHref,
-	trackHref
+	trackHref,
+	type EntityScope
 } from '#lib/entity-urls';
 import { getStatsPeriodSince, STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
 
 const VISIBLE_ENTITY_SCOPES: ScrobbleVisibility[] = ['public', 'unlisted'];
+const PERSONAL_ENTITY_SCOPES: ScrobbleVisibility[] = ['public', 'unlisted', 'followers'];
 const ENTITY_META_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const ENTITY_META_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const ENTITY_META_TIMEOUT_MS = 2500;
@@ -65,6 +67,16 @@ export function parseEntityPeriod(raw: string | null | undefined): StatsPeriod {
 		return raw as StatsPeriod;
 	}
 	return 'all';
+}
+
+export function parseEntityScope(
+	raw: string | null | undefined,
+	viewerActorId?: string | null
+): EntityScope {
+	if (raw === 'mine' && viewerActorId) {
+		return 'mine';
+	}
+	return 'global';
 }
 
 export function safeDecodeParam(raw: string): string {
@@ -689,11 +701,19 @@ export interface EntityTopTrackItem {
 	plays: number;
 }
 
+export interface EntityViewerSummary {
+	total_plays: number;
+	first_played: string | null;
+	last_played: string | null;
+}
+
 export interface EntityInfoDto {
 	entity_type: 'artist' | 'album' | 'track';
+	scope?: EntityScope;
 	artist: string;
 	album: string | null;
 	track: string | null;
+	normalized_track_key?: string | null;
 	release_id: string | null;
 	release_year: number | null;
 	duration_ms: number | null;
@@ -719,6 +739,7 @@ export interface EntityInfoDto {
 		viewer_plays: number | null;
 		viewer_loved?: boolean | null;
 	};
+	viewer_summary?: EntityViewerSummary | null;
 	tags: Array<{ tag: string; count: number; source: 'community' | 'personal' }>;
 	viewer_tags: string[] | null;
 	top_listeners: EntityListenerItem[];
@@ -803,15 +824,35 @@ async function resolveEntityTagFields(params: {
 
 function normalizeEntityInfoOptions(options?: {
 	period?: StatsPeriod;
+	scope?: EntityScope;
 	recentLimit?: number;
 	viewerActorId?: string | null;
 	origin?: string;
 }) {
 	const origin = getPublicOrigin(options?.origin);
 	const period = parseEntityPeriod(options?.period);
+	const scope = parseEntityScope(options?.scope, options?.viewerActorId);
 	const since = getStatsPeriodSince(period);
 	const recentLimit = clampLimit(options?.recentLimit, 1, 50, 20);
-	return { origin, period, since, recentLimit };
+	return { origin, period, scope, since, recentLimit };
+}
+
+function buildScopedEntityFilter(
+	entityMatch: SQL | undefined,
+	globalPeriodFilter: SQL | undefined,
+	scope: EntityScope,
+	viewerActorId: string | null | undefined,
+	since: Date | null
+): SQL | undefined {
+	if (scope !== 'mine' || !viewerActorId) {
+		return globalPeriodFilter;
+	}
+	const personalBase = and(
+		entityMatch,
+		eq(scrobbles.actorId, viewerActorId),
+		inArray(scrobbles.visibility, PERSONAL_ENTITY_SCOPES)
+	);
+	return since ? and(personalBase, gte(scrobbles.listenedAt, since)) : personalBase;
 }
 
 function queryEntitySummaryCounts(periodFilter: SQL | undefined) {
@@ -902,10 +943,52 @@ function queryEntityViewerPlayCount(
 			and(
 				entityMatch,
 				eq(scrobbles.actorId, viewerActorId),
+				inArray(scrobbles.visibility, PERSONAL_ENTITY_SCOPES),
 				...(since ? [gte(scrobbles.listenedAt, since)] : [])
 			)
 		)
 		.then((r) => Number(r[0]?.total ?? 0));
+}
+
+function toIsoDateOrNull(raw: Date | number | string | null | undefined): string | null {
+	if (raw === null || raw === undefined) return null;
+	const date =
+		raw instanceof Date
+			? raw
+			: typeof raw === 'number'
+				? new Date(raw < 1_000_000_000_000 ? raw * 1000 : raw)
+				: new Date(raw);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function queryEntityViewerSummary(
+	entityMatch: SQL | undefined,
+	viewerActorId: string | null | undefined
+): Promise<EntityViewerSummary | null> {
+	if (!viewerActorId) return Promise.resolve(null);
+	return db
+		.select({
+			total: sql<number>`count(*)`,
+			firstPlayed: sql<number | null>`min(${scrobbles.listenedAt})`,
+			lastPlayed: sql<number | null>`max(${scrobbles.listenedAt})`
+		})
+		.from(scrobbles)
+		.where(
+			and(
+				entityMatch,
+				eq(scrobbles.actorId, viewerActorId),
+				inArray(scrobbles.visibility, PERSONAL_ENTITY_SCOPES)
+			)
+		)
+		.then((r) => {
+			const row = r[0];
+			const totalPlays = Number(row?.total ?? 0);
+			return {
+				total_plays: totalPlays,
+				first_played: totalPlays > 0 ? toIsoDateOrNull(row?.firstPlayed) : null,
+				last_played: totalPlays > 0 ? toIsoDateOrNull(row?.lastPlayed) : null
+			};
+		});
 }
 
 type EntityTopListenerRow = Awaited<ReturnType<typeof queryEntityTopListeners>>[number];
@@ -979,6 +1062,7 @@ export async function getArtistEntityInfo(
 	rawArtist: string,
 	options?: {
 		period?: StatsPeriod;
+		scope?: EntityScope;
 		recentLimit?: number;
 		viewerActorId?: string | null;
 		origin?: string;
@@ -987,7 +1071,7 @@ export async function getArtistEntityInfo(
 	const decodedArtist = safeDecodeParam(rawArtist);
 	if (!decodedArtist) return null;
 
-	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
+	const { origin, scope, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normArtistKey = normalizeKeyPart(decodedArtist);
 
 	const artistMatch = normArtistKey
@@ -1011,30 +1095,45 @@ export async function getArtistEntityInfo(
 
 	const canonicalArtist = canonicalRow.artistName;
 	const periodFilter = since ? and(visibleBase, gte(scrobbles.listenedAt, since)) : visibleBase;
+	const scopedFilter = buildScopedEntityFilter(
+		artistMatch,
+		periodFilter,
+		scope,
+		options?.viewerActorId,
+		since
+	);
 
-	const [summaryRow, topListenersRows, topAlbumsRows, topTracksRows, recentRows, viewerPlayRow] =
-		await Promise.all([
-			queryEntitySummaryCounts(periodFilter),
-			queryEntityTopListeners(periodFilter),
-			db
-				.select({
-					releaseId: releases.id,
-					albumName: releases.albumName,
-					artistName: releases.artistName,
-					releaseYear: releases.releaseYear,
-					coverUrl: releases.coverUrl,
-					plays: sql<number>`count(*)`.as('plays')
-				})
-				.from(scrobbles)
-				.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
-				.where(and(periodFilter, sql`trim(${releases.albumName}) != ''`))
-				.groupBy(releases.id)
-				.orderBy(desc(sql`count(*)`), asc(releases.albumName))
-				.limit(12),
-			queryEntityTopTracks(periodFilter, 15),
-			queryEntityRecentPlays(periodFilter, recentLimit),
-			queryEntityViewerPlayCount(artistMatch, options?.viewerActorId, since)
-		]);
+	const [
+		summaryRow,
+		topListenersRows,
+		topAlbumsRows,
+		topTracksRows,
+		recentRows,
+		viewerPlayRow,
+		viewerSummary
+	] = await Promise.all([
+		queryEntitySummaryCounts(periodFilter),
+		scope === 'mine' ? Promise.resolve([]) : queryEntityTopListeners(periodFilter),
+		db
+			.select({
+				releaseId: releases.id,
+				albumName: releases.albumName,
+				artistName: releases.artistName,
+				releaseYear: releases.releaseYear,
+				coverUrl: releases.coverUrl,
+				plays: sql<number>`count(*)`.as('plays')
+			})
+			.from(scrobbles)
+			.innerJoin(releases, eq(scrobbles.releaseId, releases.id))
+			.where(and(scopedFilter, sql`trim(${releases.albumName}) != ''`))
+			.groupBy(releases.id)
+			.orderBy(desc(sql`count(*)`), asc(releases.albumName))
+			.limit(12),
+		queryEntityTopTracks(scopedFilter, 15),
+		queryEntityRecentPlays(scopedFilter, recentLimit),
+		queryEntityViewerPlayCount(artistMatch, options?.viewerActorId, since),
+		queryEntityViewerSummary(artistMatch, options?.viewerActorId)
+	]);
 
 	const missingIds = [
 		...topAlbumsRows.filter((a) => !a.coverUrl).map((a) => a.releaseId),
@@ -1066,9 +1165,11 @@ export async function getArtistEntityInfo(
 
 	return {
 		entity_type: 'artist',
+		scope,
 		artist: canonicalArtist,
 		album: null,
 		track: null,
+		normalized_track_key: null,
 		release_id: null,
 		release_year: null,
 		duration_ms: null,
@@ -1089,6 +1190,7 @@ export async function getArtistEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: null
 		},
+		viewer_summary: viewerSummary,
 		tags: entityTags,
 		viewer_tags: viewerTags,
 		top_listeners: mapEntityTopListenersDto(topListenersRows),
@@ -1110,6 +1212,7 @@ export async function getAlbumEntityInfo(
 	rawAlbum: string,
 	options?: {
 		period?: StatsPeriod;
+		scope?: EntityScope;
 		recentLimit?: number;
 		viewerActorId?: string | null;
 		origin?: string;
@@ -1119,7 +1222,7 @@ export async function getAlbumEntityInfo(
 	const decodedAlbum = safeDecodeParam(rawAlbum);
 	if (!decodedArtist || !decodedAlbum) return null;
 
-	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
+	const { origin, scope, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normAlbumKey = normalizeAlbumKey(decodedArtist, decodedAlbum);
 	const normArtistKey = normalizeKeyPart(decodedArtist);
 
@@ -1155,14 +1258,22 @@ export async function getAlbumEntityInfo(
 	const canonicalArtist = releaseRow?.artistName || canonicalPlay.artistName;
 	const canonicalAlbum = releaseRow?.albumName || canonicalPlay.albumName;
 	const periodFilter = since ? and(visibleBase, gte(scrobbles.listenedAt, since)) : visibleBase;
+	const scopedFilter = buildScopedEntityFilter(
+		albumScrobbleMatch,
+		periodFilter,
+		scope,
+		options?.viewerActorId,
+		since
+	);
 
-	const [summaryRow, topListenersRows, topTracksRows, recentRows, viewerPlayRow] =
+	const [summaryRow, topListenersRows, topTracksRows, recentRows, viewerPlayRow, viewerSummary] =
 		await Promise.all([
 			queryEntitySummaryCounts(periodFilter),
-			queryEntityTopListeners(periodFilter),
-			queryEntityTopTracks(periodFilter, 30),
-			queryEntityRecentPlays(periodFilter, recentLimit),
-			queryEntityViewerPlayCount(albumScrobbleMatch, options?.viewerActorId, since)
+			scope === 'mine' ? Promise.resolve([]) : queryEntityTopListeners(periodFilter),
+			queryEntityTopTracks(scopedFilter, 30),
+			queryEntityRecentPlays(scopedFilter, recentLimit),
+			queryEntityViewerPlayCount(albumScrobbleMatch, options?.viewerActorId, since),
+			queryEntityViewerSummary(albumScrobbleMatch, options?.viewerActorId)
 		]);
 
 	if (releaseRow && !releaseRow.coverUrl) {
@@ -1201,9 +1312,11 @@ export async function getAlbumEntityInfo(
 
 	return {
 		entity_type: 'album',
+		scope,
 		artist: canonicalArtist,
 		album: canonicalAlbum,
 		track: null,
+		normalized_track_key: null,
 		release_id: releaseRow?.id ?? null,
 		release_year: releaseRow?.releaseYear ?? null,
 		duration_ms: null,
@@ -1224,6 +1337,7 @@ export async function getAlbumEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: null
 		},
+		viewer_summary: viewerSummary,
 		tags: entityTags,
 		viewer_tags: viewerTags,
 		top_listeners: mapEntityTopListenersDto(topListenersRows),
@@ -1238,6 +1352,7 @@ export async function getTrackEntityInfo(
 	rawTrack: string,
 	options?: {
 		period?: StatsPeriod;
+		scope?: EntityScope;
 		recentLimit?: number;
 		viewerActorId?: string | null;
 		origin?: string;
@@ -1247,13 +1362,11 @@ export async function getTrackEntityInfo(
 	const decodedTrack = safeDecodeParam(rawTrack);
 	if (!decodedArtist || !decodedTrack) return null;
 
-	const { origin, since, recentLimit } = normalizeEntityInfoOptions(options);
+	const { origin, scope, since, recentLimit } = normalizeEntityInfoOptions(options);
 	const normTrackKey = normalizeTrackKey(decodedArtist, decodedTrack);
+	const trackMatch = eq(scrobbles.normalizedTrackKey, normTrackKey);
 
-	const visibleBase = and(
-		eq(scrobbles.normalizedTrackKey, normTrackKey),
-		inArray(scrobbles.visibility, VISIBLE_ENTITY_SCOPES)
-	);
+	const visibleBase = and(trackMatch, inArray(scrobbles.visibility, VISIBLE_ENTITY_SCOPES));
 
 	const [canonicalRow] = await db
 		.select({
@@ -1270,6 +1383,13 @@ export async function getTrackEntityInfo(
 	if (!canonicalRow) return null;
 
 	const periodFilter = since ? and(visibleBase, gte(scrobbles.listenedAt, since)) : visibleBase;
+	const scopedFilter = buildScopedEntityFilter(
+		trackMatch,
+		periodFilter,
+		scope,
+		options?.viewerActorId,
+		since
+	);
 
 	const [
 		summaryRow,
@@ -1278,7 +1398,8 @@ export async function getTrackEntityInfo(
 		topAlbumRow,
 		topListenersRows,
 		recentRows,
-		viewerPlayRow
+		viewerPlayRow,
+		viewerSummary
 	] = await Promise.all([
 		queryEntitySummaryCounts(periodFilter),
 		db
@@ -1322,13 +1443,10 @@ export async function getTrackEntityInfo(
 			.orderBy(desc(sql`count(*)`))
 			.limit(1)
 			.then((r) => r[0] ?? null),
-		queryEntityTopListeners(periodFilter),
-		queryEntityRecentPlays(periodFilter, recentLimit),
-		queryEntityViewerPlayCount(
-			eq(scrobbles.normalizedTrackKey, normTrackKey),
-			options?.viewerActorId,
-			since
-		)
+		scope === 'mine' ? Promise.resolve([]) : queryEntityTopListeners(periodFilter),
+		queryEntityRecentPlays(scopedFilter, recentLimit),
+		queryEntityViewerPlayCount(trackMatch, options?.viewerActorId, since),
+		queryEntityViewerSummary(trackMatch, options?.viewerActorId)
 	]);
 
 	if (topAlbumRow && !topAlbumRow.coverUrl) {
@@ -1359,9 +1477,11 @@ export async function getTrackEntityInfo(
 
 	return {
 		entity_type: 'track',
+		scope,
 		artist: canonicalRow.artistName,
 		album: topAlbumRow?.albumName ?? null,
 		track: canonicalRow.trackName,
+		normalized_track_key: normTrackKey || null,
 		release_id: topAlbumRow?.releaseId ?? null,
 		release_year: topAlbumRow?.releaseYear ?? null,
 		duration_ms: canonicalRow.durationMs ?? null,
@@ -1383,6 +1503,7 @@ export async function getTrackEntityInfo(
 			viewer_plays: viewerPlayRow,
 			viewer_loved: viewerLoveRow
 		},
+		viewer_summary: viewerSummary,
 		tags: entityTags,
 		viewer_tags: viewerTags,
 		top_listeners: mapEntityTopListenersDto(topListenersRows),

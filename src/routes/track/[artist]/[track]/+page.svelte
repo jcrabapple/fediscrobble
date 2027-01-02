@@ -7,11 +7,12 @@
 	import EntityHead from '#lib/components/EntityHead.svelte';
 	import EntityHero from '#lib/components/EntityHero.svelte';
 	import EntityPeriodBar from '#lib/components/EntityPeriodBar.svelte';
+	import EntityPersonalSummary from '#lib/components/EntityPersonalSummary.svelte';
 	import EntityRecentPlays from '#lib/components/EntityRecentPlays.svelte';
 	import EntityTopListeners from '#lib/components/EntityTopListeners.svelte';
 	import ObsessionModal from '#lib/components/ObsessionModal.svelte';
 	import TagEditor from '#lib/components/TagEditor.svelte';
-	import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
+	import { albumHref, artistHref, trackHref, viewerLibraryEntityHref } from '#lib/entity-urls';
 	import { isSameObsessionTrack, type ObsessionView } from '#lib/obsession';
 	import type { PageData } from './$types';
 
@@ -19,6 +20,15 @@
 
 	let entity = $derived(data.entity);
 	let trackTitle = $derived(entity.track ?? '');
+	let isPersonalScope = $derived(data.scope === 'mine');
+	let viewerPlaysHref = $derived(
+		viewerLibraryEntityHref({
+			username: data.viewer?.username,
+			entityType: 'track',
+			artist: entity.artist,
+			normalizedTrackKey: entity.normalized_track_key
+		})
+	);
 	let loveBusy = $state(false);
 	let obsessionModalOpen = $state(false);
 	let obsessionTriggerEl = $state<HTMLButtonElement | null>(null);
@@ -104,6 +114,7 @@
 		totalPlays={entity.stats.total_plays}
 		totalListeners={entity.stats.total_listeners}
 		viewerPlays={entity.stats.viewer_plays}
+		{viewerPlaysHref}
 		loveCount={entity.stats.love_count ?? 0}
 		tags={entity.tags}
 		bio={entity.bio}
@@ -208,15 +219,37 @@
 		/>
 	</div>
 
-	<EntityPeriodBar heading="Listening ledger" {canonicalPath} activePeriod={data.period} />
+	<EntityPeriodBar
+		heading="Listening ledger"
+		{canonicalPath}
+		activePeriod={data.period}
+		activeScope={data.scope}
+		showScopeToggle={Boolean(data.viewer)}
+	/>
 
 	<div class="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-12">
 		<div class="min-w-0 lg:col-span-8">
-			<EntityRecentPlays plays={entity.recent_plays} variant="track" />
+			<EntityRecentPlays
+				plays={entity.recent_plays}
+				variant="track"
+				heading={isPersonalScope ? 'Your recent plays' : 'Recent plays'}
+				emptyMessage={isPersonalScope
+					? 'No personal plays in this period.'
+					: 'No recent plays in this period.'}
+			/>
 		</div>
 
 		<aside class="min-w-0 space-y-8 lg:col-span-4">
-			<EntityTopListeners listeners={entity.top_listeners} />
+			{#if isPersonalScope}
+				<EntityPersonalSummary
+					totalPlays={entity.viewer_summary?.total_plays ?? entity.stats.viewer_plays ?? 0}
+					firstPlayed={entity.viewer_summary?.first_played ?? null}
+					lastPlayed={entity.viewer_summary?.last_played ?? null}
+					libraryHref={viewerPlaysHref}
+				/>
+			{:else}
+				<EntityTopListeners listeners={entity.top_listeners} />
+			{/if}
 
 			{#if entity.album}
 				<section class="fs-panel p-5">

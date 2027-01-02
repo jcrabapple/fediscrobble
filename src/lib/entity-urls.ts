@@ -1,3 +1,7 @@
+import type { StatsPeriod } from '#lib/stats-period';
+
+export type EntityScope = 'global' | 'mine';
+
 export function artistHref(artistName: string): string {
 	return `/artist/${encodeURIComponent(artistName)}`;
 }
@@ -8,6 +12,58 @@ export function albumHref(artistName: string, albumName: string): string {
 
 export function trackHref(artistName: string, trackName: string): string {
 	return `/track/${encodeURIComponent(artistName)}/${encodeURIComponent(trackName)}`;
+}
+
+export function tagHref(tag: string): string {
+	const trimmed = tag.trim();
+	const slug = trimmed
+		.toLowerCase()
+		.replace(/[\s_-]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+	return `/tag/${encodeURIComponent(slug || trimmed)}`;
+}
+
+export function buildEntityViewHref(
+	canonicalPath: string,
+	period: StatsPeriod,
+	scope: EntityScope,
+	options?: { explicitGlobal?: boolean }
+): string {
+	const params = new URLSearchParams();
+	params.set('period', period);
+	if (scope === 'mine' || options?.explicitGlobal) {
+		params.set('scope', scope);
+	}
+	return `${canonicalPath}?${params.toString()}`;
+}
+
+export function viewerLibraryEntityHref(params: {
+	username?: string | null;
+	entityType: 'artist' | 'album' | 'track';
+	artist?: string | null;
+	releaseId?: string | null;
+	normalizedTrackKey?: string | null;
+}): string | null {
+	const username = params.username?.trim();
+	if (!username) return null;
+	const base = `/users/${encodeURIComponent(username)}`;
+	const artist = params.artist?.trim() || null;
+
+	if (params.entityType === 'artist') {
+		return artist ? `${base}?artist=${encodeURIComponent(artist)}` : null;
+	}
+	if (params.entityType === 'album') {
+		const releaseId = params.releaseId?.trim() || null;
+		if (releaseId) {
+			return `${base}?release=${encodeURIComponent(releaseId)}`;
+		}
+		return artist ? `${base}?artist=${encodeURIComponent(artist)}` : null;
+	}
+	const trackKey = params.normalizedTrackKey?.trim() || null;
+	if (trackKey) {
+		return `${base}?track=${encodeURIComponent(trackKey)}`;
+	}
+	return artist ? `${base}?artist=${encodeURIComponent(artist)}` : null;
 }
 
 export function extractLocalUsernameFromUri(

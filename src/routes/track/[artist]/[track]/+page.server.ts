@@ -1,6 +1,11 @@
 import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { getTrackEntityInfo, parseEntityPeriod, safeDecodeParam } from '#lib/server/entities';
+import {
+	getTrackEntityInfo,
+	parseEntityPeriod,
+	parseEntityScope,
+	safeDecodeParam
+} from '#lib/server/entities';
 import { getPublicOrigin } from '#lib/server/federation';
 import { recordLbFeedback } from '#lib/server/listenbrainz';
 import { getActiveObsessionForViewer } from '#lib/server/reports';
@@ -13,11 +18,14 @@ function parseVisibility(raw: string | null | undefined): ObsessionVisibility {
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const period = parseEntityPeriod(url.searchParams.get('period'));
+	const viewerActorId = locals.user?.actor.id ?? null;
+	const scope = parseEntityScope(url.searchParams.get('scope'), viewerActorId);
 	const publicOrigin = getPublicOrigin(url.origin);
 	const entity = await getTrackEntityInfo(params.artist, params.track, {
 		period,
+		scope,
 		recentLimit: 20,
-		viewerActorId: locals.user?.actor.id ?? null,
+		viewerActorId,
 		origin: publicOrigin
 	});
 
@@ -32,6 +40,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 	return {
 		entity,
 		period,
+		scope,
 		publicOrigin,
 		isSignedIn: Boolean(locals.user),
 		viewerObsession,

@@ -3,11 +3,12 @@
 	import EntityHead from '#lib/components/EntityHead.svelte';
 	import EntityHero from '#lib/components/EntityHero.svelte';
 	import EntityPeriodBar from '#lib/components/EntityPeriodBar.svelte';
+	import EntityPersonalSummary from '#lib/components/EntityPersonalSummary.svelte';
 	import EntityRecentPlays from '#lib/components/EntityRecentPlays.svelte';
 	import EntityTopListeners from '#lib/components/EntityTopListeners.svelte';
 	import EntityTopTracks from '#lib/components/EntityTopTracks.svelte';
 	import TagEditor from '#lib/components/TagEditor.svelte';
-	import { albumHref, artistHref } from '#lib/entity-urls';
+	import { albumHref, artistHref, viewerLibraryEntityHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -15,6 +16,14 @@
 	let entity = $derived(data.entity);
 	let canonicalPath = $derived(artistHref(entity.artist));
 	let externalLinks = $derived(Object.entries(entity.external_urls ?? {}));
+	let isPersonalScope = $derived(data.scope === 'mine');
+	let viewerPlaysHref = $derived(
+		viewerLibraryEntityHref({
+			username: data.viewer?.username,
+			entityType: 'artist',
+			artist: entity.artist
+		})
+	);
 </script>
 
 <EntityHead
@@ -38,6 +47,7 @@
 		totalPlays={entity.stats.total_plays}
 		totalListeners={entity.stats.total_listeners}
 		viewerPlays={entity.stats.viewer_plays}
+		{viewerPlaysHref}
 		tags={entity.tags}
 		bio={entity.bio}
 		backHref="/listens"
@@ -57,14 +67,20 @@
 		heading="Catalog & listening ledger"
 		{canonicalPath}
 		activePeriod={data.period}
+		activeScope={data.scope}
+		showScopeToggle={Boolean(data.viewer)}
 	/>
 
 	<div class="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-12">
 		<div class="min-w-0 space-y-10 lg:col-span-8">
 			<section>
-				<h3 class="fs-h2 mb-4">Top albums</h3>
+				<h3 class="fs-h2 mb-4">{isPersonalScope ? 'Your top albums' : 'Top albums'}</h3>
 				{#if entity.top_albums.length === 0}
-					<p class="fs-body text-[var(--fs-muted)]">No album plays recorded in this period.</p>
+					<p class="fs-body text-[var(--fs-muted)]">
+						{isPersonalScope
+							? 'No personal album plays recorded in this period.'
+							: 'No album plays recorded in this period.'}
+					</p>
 				{:else}
 					<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
 						{#each entity.top_albums as alb (alb.release_id)}
@@ -98,15 +114,33 @@
 
 			<EntityTopTracks
 				tracks={entity.top_tracks}
-				heading="Top tracks"
-				emptyMessage="No tracks recorded in this period."
+				heading={isPersonalScope ? 'Your top tracks' : 'Top tracks'}
+				emptyMessage={isPersonalScope
+					? 'No personal track plays recorded in this period.'
+					: 'No tracks recorded in this period.'}
 			/>
 
-			<EntityRecentPlays plays={entity.recent_plays} variant="artist" />
+			<EntityRecentPlays
+				plays={entity.recent_plays}
+				variant="artist"
+				heading={isPersonalScope ? 'Your recent plays' : 'Recent plays'}
+				emptyMessage={isPersonalScope
+					? 'No personal plays in this period.'
+					: 'No recent plays in this period.'}
+			/>
 		</div>
 
 		<aside class="min-w-0 space-y-8 lg:col-span-4">
-			<EntityTopListeners listeners={entity.top_listeners} />
+			{#if isPersonalScope}
+				<EntityPersonalSummary
+					totalPlays={entity.viewer_summary?.total_plays ?? entity.stats.viewer_plays ?? 0}
+					firstPlayed={entity.viewer_summary?.first_played ?? null}
+					lastPlayed={entity.viewer_summary?.last_played ?? null}
+					libraryHref={viewerPlaysHref}
+				/>
+			{:else}
+				<EntityTopListeners listeners={entity.top_listeners} />
+			{/if}
 
 			{#if externalLinks.length > 0 || entity.mbids.artist_mbid}
 				<section class="fs-panel p-5">

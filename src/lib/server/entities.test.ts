@@ -13,6 +13,7 @@ import {
 	getGlobalLeaderboard,
 	getGlobalListensPage,
 	getTrackEntityInfo,
+	parseEntityScope,
 	resolveCachedEntityMetadata,
 	sanitizeHttpsUrl,
 	searchAll,
@@ -23,7 +24,12 @@ import { recordLbFeedback } from './listenbrainz';
 import { normalizeKeyPart, setMusicBrainzRateLimitMsForTest } from './metadata';
 import { getActorCalendarMonths, recordScrobble } from './scrobble';
 import { getGlobalDiscovery } from './social';
-import { actions as trackPageActions } from '../../routes/track/[artist]/[track]/+page.server';
+import { load as loadArtistPage } from '../../routes/artist/[artist]/+page.server';
+import { load as loadAlbumPage } from '../../routes/album/[artist]/[album]/+page.server';
+import {
+	actions as trackPageActions,
+	load as loadTrackPage
+} from '../../routes/track/[artist]/[track]/+page.server';
 import {
 	GET as getArtistApi,
 	OPTIONS as optionsArtistApi
@@ -34,7 +40,15 @@ import { GET as getLeaderboardApi } from '../../routes/api/v1/leaderboard/+serve
 import { GET as getListensApi } from '../../routes/api/v1/listens/+server';
 import { GET as getSearchApi } from '../../routes/api/v1/search/+server';
 import { GET as getWellKnown } from '../../routes/.well-known/fediscrobble/+server';
-import { albumHref, artistHref, listenPermalinkHref, trackHref } from '#lib/entity-urls';
+import {
+	albumHref,
+	artistHref,
+	buildEntityViewHref,
+	listenPermalinkHref,
+	tagHref,
+	trackHref,
+	viewerLibraryEntityHref
+} from '#lib/entity-urls';
 
 let aliceActorId: string;
 let bobActorId: string;
@@ -924,5 +938,176 @@ describe('Non-blocking background entity metadata refresh & transient error hand
 			process.env.FEDISCROBBLE_DISABLE_ARTWORK_FETCH = prevDisable ?? '1';
 			fetchSpy.mockRestore();
 		}
+	});
+
+	it('builds tag, entity view, and viewer library drill-down URLs with clean fallbacks', () => {
+		expect(tagHref('art pop')).toBe('/tag/art-pop');
+		expect(tagHref('R&B')).toBe('/tag/r%26b');
+		expect(buildEntityViewHref('/artist/Bj%C3%B6rk', '30d', 'mine')).toBe(
+			'/artist/Bj%C3%B6rk?period=30d&scope=mine'
+		);
+		expect(buildEntityViewHref('/artist/Bj%C3%B6rk', '30d', 'global')).toBe(
+			'/artist/Bj%C3%B6rk?period=30d'
+		);
+		expect(
+			buildEntityViewHref('/artist/Bj%C3%B6rk', '30d', 'global', { explicitGlobal: true })
+		).toBe('/artist/Bj%C3%B6rk?period=30d&scope=global');
+
+		expect(
+			viewerLibraryEntityHref({
+				username: 'entalice',
+				entityType: 'artist',
+				artist: 'Boards of Canada'
+			})
+		).toBe('/users/entalice?artist=Boards%20of%20Canada');
+		expect(
+			viewerLibraryEntityHref({
+				username: 'entalice',
+				entityType: 'album',
+				artist: 'Boards of Canada',
+				releaseId: 'rel-123'
+			})
+		).toBe('/users/entalice?release=rel-123');
+		expect(
+			viewerLibraryEntityHref({
+				username: 'entalice',
+				entityType: 'album',
+				artist: 'Boards of Canada',
+				releaseId: null
+			})
+		).toBe('/users/entalice?artist=Boards%20of%20Canada');
+		expect(
+			viewerLibraryEntityHref({
+				username: 'entalice',
+				entityType: 'track',
+				artist: 'Boards of Canada',
+				normalizedTrackKey: 'boards of canada::roygbiv'
+			})
+		).toBe('/users/entalice?track=boards%20of%20canada%3A%3Aroygbiv');
+		expect(
+			viewerLibraryEntityHref({
+				username: 'entalice',
+				entityType: 'track',
+				artist: 'Boards of Canada',
+				normalizedTrackKey: null
+			})
+		).toBe('/users/entalice?artist=Boards%20of%20Canada');
+		expect(
+			viewerLibraryEntityHref({
+				username: null,
+				entityType: 'artist',
+				artist: 'Boards of Canada'
+			})
+		).toBeNull();
+	});
+
+	it('scopes artist, album, and track queries to viewerActorId when scope=mine, includes owner followers-only plays, excludes other listeners, and falls back safely when signed out', async () => {
+		expect(parseEntityScope('mine', aliceActorId)).toBe('mine');
+		expect(parseEntityScope('mine', null)).toBe('global');
+		expect(parseEntityScope('global', aliceActorId)).toBe('global');
+		expect(parseEntityScope('invalid', aliceActorId)).toBe('global');
+
+		// Artist page with scope=mine for Alice on Björk Wave1:
+		// Alice has 1 public (Jóga Wave1) + 1 followers (Private Bjork Track); Bob has 1 public (Bachelorette Wave1)
+		const aliceArtist = await getArtistEntityInfo('Björk Wave1', {
+			period: 'all',
+			scope: 'mine',
+			viewerActorId: aliceActorId
+		});
+		expect(aliceArtist).not.toBeNull();
+		expect(aliceArtist!.scope).toBe('mine');
+		// Global hero totals are preserved
+		expect(aliceArtist!.stats.total_plays).toBe(2);
+		expect(aliceArtist!.stats.total_listeners).toBe(2);
+		expect(aliceArtist!.stats.viewer_plays).toBe(2);
+		expect(aliceArtist!.viewer_summary?.total_plays).toBe(2);
+		expect(aliceArtist!.viewer_summary?.first_played).toBeTruthy();
+		expect(aliceArtist!.viewer_summary?.last_played).toBeTruthy();
+		// Personal top tracks include Alice's followers-only track and exclude Bob's track
+		expect(aliceArtist!.top_tracks.map((t) => t.track).sort()).toEqual([
+			'Jóga Wave1',
+			'Private Bjork Track'
+		]);
+		expect(aliceArtist!.top_albums.map((a) => a.album)).toEqual(['Homogenic Wave1']);
+		expect(aliceArtist!.top_albums[0]?.plays).toBe(2);
+		expect(aliceArtist!.recent_plays.every((p) => p.actor.username === 'entalice')).toBe(true);
+		expect(aliceArtist!.top_listeners).toEqual([]);
+
+		// Bob viewing Björk Wave1 with scope=mine sees ONLY Bob's play and NEVER Alice's followers-only play
+		const bobArtist = await getArtistEntityInfo('Björk Wave1', {
+			period: 'all',
+			scope: 'mine',
+			viewerActorId: bobActorId
+		});
+		expect(bobArtist).not.toBeNull();
+		expect(bobArtist!.top_tracks.map((t) => t.track)).toEqual(['Bachelorette Wave1']);
+		expect(bobArtist!.recent_plays.every((p) => p.actor.username === 'entbob')).toBe(true);
+
+		// Album page with scope=mine for Alice on Homogenic Wave1
+		const aliceAlbum = await getAlbumEntityInfo('Björk Wave1', 'Homogenic Wave1', {
+			period: 'all',
+			scope: 'mine',
+			viewerActorId: aliceActorId
+		});
+		expect(aliceAlbum).not.toBeNull();
+		expect(aliceAlbum!.scope).toBe('mine');
+		expect(aliceAlbum!.stats.total_plays).toBe(2);
+		expect(aliceAlbum!.top_tracks.map((t) => t.track).sort()).toEqual([
+			'Jóga Wave1',
+			'Private Bjork Track'
+		]);
+		expect(aliceAlbum!.recent_plays.every((p) => p.actor.username === 'entalice')).toBe(true);
+		expect(aliceAlbum!.top_listeners).toEqual([]);
+
+		// Track page with scope=mine for Alice on Jóga Wave1 (returns normalized_track_key)
+		const aliceTrack = await getTrackEntityInfo('Björk Wave1', 'Jóga Wave1', {
+			period: 'all',
+			scope: 'mine',
+			viewerActorId: aliceActorId
+		});
+		expect(aliceTrack).not.toBeNull();
+		expect(aliceTrack!.scope).toBe('mine');
+		expect(aliceTrack!.normalized_track_key).toBeTruthy();
+		expect(aliceTrack!.recent_plays).toHaveLength(1);
+		expect(aliceTrack!.recent_plays[0]?.actor.username).toBe('entalice');
+		expect(aliceTrack!.top_listeners).toEqual([]);
+
+		// Signed-out request with ?scope=mine on route loaders falls back safely to global
+		const anonArtistLoad = (await loadArtistPage({
+			params: { artist: 'Björk Wave1' },
+			url: new URL('https://fediscrobble.app/artist/Bj%C3%B6rk%20Wave1?scope=mine&period=30d'),
+			locals: anonLocals
+		} as Parameters<typeof loadArtistPage>[0])) as {
+			scope: string;
+			entity: { top_tracks: Array<{ track: string }> };
+		};
+		expect(anonArtistLoad.scope).toBe('global');
+		expect(anonArtistLoad.entity.top_tracks.map((t) => t.track)).not.toContain(
+			'Private Bjork Track'
+		);
+
+		const signedInAlbumLoad = (await loadAlbumPage({
+			params: { artist: 'Björk Wave1', album: 'Homogenic Wave1' },
+			url: new URL(
+				'https://fediscrobble.app/album/Bj%C3%B6rk%20Wave1/Homogenic%20Wave1?scope=mine&period=30d'
+			),
+			locals: aliceLocals
+		} as Parameters<typeof loadAlbumPage>[0])) as {
+			scope: string;
+			entity: { top_tracks: Array<{ track: string }> };
+		};
+		expect(signedInAlbumLoad.scope).toBe('mine');
+		expect(signedInAlbumLoad.entity.top_tracks.map((t) => t.track)).toContain(
+			'Private Bjork Track'
+		);
+
+		const anonTrackLoad = (await loadTrackPage({
+			params: { artist: 'Björk Wave1', track: 'Jóga Wave1' },
+			url: new URL(
+				'https://fediscrobble.app/track/Bj%C3%B6rk%20Wave1/J%C3%B3ga%20Wave1?scope=mine'
+			),
+			locals: anonLocals
+		} as Parameters<typeof loadTrackPage>[0])) as { scope: string };
+		expect(anonTrackLoad.scope).toBe('global');
 	});
 });
