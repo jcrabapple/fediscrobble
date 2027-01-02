@@ -7,13 +7,9 @@ import {
 	isValidPkceChallenge,
 	prepareMastodonOAuthLogin
 } from '#lib/server/auth';
+import { formStr } from '#lib/server/profile-actions';
 
 type MobileAuthParams = MobileAuthQueryParams;
-
-function formStr(formData: FormData, key: string): string {
-	const val = formData.get(key);
-	return typeof val === 'string' ? val.trim() : '';
-}
 
 function validateMobileParams(
 	codeChallenge: string,

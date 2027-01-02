@@ -7,6 +7,20 @@ import type { ScrobbleVisibility } from './scrobble';
 
 const ALLOWED_VISIBILITIES: readonly ScrobbleVisibility[] = ['public', 'unlisted', 'followers'];
 
+export function parseVisibility(raw: string | null | undefined): ScrobbleVisibility | null {
+	if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
+		return raw;
+	}
+	return null;
+}
+
+export function parseVisibilityOrDefault(
+	raw: string | null | undefined,
+	fallback: ScrobbleVisibility = 'public'
+): ScrobbleVisibility {
+	return parseVisibility(raw) ?? fallback;
+}
+
 export interface UpdateAccountVisibilityParams {
 	actorId: string;
 	username?: string;

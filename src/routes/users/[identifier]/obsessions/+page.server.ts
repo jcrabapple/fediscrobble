@@ -1,11 +1,11 @@
 import { error } from '@sveltejs/kit';
 import { desc, eq, sql } from 'drizzle-orm';
 import type { PageServerLoad } from './$types';
-import type { ObsessionVisibility } from '#lib/obsession';
 import { db } from '#lib/server/db';
 import { actors, localAccounts, releases, scrobbles } from '#lib/server/db/schema';
 import { attachObsessionCovers, getActorObsessions } from '#lib/server/reports';
 import { isAcceptedFollower } from '#lib/server/social';
+import { parseVisibilityOrDefault } from '#lib/server/visibility';
 
 export interface RecentObsessionPick {
 	normalizedTrackKey: string;
@@ -14,13 +14,6 @@ export interface RecentObsessionPick {
 	album: string;
 	recordingMbid: string | null;
 	coverUrl: string | null;
-}
-
-function parseVisibility(raw: string | null | undefined): ObsessionVisibility | null {
-	if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
-		return raw;
-	}
-	return null;
 }
 
 export async function _loadObsessionsPageData({
@@ -98,7 +91,7 @@ export async function _loadObsessionsPageData({
 		profile: row,
 		isOwner,
 		defaultVisibility: isOwner
-			? (parseVisibility(locals.user?.account.defaultVisibility) ?? 'public')
+			? parseVisibilityOrDefault(locals.user?.account.defaultVisibility)
 			: null,
 		recentTracks,
 		active: raw.active ? (enriched[0] ?? null) : null,

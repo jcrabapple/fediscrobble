@@ -4,12 +4,7 @@ import { getTrackEntityInfo, parseEntityPeriod, safeDecodeParam } from '#lib/ser
 import { getPublicOrigin } from '#lib/server/federation';
 import { recordLbFeedback } from '#lib/server/listenbrainz';
 import { getActiveObsessionForViewer } from '#lib/server/reports';
-import type { ObsessionVisibility } from '#lib/obsession';
-
-function parseVisibility(raw: string | null | undefined): ObsessionVisibility {
-	if (raw === 'unlisted' || raw === 'followers') return raw;
-	return 'public';
-}
+import { parseVisibilityOrDefault } from '#lib/server/visibility';
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const period = parseEntityPeriod(url.searchParams.get('period'));
@@ -35,7 +30,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		publicOrigin,
 		isSignedIn: Boolean(locals.user),
 		viewerObsession,
-		defaultVisibility: parseVisibility(locals.user?.account.defaultVisibility)
+		defaultVisibility: parseVisibilityOrDefault(locals.user?.account.defaultVisibility)
 	};
 };
 

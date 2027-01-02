@@ -340,6 +340,116 @@ describe('Single-listen permalinks, visibility, ATProto resolver, and Fedify hoo
 		expect(deleted).toBeUndefined();
 	});
 
+	it('supports PR #47 optional field clearing, self-excluding bulk edit, empty-album matching, and invalid ID rejection on listen permalinks', async () => {
+		const recordingMbid = '8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e';
+		const isrc = 'GBAYE0601498';
+
+		const primary = await recordScrobble(ownerActorId, {
+			artistName: 'Permalink Bulk Artist',
+			trackName: 'Permalink Bulk Track',
+			albumName: '',
+			albumArtist: 'Original Album Artist',
+			recordingMbid,
+			isrc,
+			visibility: 'public',
+			listenedAt: new Date('2026-12-21T20:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+		const matchingEmptyAlbum = await recordScrobble(ownerActorId, {
+			artistName: 'Permalink Bulk Artist',
+			trackName: 'Permalink Bulk Track',
+			albumName: '',
+			albumArtist: 'Original Album Artist',
+			recordingMbid,
+			isrc,
+			visibility: 'public',
+			listenedAt: new Date('2026-12-21T20:05:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+		const nonEmptyAlbum = await recordScrobble(ownerActorId, {
+			artistName: 'Permalink Bulk Artist',
+			trackName: 'Permalink Bulk Track',
+			albumName: 'Distinct Album',
+			albumArtist: 'Keep This Album Artist',
+			visibility: 'public',
+			listenedAt: new Date('2026-12-21T20:10:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+
+		expect(primary.status).toBe('recorded');
+		expect(matchingEmptyAlbum.status).toBe('recorded');
+		expect(nonEmptyAlbum.status).toBe('recorded');
+
+		// Invalid recordingMbid must fail with 400
+		const invalidRes = await usersListenActions.editScrobble({
+			params: { identifier: 'permowner', id: primary.scrobbleId! },
+			request: makeFormRequest(
+				{
+					trackName: 'Permalink Bulk Track',
+					artistName: 'Permalink Bulk Artist',
+					albumName: '',
+					recordingMbid: 'not-a-valid-uuid'
+				},
+				`https://fediscrobble.app/users/permowner/listens/${primary.scrobbleId!}`
+			),
+			locals: ownerLocals
+		} as Parameters<typeof usersListenActions.editScrobble>[0]);
+		expect(isActionFailure(invalidRes)).toBe(true);
+		if (isActionFailure(invalidRes)) expect(invalidRes.status).toBe(400);
+
+		// Clearing optional fields with applyToMatching=on updates only the matching empty-album sibling (excluding self)
+		const clearAndBulkRes = await shortListenActions.editScrobble({
+			params: { identifier: 'permowner', id: primary.scrobbleId! },
+			request: makeFormRequest(
+				{
+					trackName: 'Permalink Bulk Track',
+					artistName: 'Permalink Bulk Artist',
+					albumName: '',
+					albumArtist: '',
+					recordingMbid: '',
+					isrc: '',
+					applyToMatching: 'on'
+				},
+				`https://fediscrobble.app/@permowner/listens/${primary.scrobbleId!}`
+			),
+			locals: ownerLocals
+		} as Parameters<typeof shortListenActions.editScrobble>[0]);
+		expect(isActionFailure(clearAndBulkRes)).toBe(false);
+		expect(clearAndBulkRes).toMatchObject({
+			action: 'editScrobble',
+			ok: true,
+			scrobbleId: primary.scrobbleId!,
+			bulkUpdated: 1
+		});
+
+		const [updatedPrimary] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, primary.scrobbleId!));
+		const [updatedSibling] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, matchingEmptyAlbum.scrobbleId!));
+		const [untouchedOtherAlbum] = await db
+			.select()
+			.from(scrobbles)
+			.where(eq(scrobbles.id, nonEmptyAlbum.scrobbleId!));
+
+		expect(updatedPrimary.albumArtist).toBeNull();
+		expect(updatedPrimary.recordingMbid).toBeNull();
+		expect(updatedPrimary.isrc).toBeNull();
+
+		expect(updatedSibling.albumArtist).toBeNull();
+		expect(updatedSibling.recordingMbid).toBeNull();
+		expect(updatedSibling.isrc).toBeNull();
+
+		expect(untouchedOtherAlbum.albumName).toBe('Distinct Album');
+		expect(untouchedOtherAlbum.albumArtist).toBe('Keep This Album Artist');
+	});
+
 	it('preserves Fedify ActivityPub Listen JSON-LD negotiation, redirects /@.../listens/..., and bypasses Fedify on POST', async () => {
 		const apRes = await federation.fetch(
 			new Request(`https://fediscrobble.app/users/permowner/listens/${publicScrobbleId}`, {
