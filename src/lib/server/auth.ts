@@ -334,6 +334,17 @@ export async function consumeOAuthState(state: string) {
 	return record ?? null;
 }
 
+export async function consumeOAuthStateForError(state: string) {
+	const trimmed = state.trim();
+	if (!trimmed) return null;
+	const [record] = await db.delete(oauthStates).where(eq(oauthStates.state, trimmed)).returning({
+		mobileRedirectUri: oauthStates.mobileRedirectUri,
+		mobileState: oauthStates.mobileState
+	});
+
+	return record ?? null;
+}
+
 export interface PrepareMastodonOAuthLoginParams {
 	rawHandle: string;
 	url: URL;
