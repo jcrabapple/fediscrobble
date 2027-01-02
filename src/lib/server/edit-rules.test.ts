@@ -1415,4 +1415,59 @@ describe('chunked batch worker edit-rule evaluation', () => {
 		expect(ipcCalls).toBeLessThanOrEqual(10);
 		expect(elapsedMs).toBeLessThan(100);
 	});
+
+	it('paginates applyEditRulesRetroactively with cursor and respects hasMore', async () => {
+		const [pageActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/rulescursor',
+				handle: '@rulescursor@fediscrobble.app',
+				displayName: 'Rules Cursor',
+				isLocal: true
+			})
+			.returning();
+		const rule = createActorEditRule(pageActor.id, {
+			kind: 'regex',
+			name: 'Cursor Rename',
+			regex_pattern: '^Old Cursor Band$',
+			regex_flags: 'i',
+			regex_fields: ['artist'],
+			replace_artist: 'New Cursor Band'
+		});
+		const base = Date.parse('2026-06-01T12:00:00Z');
+		for (let i = 0; i < 3; i += 1) {
+			await recordScrobble(pageActor.id, {
+				artistName: 'Old Cursor Band',
+				trackName: `Track ${i}`,
+				albumName: 'Cursor LP',
+				listenedAt: new Date(base + i * 300_000),
+				skipFederation: true,
+				skipStream: true,
+				skipEditRules: true
+			});
+		}
+
+		const batch1 = await applyEditRulesRetroactively({
+			actorId: pageActor.id,
+			ruleId: rule.id,
+			dryRun: false,
+			limit: 2
+		});
+		expect(batch1.scanned).toBe(2);
+		expect(batch1.updated).toBe(2);
+		expect(batch1.hasMore).toBe(true);
+		expect(batch1.nextCursor).toBeTruthy();
+
+		const batch2 = await applyEditRulesRetroactively({
+			actorId: pageActor.id,
+			ruleId: rule.id,
+			dryRun: false,
+			limit: 2,
+			cursor: batch1.nextCursor
+		});
+		expect(batch2.scanned).toBe(1);
+		expect(batch2.updated).toBe(1);
+		expect(batch2.hasMore).toBe(false);
+		expect(batch2.nextCursor).toBeNull();
+	});
 });

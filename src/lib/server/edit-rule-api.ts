@@ -112,13 +112,15 @@ export async function handleApplyEditRules(actorId: string, request: Request): P
 		typeof body.rule_id === 'string' && body.rule_id.trim() ? body.rule_id.trim() : null;
 	const dryRun = body.dry_run !== false;
 	const rawLimit = typeof body.limit === 'number' ? body.limit : 2000;
+	const cursor = typeof body.cursor === 'string' && body.cursor.trim() ? body.cursor.trim() : null;
 
 	try {
 		const result = await applyEditRulesRetroactively({
 			actorId,
 			ruleId,
 			dryRun,
-			limit: Number.isFinite(rawLimit) ? rawLimit : 2000
+			limit: Number.isFinite(rawLimit) ? rawLimit : 2000,
+			cursor
 		});
 		return json(result, { headers: EDIT_RULE_NO_STORE });
 	} catch (e) {

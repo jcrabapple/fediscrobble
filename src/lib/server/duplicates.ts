@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import { db } from './db';
 import { releases, scrobbles } from './db/schema';
+import { normalizeKeyPart } from './metadata';
 import {
 	bulkDeleteScrobbles,
 	dispatchEditSyncHooks,
@@ -218,10 +219,24 @@ function groupRowsIntoClusters(
 	});
 
 	const uf = new UnionFind(ascRows.length);
+	const clusterMinMs = new Float64Array(ascRows.length);
+	for (let i = 0; i < ascRows.length; i++) {
+		clusterMinMs[i] = ascRows[i].listenedAt.getTime();
+	}
 	const pairReasons = new Map<number, Set<DuplicateMatchReason>>();
 
+	const unionWithMinMs = (idxA: number, idxB: number) => {
+		const ra = uf.find(idxA);
+		const rb = uf.find(idxB);
+		if (ra === rb) return;
+		const minMs = Math.min(clusterMinMs[ra], clusterMinMs[rb]);
+		uf.union(ra, rb);
+		const root = uf.find(ra);
+		clusterMinMs[root] = minMs;
+	};
+
 	const recordReason = (idxA: number, idxB: number, reason: DuplicateMatchReason) => {
-		uf.union(idxA, idxB);
+		unionWithMinMs(idxA, idxB);
 		let set = pairReasons.get(idxA);
 		if (!set) {
 			set = new Set();
@@ -243,7 +258,8 @@ function groupRowsIntoClusters(
 	const keysForRow = (row: RawScrobbleScanRow) => ({
 		mbid: hasNonEmptyString(row.recordingMbid) ? row.recordingMbid!.trim().toLowerCase() : null,
 		isrc: hasNonEmptyString(row.isrc) ? row.isrc!.trim().toUpperCase() : null,
-		trackKey: hasNonEmptyString(row.normalizedTrackKey) ? row.normalizedTrackKey.trim() : null
+		trackKey: hasNonEmptyString(row.normalizedTrackKey) ? row.normalizedTrackKey.trim() : null,
+		titleKey: hasNonEmptyString(row.trackName) ? normalizeKeyPart(row.trackName) : null
 	});
 
 	const removeFromBucket = (map: Map<string, number[]>, key: string | null, idx: number) => {
@@ -261,6 +277,42 @@ function groupRowsIntoClusters(
 		}
 	};
 
+	const canPairRows = (candIdx: number, curIdx: number, reason: DuplicateMatchReason): boolean => {
+		const curMs = ascRows[curIdx].listenedAt.getTime();
+		const candMs = ascRows[candIdx].listenedAt.getTime();
+		const deltaMs = curMs - candMs;
+		if (deltaMs > windowMs) return false;
+		// Prevent unbounded transitive Union-Find chaining past windowMs
+		if (curMs - clusterMinMs[uf.find(candIdx)] > windowMs) return false;
+
+		// Duration-aware repeat guard: legitimate back-to-back repeats of short tracks are not duplicates
+		const d1 = ascRows[candIdx].durationMs;
+		const d2 = ascRows[curIdx].durationMs;
+		const pos1 = typeof d1 === 'number' && Number.isFinite(d1) && d1 > 0 ? d1 : null;
+		const pos2 = typeof d2 === 'number' && Number.isFinite(d2) && d2 > 0 ? d2 : null;
+		const minDur = pos1 !== null && pos2 !== null ? Math.min(pos1, pos2) : (pos1 ?? pos2);
+		if (minDur !== null && deltaMs >= Math.max(5_000, Math.floor(minDur * 0.85))) {
+			return false;
+		}
+
+		// Require matching track key, normalized title, or whole-word title prefix when pairing by ISRC
+		if (reason === 'isrc') {
+			const kc = rowKeys[candIdx];
+			const ki = rowKeys[curIdx];
+			const sameTrackKey = Boolean(kc.trackKey && ki.trackKey && kc.trackKey === ki.trackKey);
+			const sameTitleKey = Boolean(kc.titleKey && ki.titleKey && kc.titleKey === ki.titleKey);
+			let prefixTitleMatch = false;
+			if (!sameTrackKey && !sameTitleKey && kc.titleKey && ki.titleKey) {
+				const shorter = kc.titleKey.length <= ki.titleKey.length ? kc.titleKey : ki.titleKey;
+				const longer = kc.titleKey.length <= ki.titleKey.length ? ki.titleKey : kc.titleKey;
+				prefixTitleMatch = shorter.length >= 4 && longer.startsWith(`${shorter} `);
+			}
+			if (!sameTrackKey && !sameTitleKey && !prefixTitleMatch) return false;
+		}
+
+		return true;
+	};
+
 	const addAndMatch = (
 		map: Map<string, number[]>,
 		key: string | null,
@@ -270,8 +322,13 @@ function groupRowsIntoClusters(
 		if (!key) return;
 		let list = map.get(key);
 		if (list && list.length > 0) {
-			// Union with the most recent active play sharing this key
-			recordReason(list[list.length - 1], idx, reason);
+			// Match against the most recent compatible active play sharing this key
+			for (let j = list.length - 1; j >= 0; j -= 1) {
+				if (canPairRows(list[j], idx, reason)) {
+					recordReason(list[j], idx, reason);
+					break;
+				}
+			}
 			list.push(idx);
 		} else {
 			list = [idx];

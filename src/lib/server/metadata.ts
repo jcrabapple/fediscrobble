@@ -4,7 +4,7 @@ import { nowPlaying, releases, rotationItems, scrobbles } from './db/schema';
 
 const BRACKET_GROUP_RE = /\s*[([][^()[\]]+[)\]]/g;
 const EDITION_KEYWORD_RE =
-	/\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus|explicit|clean|edition|version|mono|stereo|live)\b/i;
+	/\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus|explicit|clean|edition|mono|stereo)\b/i;
 const DASH_EDITION_RE =
 	/\s*-\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe|expanded|anniversary|bonus\s+track|explicit|single|ep)\b.*$/i;
 
@@ -57,7 +57,13 @@ export interface ReleaseArtworkMeta {
 }
 
 export function stripEditionSuffixes(raw: string): string {
-	const bounded = raw.trim().slice(0, 500);
+	const bounded = raw
+		.trim()
+		.slice(0, 500)
+		.replace(/（/g, '(')
+		.replace(/）/g, ')')
+		.replace(/【/g, '[')
+		.replace(/】/g, ']');
 	const withoutBrackets = bounded.replace(BRACKET_GROUP_RE, (match) =>
 		EDITION_KEYWORD_RE.test(match) ? '' : match
 	);
@@ -111,10 +117,12 @@ export function extractPrimaryArtist(raw: string): string {
 export function normalizeKeyPart(raw: string): string {
 	const stripped = stripEditionSuffixes(raw);
 	const unicodeClean = stripped
+		.normalize('NFKC')
 		.toLowerCase()
-		.normalize('NFKD')
+		.normalize('NFD')
 		.replace(/[\u0300-\u036f]/g, '')
-		.replace(/[^\p{L}\p{N}]+/gu, ' ')
+		.normalize('NFC')
+		.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
 		.trim();
 
 	if (unicodeClean.length > 0) {

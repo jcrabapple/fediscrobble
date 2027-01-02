@@ -6,9 +6,11 @@ import {
 	lbJson,
 	makeSyntheticMsid
 } from '#lib/server/listenbrainz';
+import { parseAccountPrefs } from '#lib/server/scheduler';
 import {
 	recordScrobble,
 	recordScrobblesBatch,
+	type ArtistMbidCredit,
 	type ScrobbleVisibility,
 	updateNowPlaying
 } from '#lib/server/scrobble';
@@ -22,6 +24,7 @@ const MAX_IMPORT_BATCH = 1000;
 interface ListenBrainzAdditionalInfo {
 	duration_ms?: number;
 	duration?: number;
+	album_artist?: string;
 	release_mbid?: string;
 	recording_mbid?: string;
 	track_mbid?: string;
@@ -34,13 +37,25 @@ interface ListenBrainzAdditionalInfo {
 	fediscrobble_visibility?: ScrobbleVisibility;
 }
 
+interface ListenBrainzMbidMapping {
+	release_mbid?: string;
+	recording_mbid?: string;
+	artist_mbids?: string[];
+	artists?: Array<{
+		artist_credit_name?: string;
+		artist_mbid?: string;
+	}>;
+}
+
 interface ListenBrainzPayloadItem {
 	listened_at?: number;
 	track_metadata?: {
 		artist_name?: string;
+		album_artist?: string;
 		track_name?: string;
 		release_name?: string;
 		additional_info?: ListenBrainzAdditionalInfo;
+		mbid_mapping?: ListenBrainzMbidMapping;
 	};
 }
 
@@ -80,19 +95,56 @@ function cleanOptionalMbid(raw: unknown): string | null {
 	return trimmed ? trimmed : null;
 }
 
+function extractAlbumArtist(meta?: ListenBrainzPayloadItem['track_metadata']): string | null {
+	const raw = meta?.album_artist ?? meta?.additional_info?.album_artist;
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	return trimmed ? trimmed.slice(0, 300) : null;
+}
+
 function extractArtistMbids(
 	raw: unknown,
-	artistName: string
-): Array<{ name: string; mbid?: string | null }> | null {
-	if (!Array.isArray(raw)) return null;
-	const out: Array<{ name: string; mbid?: string | null }> = [];
-	for (const entry of raw.slice(0, 20)) {
+	artistName: string,
+	mapping?: ListenBrainzMbidMapping
+): ArtistMbidCredit[] | null {
+	if (Array.isArray(mapping?.artists) && mapping.artists.length > 0) {
+		const mapped: ArtistMbidCredit[] = [];
+		for (const entry of mapping.artists.slice(0, 20)) {
+			const mbid = cleanOptionalMbid(entry?.artist_mbid);
+			const creditName =
+				typeof entry?.artist_credit_name === 'string' && entry.artist_credit_name.trim()
+					? entry.artist_credit_name.trim()
+					: '';
+			if (!mbid) continue;
+			mapped.push({ name: creditName || artistName, mbid });
+		}
+		if (mapped.length > 0) return mapped;
+	}
+
+	const sourceMbids = Array.isArray(raw)
+		? raw
+		: Array.isArray(mapping?.artist_mbids)
+			? mapping.artist_mbids
+			: null;
+	if (!sourceMbids) return null;
+
+	const cleanMbids: string[] = [];
+	for (const entry of sourceMbids.slice(0, 20)) {
 		if (typeof entry !== 'string') continue;
 		const trimmed = entry.trim();
-		if (!trimmed) continue;
-		out.push({ name: artistName, mbid: trimmed });
+		if (trimmed) cleanMbids.push(trimmed);
 	}
-	return out.length > 0 ? out : null;
+	if (cleanMbids.length === 0) return null;
+
+	if (cleanMbids.length === 1) {
+		return [{ name: artistName, mbid: cleanMbids[0] }];
+	}
+
+	// Never duplicate the combined artist_name string onto every MBID in a multi-artist credit.
+	return cleanMbids.map((mbid, idx) => ({
+		name: idx === 0 ? artistName : `Artist ${idx + 1}`,
+		mbid
+	}));
 }
 
 function extractOriginUrl(raw: unknown): string | null {
@@ -179,11 +231,12 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		artistName: string;
 		trackName: string;
 		albumName: string;
+		albumArtist: string | null;
 		durationMs: number | null;
 		releaseMbid: string | null;
 		recordingMbid: string | null;
 		trackMbId: string | null;
-		artistMbids: Array<{ name: string; mbid?: string | null }> | null;
+		artistMbids: ArtistMbidCredit[] | null;
 		isrc: string | null;
 		originUrl: string | null;
 		mediaPlayer: string | null;
@@ -206,15 +259,25 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		if (!listenedAt) {
 			return lbError(400, 'Invalid listened_at timestamp.');
 		}
+		const mapping = meta.mbid_mapping;
 		validatedItems.push({
 			artistName: meta.artist_name,
 			trackName: meta.track_name,
 			albumName: typeof meta.release_name === 'string' ? meta.release_name : '',
+			albumArtist: extractAlbumArtist(meta),
 			durationMs: extractDurationMs(meta.additional_info),
-			releaseMbid: cleanOptionalMbid(meta.additional_info?.release_mbid),
-			recordingMbid: cleanOptionalMbid(meta.additional_info?.recording_mbid),
+			releaseMbid:
+				cleanOptionalMbid(meta.additional_info?.release_mbid) ??
+				cleanOptionalMbid(mapping?.release_mbid),
+			recordingMbid:
+				cleanOptionalMbid(meta.additional_info?.recording_mbid) ??
+				cleanOptionalMbid(mapping?.recording_mbid),
 			trackMbId: cleanOptionalMbid(meta.additional_info?.track_mbid),
-			artistMbids: extractArtistMbids(meta.additional_info?.artist_mbids, meta.artist_name),
+			artistMbids: extractArtistMbids(
+				meta.additional_info?.artist_mbids,
+				meta.artist_name,
+				mapping
+			),
 			isrc: cleanOptionalMbid(meta.additional_info?.isrc),
 			originUrl: extractOriginUrl(meta.additional_info?.origin_url),
 			mediaPlayer: extractMediaPlayer(meta.additional_info),
@@ -237,13 +300,15 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const isImport = listenType === 'import';
 
 	if (isImport) {
+		const applyRulesOnImport = parseAccountPrefs(match.account.prefsJson).applyEditRulesOnImport;
 		const batch = await recordScrobblesBatch(
 			match.actor.id,
 			validatedItems.map((item) => ({
 				...item,
 				skipFederation: true,
 				skipStream: true
-			}))
+			})),
+			{ skipEditRules: !applyRulesOnImport }
 		);
 		accepted = batch.recorded;
 		skipped = batch.duplicates;

@@ -902,4 +902,39 @@ describe('ATProto OAuth 2.1 (PKCE + PAR + ES256 DPoP)', () => {
 		});
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
+
+	it('rejects authorization server metadata when scopes_supported omits atproto', async () => {
+		const urlMod = await import('./url');
+		const { discoverAtProtoOAuthServer } = await import('./atproto-oauth');
+		const fetchSpy = vi
+			.spyOn(urlMod, 'safePublicFetch')
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						resource: 'https://pds-scope.example',
+						authorization_servers: ['https://as-scope.example']
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						issuer: 'https://as-scope.example',
+						authorization_endpoint: 'https://as-scope.example/authorize',
+						token_endpoint: 'https://as-scope.example/token',
+						pushed_authorization_request_endpoint: 'https://as-scope.example/par',
+						scopes_supported: ['openid', 'profile']
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+		try {
+			await expect(discoverAtProtoOAuthServer('https://pds-scope.example')).rejects.toThrow(
+				/atproto scope/i
+			);
+		} finally {
+			fetchSpy.mockRestore();
+		}
+	});
 });

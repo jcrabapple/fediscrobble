@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { error, redirect } from '@sveltejs/kit';
+import { redirect } from '@sveltejs/kit';
 import { and, eq, or } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import {
@@ -31,22 +31,61 @@ interface MastodonAccount {
 	note?: string;
 }
 
-function validateSameOriginActorUrl(
+async function validateActorUrlForInstance(
 	rawUrl: string | undefined,
 	instanceDomain: string,
 	username: string
-): string {
+): Promise<string | null> {
 	const fallback = `https://${instanceDomain}/@${encodeURIComponent(username)}`;
 	if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+	let parsed: URL;
 	try {
-		const parsed = new URL(rawUrl.trim());
-		if (parsed.protocol !== 'https:' || parsed.host.toLowerCase() !== instanceDomain) {
-			error(403, `OAuth profile URL hostname does not match ${instanceDomain}`);
-		}
-		return parsed.href;
-	} catch (err) {
-		if (err && typeof err === 'object' && 'status' in err) throw err;
+		parsed = new URL(rawUrl.trim());
+	} catch {
 		return fallback;
+	}
+	if (parsed.protocol !== 'https:') return null;
+	const profileHost = parsed.host.toLowerCase().replace(/\.+$/, '');
+	if (profileHost === instanceDomain) {
+		return parsed.href;
+	}
+	// Support split-domain WebFinger (LOCAL_DOMAIN !== WEB_DOMAIN) when WebFinger confirms the same self host
+	if (isPrivateHost(profileHost) || !isInstanceAllowed(profileHost)) {
+		return null;
+	}
+	try {
+		const wfUrl = `https://${profileHost}/.well-known/webfinger?resource=acct:${encodeURIComponent(username.toLowerCase())}@${encodeURIComponent(profileHost)}`;
+		const wfResp = await safePublicFetch(
+			wfUrl,
+			{
+				headers: { Accept: 'application/jrd+json, application/json' },
+				signal: AbortSignal.timeout(4000)
+			},
+			3
+		);
+		if (!wfResp.ok) {
+			await wfResp.body?.cancel().catch(() => {});
+			return null;
+		}
+		const jrd = (await wfResp.json()) as {
+			links?: Array<{ rel?: string; type?: string; href?: string }>;
+		};
+		const matchesInstance = jrd.links?.some((l) => {
+			if (l.rel !== 'self' || typeof l.href !== 'string') return false;
+			if (l.type && !l.type.includes('activity+json') && !l.type.includes('ld+json')) return false;
+			try {
+				const selfParsed = new URL(l.href);
+				return (
+					selfParsed.protocol === 'https:' &&
+					selfParsed.host.toLowerCase().replace(/\.+$/, '') === instanceDomain
+				);
+			} catch {
+				return false;
+			}
+		});
+		return matchesInstance ? parsed.href : null;
+	} catch {
+		return null;
 	}
 }
 
@@ -167,11 +206,14 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	const mastodonAccountId =
 		typeof profile.id === 'string' && profile.id.trim() ? profile.id.trim() : null;
-	const mastodonActorUri = validateSameOriginActorUrl(
+	const mastodonActorUri = await validateActorUrlForInstance(
 		profile.url,
 		instanceDomain,
 		profile.username
 	);
+	if (!mastodonActorUri) {
+		failCallback(`OAuth profile URL hostname does not match ${instanceDomain}.`);
+	}
 	const avatarUrl = sanitizeAvatarUrl(profile.avatar);
 	const encryptedToken = encryptSecret(tokenData.access_token);
 	const localDomain = new URL(publicOrigin).host;

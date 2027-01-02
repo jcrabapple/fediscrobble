@@ -52,7 +52,7 @@ import {
 } from '#lib/entity-urls';
 import { getStatsPeriodSince, STATS_PERIODS, type StatsPeriod } from '#lib/stats-period';
 
-const VISIBLE_ENTITY_SCOPES: ScrobbleVisibility[] = ['public', 'unlisted'];
+const VISIBLE_ENTITY_SCOPES: ScrobbleVisibility[] = ['public'];
 const ENTITY_META_HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const ENTITY_META_MISS_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const ENTITY_META_TIMEOUT_MS = 2500;
@@ -1910,7 +1910,7 @@ export async function getGlobalLeaderboard(options?: {
 			})
 			.from(scrobbles)
 			.where(periodClause)
-			.groupBy(scrobbles.artistName)
+			.groupBy(scrobbles.normalizedArtistKey)
 			.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 			.limit(limit),
 		db
@@ -2186,7 +2186,6 @@ export async function searchAll(options: {
 		scope,
 		actors: actorRows.map((a) => {
 			const username = a.username ?? extractLocalUsernameFromUri(a.uri, a.isLocal);
-			const atParts = a.uri.startsWith('at://') ? a.uri.slice('at://'.length).split('/')[0] : null;
 			return {
 				username,
 				handle: a.handle,
@@ -2194,9 +2193,7 @@ export async function searchAll(options: {
 				avatar_url: a.avatarUrl,
 				url: username
 					? `/users/${encodeURIComponent(username)}`
-					: atParts
-						? `/search?q=${encodeURIComponent(a.handle)}`
-						: `/search?q=${encodeURIComponent(a.handle)}`
+					: `/listens?actor=${encodeURIComponent(a.handle)}`
 			};
 		}),
 		artists: artistRows.map((a) => ({

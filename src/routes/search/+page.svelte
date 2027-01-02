@@ -12,7 +12,8 @@
 		{ id: 'actors', label: 'Listeners' },
 		{ id: 'artists', label: 'Artists' },
 		{ id: 'albums', label: 'Albums' },
-		{ id: 'tracks', label: 'Tracks' }
+		{ id: 'tracks', label: 'Tracks' },
+		{ id: 'tags', label: 'Tags' }
 	] as const;
 
 	function buildTabHref(nextType: string, nextScope = data.scope): string {
@@ -28,13 +29,15 @@
 			? data.results.actors.length +
 					data.results.artists.length +
 					data.results.albums.length +
-					data.results.tracks.length
+					data.results.tracks.length +
+					(data.results.tags?.length ?? 0)
 			: 0
 	);
 </script>
 
 <svelte:head>
 	<title>{data.q ? `Search: ${data.q}` : 'Search'} · FediScrobble</title>
+	<meta name="robots" content="noindex, follow" />
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
@@ -226,6 +229,25 @@
 									<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
 										{track.plays.toLocaleString()}
 										{track.plays === 1 ? 'play' : 'plays'}
+									</span>
+								</li>
+							{/each}
+						</ul>
+					</section>
+				{/if}
+
+				{#if (data.results.tags?.length ?? 0) > 0}
+					<section>
+						<h2 class="fs-h2 mb-4">Tags</h2>
+						<ul class="fs-panel divide-y divide-[var(--fs-line)]">
+							{#each data.results.tags ?? [] as tag (tag.tag)}
+								<li class="flex items-center justify-between gap-3 px-4 py-3">
+									<!-- eslint-disable svelte/no-navigation-without-resolve -->
+									<a href={tag.url} class="fs-body fs-link truncate">#{tag.tag}</a>
+									<!-- eslint-enable svelte/no-navigation-without-resolve -->
+									<span class="fs-meta fs-tabular shrink-0 text-[var(--fs-muted)]">
+										{tag.count.toLocaleString()}
+										{tag.count === 1 ? 'item' : 'items'}
 									</span>
 								</li>
 							{/each}

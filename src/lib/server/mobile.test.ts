@@ -1027,4 +1027,119 @@ describe('Mobile PKCE pairing, device tokens, and REST API', () => {
 		expect(nonMobile.headers.get('cache-control')).toBeNull();
 		expect(nonMobile.headers.get('content-type')).toBe('text/html');
 	});
+
+	it('supports mobile listens filters, home extended fields, and pending follow requests', async () => {
+		const { GET: getMobileListens } = await import('../../routes/api/v1/mobile/listens/+server');
+		const { GET: getMobileFriends } = await import('../../routes/api/v1/mobile/friends/+server');
+		const { POST: postMobileFollowRequest, DELETE: deleteMobileFollowRequest } =
+			await import('../../routes/api/v1/mobile/follows/requests/+server');
+		const { apFollows } = await import('./db/schema');
+
+		await db.insert(scrobbles).values({
+			actorId: mobileActorId,
+			trackName: 'Midnight Filter Song',
+			artistName: 'Parity Band',
+			albumName: 'Filter Album',
+			albumArtist: 'Various Artists',
+			mediaPlayer: 'Symfonium',
+			normalizedTrackKey: 'parity band::midnight filter song',
+			normalizedArtistKey: 'parity band',
+			visibility: 'public',
+			source: 'listenbrainz',
+			listenedAt: new Date('2026-11-15T12:00:00Z')
+		});
+
+		const homeRes = await getMobileHome({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/home', {
+				headers: { Authorization: `Token ${WEB_TOKEN}` }
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/home')
+		} as Parameters<typeof getMobileHome>[0]);
+		expect(homeRes.status).toBe(200);
+		const homeJson = (await homeRes.json()) as {
+			recent_spins: Array<{ album_artist?: string | null; media_player?: string | null }>;
+			active_obsession?: unknown;
+		};
+		expect(
+			homeJson.recent_spins.some(
+				(s) => s.album_artist === 'Various Artists' && s.media_player === 'Symfonium'
+			)
+		).toBe(true);
+		expect('active_obsession' in homeJson).toBe(true);
+
+		const listensRes = await getMobileListens({
+			request: new Request(
+				'https://fediscrobble.app/api/v1/mobile/listens?q=Midnight&media_player=Symfonium&min_ts=2026-11-01T00:00:00Z&max_ts=2026-12-01T00:00:00Z',
+				{ headers: { Authorization: `Token ${WEB_TOKEN}` } }
+			),
+			url: new URL(
+				'https://fediscrobble.app/api/v1/mobile/listens?q=Midnight&media_player=Symfonium&min_ts=2026-11-01T00:00:00Z&max_ts=2026-12-01T00:00:00Z'
+			)
+		} as Parameters<typeof getMobileListens>[0]);
+		expect(listensRes.status).toBe(200);
+		const listensJson = (await listensRes.json()) as {
+			total: number;
+			listens: Array<{ track: string; media_player?: string | null }>;
+		};
+		expect(listensJson.total).toBe(1);
+		expect(listensJson.listens[0].track).toBe('Midnight Filter Song');
+		expect(listensJson.listens[0].media_player).toBe('Symfonium');
+
+		const [reqActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/mobreq',
+				handle: '@mobreq@fediscrobble.app',
+				displayName: 'Mobile Requester',
+				isLocal: true
+			})
+			.returning();
+		const [followRow] = await db
+			.insert(apFollows)
+			.values({
+				followerActorId: reqActor.id,
+				targetActorId: mobileActorId,
+				state: 'pending'
+			})
+			.returning();
+
+		const friendsRes = await getMobileFriends({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/friends', {
+				headers: { Authorization: `Token ${WEB_TOKEN}` }
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/friends')
+		} as Parameters<typeof getMobileFriends>[0]);
+		const friendsJson = (await friendsRes.json()) as {
+			pending_requests: Array<{ followId: string }>;
+			pending_requests_count: number;
+		};
+		expect(friendsJson.pending_requests_count).toBeGreaterThanOrEqual(1);
+		expect(friendsJson.pending_requests.some((r) => r.followId === followRow.id)).toBe(true);
+
+		const approveRes = await postMobileFollowRequest({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/follows/requests', {
+				method: 'POST',
+				headers: {
+					Authorization: `Token ${WEB_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ follow_id: followRow.id })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/follows/requests')
+		} as Parameters<typeof postMobileFollowRequest>[0]);
+		expect(approveRes.status).toBe(200);
+
+		const removeRes = await deleteMobileFollowRequest({
+			request: new Request('https://fediscrobble.app/api/v1/mobile/follows/requests', {
+				method: 'DELETE',
+				headers: {
+					Authorization: `Token ${WEB_TOKEN}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({ follow_id: followRow.id })
+			}),
+			url: new URL('https://fediscrobble.app/api/v1/mobile/follows/requests')
+		} as Parameters<typeof deleteMobileFollowRequest>[0]);
+		expect(removeRes.status).toBe(200);
+	});
 });

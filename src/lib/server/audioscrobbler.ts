@@ -15,6 +15,7 @@ export interface ParsedAudioscrobblerTrack {
 	artistName: string;
 	trackName: string;
 	albumName: string;
+	albumArtist?: string | null;
 	listenedAt: Date;
 	durationMs: number | null;
 	recordingMbid: string | null;
@@ -141,6 +142,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 		if (!artist || !track) continue;
 
 		const album = params.get(`album[${i}]`)?.trim() || '';
+		const albumArtist = params.get(`albumArtist[${i}]`)?.trim() || null;
 		const listenedAt = parseScrobbleTimestamp(params.get(`timestamp[${i}]`));
 		const durRaw = params.get(`duration[${i}]`);
 		const durSec = durRaw ? Number.parseInt(durRaw, 10) : NaN;
@@ -151,6 +153,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 			artistName: artist,
 			trackName: track,
 			albumName: album,
+			albumArtist,
 			listenedAt,
 			durationMs,
 			recordingMbid: mbid
@@ -164,6 +167,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 	const track = params.get('track')?.trim();
 	if (artist && track) {
 		const album = params.get('album')?.trim() || '';
+		const albumArtist = params.get('albumArtist')?.trim() || null;
 		const listenedAt = parseScrobbleTimestamp(params.get('timestamp'));
 		const durRaw = params.get('duration');
 		const durSec = durRaw ? Number.parseInt(durRaw, 10) : NaN;
@@ -174,6 +178,7 @@ export function parseAudioscrobblerBatch(params: URLSearchParams): ParsedAudiosc
 			artistName: artist,
 			trackName: track,
 			albumName: album,
+			albumArtist,
 			listenedAt,
 			durationMs,
 			recordingMbid: mbid
@@ -338,6 +343,7 @@ export async function handleAudioscrobblerRequest(params: URLSearchParams): Prom
 				artistName: item.artistName,
 				trackName: item.trackName,
 				albumName: item.albumName,
+				albumArtist: item.albumArtist ?? null,
 				durationMs: item.durationMs,
 				recordingMbid: item.recordingMbid,
 				listenedAt: item.listenedAt,

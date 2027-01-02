@@ -25,16 +25,25 @@
 
 <svelte:head>
 	<title>#{data.tag} · FediScrobble</title>
+	<link
+		rel="canonical"
+		href={`${data.publicOrigin}/tag/${encodeURIComponent(data.normalizedTag)}`}
+	/>
 </svelte:head>
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	<section class="fs-panel-warm p-6 sm:p-8">
-		<p class="fs-meta text-[var(--fs-muted)]">Tag</p>
-		<h1 class="fs-display">#{data.tag}</h1>
-		<p class="fs-body mt-2 text-[var(--fs-muted)]">
-			{data.totalCount.toLocaleString()}
-			{data.totalCount === 1 ? 'entity' : 'entities'} tagged publicly
-		</p>
+		<div class="flex flex-wrap items-end justify-between gap-3">
+			<div>
+				<p class="fs-meta text-[var(--fs-muted)]">Tag</p>
+				<h1 class="fs-display">#{data.tag}</h1>
+				<p class="fs-body mt-2 text-[var(--fs-muted)]">
+					{data.totalCount.toLocaleString()}
+					{data.totalCount === 1 ? 'entity' : 'entities'} tagged publicly
+				</p>
+			</div>
+			<a href="/tags" class="fs-btn-ghost shrink-0">Browse all tags</a>
+		</div>
 	</section>
 
 	<div class="mt-6 border-b border-[var(--fs-line)]">

@@ -1,16 +1,27 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db, fedifySqlite } from './db';
-import { actors, localAccounts, releases, scrobbles } from './db/schema';
+import {
+	actors,
+	localAccounts,
+	obsessions,
+	releases,
+	scrobbles,
+	systemMeta,
+	trackFeedback,
+	userTags
+} from './db/schema';
 import { generateScrobbleToken, hashScrobbleToken } from './auth';
 import {
 	BatchScrobbleError,
 	DEFAULT_BATCH_CHUNK_SIZE,
+	NORM_KEY_V2_META_KEY,
 	getProfileStats,
 	recordScrobble,
 	recordScrobblesBatch,
 	registerScrobbleFederationHook,
 	registerScrobbleMirrorHook,
+	runNormalizationV2Backfill,
 	updateNowPlaying,
 	updateScrobbleMetadata,
 	type FederatedScrobblePayload
@@ -966,5 +977,206 @@ describe('async federation, mirroring, and stream side effects', () => {
 				process.env.FEDISCROBBLE_DISABLE_FEDERATION = prevDisable;
 			}
 		}
+	});
+
+	it('allows 5s short-track repeat dedup floor and looks up known duration when omitted', async () => {
+		const [shortActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/shorttrackb3',
+				handle: '@shorttrackb3@fediscrobble.app',
+				displayName: 'Short Track',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		const t0 = Date.parse('2026-09-01T12:00:00Z');
+		const first = await recordScrobble(shortActor.id, {
+			artistName: 'Interlude Artist',
+			trackName: 'Ten Second Sting',
+			durationMs: 10_000,
+			listenedAt: new Date(t0),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 9s later with duration omitted: known duration 10s -> narrowed window 8s -> recorded as repeat!
+		const second = await recordScrobble(shortActor.id, {
+			artistName: 'Interlude Artist',
+			trackName: 'Ten Second Sting',
+			listenedAt: new Date(t0 + 9_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		// 6s later: inside 8s window -> deduplicated!
+		const third = await recordScrobble(shortActor.id, {
+			artistName: 'Interlude Artist',
+			trackName: 'Ten Second Sting',
+			listenedAt: new Date(t0 + 15_000),
+			skipFederation: true,
+			skipStream: true
+		});
+		expect(first.status).toBe('recorded');
+		expect(second.status).toBe('recorded');
+		expect(third.status).toBe('duplicate');
+	});
+
+	it('migrates feedback, tags, and obsessions when editing the last scrobble of a track', async () => {
+		const [migActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/entitymigb4',
+				handle: '@entitymigb4@fediscrobble.app',
+				displayName: 'Entity Migrator',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		const rec = await recordScrobble(migActor.id, {
+			artistName: 'Old Typo Band',
+			trackName: 'Old Typo Song',
+			albumName: 'Old Album',
+			listenedAt: new Date('2026-08-01T10:00:00Z'),
+			skipFederation: true,
+			skipStream: true
+		});
+		const oldTrackKey = normalizeTrackKey('Old Typo Band', 'Old Typo Song');
+		const oldArtistKey = normalizeKeyPart('Old Typo Band');
+		await db.insert(trackFeedback).values({
+			actorId: migActor.id,
+			normalizedTrackKey: oldTrackKey,
+			trackName: 'Old Typo Song',
+			artistName: 'Old Typo Band',
+			albumName: 'Old Album',
+			recordingMsid: 'msid-old-typo',
+			score: 1
+		});
+		await db.insert(userTags).values({
+			actorId: migActor.id,
+			entityType: 'artist',
+			normalizedEntityKey: oldArtistKey,
+			entityArtistName: 'Old Typo Band',
+			entityName: 'Old Typo Band',
+			tag: 'shoegaze',
+			normalizedTag: 'shoegaze'
+		});
+		await db.insert(obsessions).values({
+			actorId: migActor.id,
+			trackName: 'Old Typo Song',
+			artistName: 'Old Typo Band',
+			albumName: 'Old Album',
+			normalizedTrackKey: oldTrackKey,
+			expiresAt: new Date(Date.now() + 86_400_000)
+		});
+
+		const edited = updateScrobbleMetadata(migActor.id, rec.scrobbleId!, {
+			artistName: 'Fixed Band',
+			trackName: 'Fixed Song',
+			albumName: 'Fixed Album'
+		});
+		expect(edited.status).toBe('updated');
+
+		const [fb] = await db
+			.select()
+			.from(trackFeedback)
+			.where(eq(trackFeedback.actorId, migActor.id));
+		expect(fb?.normalizedTrackKey).toBe(normalizeTrackKey('Fixed Band', 'Fixed Song'));
+		expect(fb?.artistName).toBe('Fixed Band');
+
+		const [tag] = await db.select().from(userTags).where(eq(userTags.actorId, migActor.id));
+		expect(tag?.normalizedEntityKey).toBe(normalizeKeyPart('Fixed Band'));
+
+		const [obs] = await db.select().from(obsessions).where(eq(obsessions.actorId, migActor.id));
+		expect(obs?.normalizedTrackKey).toBe(normalizeTrackKey('Fixed Band', 'Fixed Song'));
+	});
+
+	it('runs normalization v2 backfill idempotently, merges colliding releases, and remaps albumArtist', async () => {
+		const [bfActor] = await db
+			.insert(actors)
+			.values({
+				uri: 'https://fediscrobble.app/users/normv2actor',
+				handle: '@normv2actor@fediscrobble.app',
+				displayName: 'Norm V2',
+				isLocal: true
+			})
+			.returning({ id: actors.id });
+
+		await db.delete(systemMeta).where(eq(systemMeta.key, NORM_KEY_V2_META_KEY));
+		const [relWinner] = await db
+			.insert(releases)
+			.values({
+				artistName: 'Norm Band',
+				albumName: 'Colliding LP (Remastered)',
+				normalizedKey: 'legacy-key-rel-1',
+				coverUrl: 'https://example.com/norm-cover.jpg'
+			})
+			.returning();
+		const [relLoser] = await db
+			.insert(releases)
+			.values({
+				artistName: 'Norm Band',
+				albumName: 'Colliding LP',
+				normalizedKey: 'legacy-key-rel-2',
+				mbid: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+			})
+			.returning();
+
+		await db.insert(scrobbles).values({
+			actorId: bfActor.id,
+			releaseId: relLoser.id,
+			artistName: 'Guest Artist',
+			trackName: 'Norm Song',
+			albumName: 'Colliding LP',
+			albumArtist: 'Comp Host',
+			normalizedArtistKey: 'legacy-artist',
+			normalizedTrackKey: 'legacy-track',
+			listenedAt: new Date('2026-07-01T12:00:00Z'),
+			source: 'manual',
+			visibility: 'public'
+		});
+		await db.insert(trackFeedback).values([
+			{
+				actorId: bfActor.id,
+				normalizedTrackKey: 'legacy-fb-1',
+				trackName: 'Song （Remastered）',
+				artistName: 'Norm Band',
+				recordingMsid: 'msid-1',
+				score: 0
+			},
+			{
+				actorId: bfActor.id,
+				normalizedTrackKey: 'legacy-fb-2',
+				trackName: 'Song',
+				artistName: 'Norm Band',
+				recordingMsid: 'msid-2',
+				score: 1
+			}
+		]);
+
+		const first = runNormalizationV2Backfill();
+		expect(first.ran).toBe(true);
+		expect(first.releasesMerged).toBeGreaterThanOrEqual(1);
+		expect(first.scrobblesUpdated).toBeGreaterThanOrEqual(1);
+		expect(first.feedbackUpdated).toBeGreaterThanOrEqual(1);
+
+		// Surviving release retains both coverUrl and mbid
+		const [mergedRel] = await db.select().from(releases).where(eq(releases.id, relWinner.id));
+		expect(mergedRel?.coverUrl).toBe('https://example.com/norm-cover.jpg');
+		expect(mergedRel?.mbid).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+
+		// Scrobble remapped to albumArtist release and normalized v2 keys
+		const [scrob] = await db.select().from(scrobbles).where(eq(scrobbles.actorId, bfActor.id));
+		expect(scrob?.normalizedArtistKey).toBe(normalizeKeyPart('Guest Artist'));
+		expect(scrob?.normalizedTrackKey).toBe(normalizeTrackKey('Guest Artist', 'Norm Song'));
+		const [compRel] = await db.select().from(releases).where(eq(releases.id, scrob.releaseId!));
+		expect(compRel?.artistName).toBe('Comp Host');
+
+		// Feedback collision kept higher score (1)
+		const fbs = await db.select().from(trackFeedback).where(eq(trackFeedback.actorId, bfActor.id));
+		expect(fbs).toHaveLength(1);
+		expect(fbs[0]?.score).toBe(1);
+
+		// Second run is a no-op
+		const second = runNormalizationV2Backfill();
+		expect(second.ran).toBe(false);
 	});
 });

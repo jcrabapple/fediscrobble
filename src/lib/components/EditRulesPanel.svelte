@@ -408,36 +408,53 @@
 			setRulePending(rule.id, 'preview');
 		}
 		try {
-			const res = await fetch('/api/edit-rules/apply', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(
-					rule ? { dry_run: true, limit: 2000, rule_id: rule.id } : { dry_run: true, limit: 2000 }
-				)
-			});
-			const body = await parseJsonSafe<{
-				scanned?: number;
-				matched?: number;
-				samples?: RetroactiveApplySample[];
-			}>(res);
-			if (epoch !== previewEpoch) return;
-			if (!res.ok) {
-				setBanner(body.error ?? 'Could not preview rule matches.', 'error');
-				return;
+			const MAX_BATCHES = 25;
+			let totalScanned = 0;
+			let totalMatched = 0;
+			const allSamples: RetroactiveApplySample[] = [];
+			let cursor: string | null = null;
+			for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
+				const res: Response = await fetch('/api/edit-rules/apply', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						dry_run: true,
+						limit: 2000,
+						...(rule ? { rule_id: rule.id } : {}),
+						...(cursor ? { cursor } : {})
+					})
+				});
+				const body: {
+					error?: string;
+					scanned?: number;
+					matched?: number;
+					samples?: RetroactiveApplySample[];
+					nextCursor?: string | null;
+					hasMore?: boolean;
+				} = await parseJsonSafe(res);
+				if (epoch !== previewEpoch) return;
+				if (!res.ok) {
+					setBanner(body.error ?? 'Could not preview rule matches.', 'error');
+					return;
+				}
+				totalScanned += body.scanned ?? 0;
+				totalMatched += body.matched ?? 0;
+				if (Array.isArray(body.samples) && allSamples.length < 12) {
+					allSamples.push(...body.samples.slice(0, 12 - allSamples.length));
+				}
+				if (!body.hasMore || !body.nextCursor) break;
+				cursor = body.nextCursor;
 			}
-			const scanned = body.scanned ?? 0;
-			const matched = body.matched ?? 0;
-			const samples = Array.isArray(body.samples) ? body.samples : [];
 			applyPreview = {
-				scanned,
-				matched,
-				samples,
+				scanned: totalScanned,
+				matched: totalMatched,
+				samples: allSamples,
 				ruleId: rule?.id ?? null,
 				ruleName: rule?.name ?? null
 			};
 			setBanner(
-				formatDryRunPreviewBanner(scanned, matched, rule?.name),
-				matched > 0 ? 'success' : 'warning'
+				formatDryRunPreviewBanner(totalScanned, totalMatched, rule?.name),
+				totalMatched > 0 ? 'success' : 'warning'
 			);
 		} catch {
 			if (epoch !== previewEpoch) return;
@@ -471,32 +488,43 @@
 		applyingRules = true;
 		previewEpoch += 1;
 		try {
-			const res = await fetch('/api/edit-rules/apply', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(
-					targetRuleId
-						? { dry_run: false, limit: 2000, rule_id: targetRuleId }
-						: { dry_run: false, limit: 2000 }
-				)
-			});
-			const body = await parseJsonSafe<{
-				scanned?: number;
-				matched?: number;
-				updated?: number;
-			}>(res);
-			if (!res.ok) {
-				setBanner(body.error ?? 'Could not apply edit rules.', 'error');
-				return;
+			const MAX_BATCHES = 25;
+			let totalScanned = 0;
+			let totalMatched = 0;
+			let totalUpdated = 0;
+			let cursor: string | null = null;
+			for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
+				const res: Response = await fetch('/api/edit-rules/apply', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						dry_run: false,
+						limit: 2000,
+						...(targetRuleId ? { rule_id: targetRuleId } : {}),
+						...(cursor ? { cursor } : {})
+					})
+				});
+				const body: {
+					error?: string;
+					scanned?: number;
+					matched?: number;
+					updated?: number;
+					nextCursor?: string | null;
+					hasMore?: boolean;
+				} = await parseJsonSafe(res);
+				if (!res.ok) {
+					setBanner(body.error ?? 'Could not apply edit rules.', 'error');
+					return;
+				}
+				totalScanned += body.scanned ?? 0;
+				totalMatched += body.matched ?? 0;
+				totalUpdated += body.updated ?? 0;
+				if (!body.hasMore || !body.nextCursor) break;
+				cursor = body.nextCursor;
 			}
 			applyPreview = null;
 			setBanner(
-				formatApplySummaryBanner(
-					body.scanned ?? 0,
-					body.matched ?? 0,
-					body.updated ?? 0,
-					targetRuleName
-				),
+				formatApplySummaryBanner(totalScanned, totalMatched, totalUpdated, targetRuleName),
 				'success'
 			);
 			await loadRules();

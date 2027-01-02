@@ -19,7 +19,7 @@ export const GET: RequestHandler = ({ url }) => {
 			stream: `${origin}/api/v1/stream/listens`,
 			listens: `${origin}/api/v1/listens`,
 			leaderboard: `${origin}/api/v1/leaderboard?period={today|week|month|all_time}`,
-			search: `${origin}/api/v1/search?q={query}&type={all|actors|artists|albums|tracks}`,
+			search: `${origin}/api/v1/search?q={query}&type={all|actors|artists|albums|tracks|tags}`,
 			entities: {
 				artist: `${origin}/api/v1/entities/artist/{artist}`,
 				album: `${origin}/api/v1/entities/album/{artist}/{album}`,
