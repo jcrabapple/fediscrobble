@@ -15,6 +15,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 			listening_room: feed.listeningRoom,
 			following: feed.following,
 			recent_plays: feed.recentPlays,
+			pending_requests: feed.pendingFollowerRequests,
 			pending_requests_count: feed.pendingFollowerRequests.length
 		},
 		{ headers: PRIVATE_NO_STORE }

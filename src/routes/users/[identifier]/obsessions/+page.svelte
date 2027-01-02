@@ -122,6 +122,10 @@
 
 <svelte:head>
 	<title>Obsessions — {displayName} · FediScrobble</title>
+	<link
+		rel="canonical"
+		href={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}/obsessions`}
+	/>
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-4 pt-6 pb-14 sm:px-6">

@@ -8,9 +8,16 @@ export interface NormalizedListen {
 	trackName: string;
 	albumName: string;
 	listenedAt: string;
+	albumArtist?: string | null;
 	durationMs?: number | null;
 	releaseMbid?: string | null;
 	recordingMbid?: string | null;
+	trackMbId?: string | null;
+	artistMbids?: string[] | null;
+	isrc?: string | null;
+	originUrl?: string | null;
+	mediaPlayer?: string | null;
+	visibility?: 'public' | 'unlisted' | 'followers' | null;
 }
 
 export interface ValidationIssue {
@@ -211,7 +218,12 @@ export function parseLastFmCsvDetailed(csvText: string, fileName?: string): Pars
 		'album_mbid',
 		'release_mbid',
 		'track_mbid',
-		'recording_mbid'
+		'recording_mbid',
+		'album_artist',
+		'duration',
+		'duration_ms',
+		'isrc',
+		'visibility'
 	]);
 	const headerMatchCount = firstRowLower.filter((col) => headerTokens.has(col)).length;
 	const hasHeader = headerMatchCount >= 2;
@@ -223,6 +235,12 @@ export function parseLastFmCsvDetailed(csvText: string, fileName?: string): Pars
 	let utsIdx = -1;
 	let releaseMbidIdx = -1;
 	let recordingMbidIdx = -1;
+	let trackMbidIdx = -1;
+	let albumArtistIdx = -1;
+	let durationSecIdx = -1;
+	let durationMsIdx = -1;
+	let isrcIdx = -1;
+	let visibilityIdx = -1;
 
 	if (hasHeader) {
 		artistIdx = firstRowLower.findIndex((h) => h === 'artist' || h === 'artist_name');
@@ -237,7 +255,13 @@ export function parseLastFmCsvDetailed(csvText: string, fileName?: string): Pars
 			(h) => h === 'utc_time' || h === 'date' || h === 'listened_at' || h === 'datetime'
 		);
 		releaseMbidIdx = firstRowLower.findIndex((h) => h === 'album_mbid' || h === 'release_mbid');
-		recordingMbidIdx = firstRowLower.findIndex((h) => h === 'track_mbid' || h === 'recording_mbid');
+		recordingMbidIdx = firstRowLower.findIndex((h) => h === 'recording_mbid');
+		trackMbidIdx = firstRowLower.findIndex((h) => h === 'track_mbid');
+		albumArtistIdx = firstRowLower.findIndex((h) => h === 'album_artist');
+		durationSecIdx = firstRowLower.findIndex((h) => h === 'duration');
+		durationMsIdx = firstRowLower.findIndex((h) => h === 'duration_ms');
+		isrcIdx = firstRowLower.findIndex((h) => h === 'isrc');
+		visibilityIdx = firstRowLower.findIndex((h) => h === 'visibility');
 	}
 
 	const startIndex = hasHeader ? 1 : 0;
@@ -274,18 +298,36 @@ export function parseLastFmCsvDetailed(csvText: string, fileName?: string): Pars
 
 		const releaseMbid =
 			releaseMbidIdx >= 0 && cols[releaseMbidIdx]?.trim() ? cols[releaseMbidIdx].trim() : null;
+		const trackMbId =
+			trackMbidIdx >= 0 && cols[trackMbidIdx]?.trim() ? cols[trackMbidIdx].trim() : null;
 		const recordingMbid =
 			recordingMbidIdx >= 0 && cols[recordingMbidIdx]?.trim()
 				? cols[recordingMbidIdx].trim()
-				: null;
+				: trackMbId;
+		const albumArtist =
+			albumArtistIdx >= 0 && cols[albumArtistIdx]?.trim() ? cols[albumArtistIdx].trim() : null;
+		const rawDurMs = durationMsIdx >= 0 ? cols[durationMsIdx]?.trim() : '';
+		const rawDurSec = durationSecIdx >= 0 ? cols[durationSecIdx]?.trim() : '';
+		const durationMs =
+			(rawDurMs ? cleanDurationMs(Number(rawDurMs), false) : null) ??
+			(rawDurSec ? cleanDurationMs(Number(rawDurSec), true) : null);
+		const isrc = isrcIdx >= 0 && cols[isrcIdx]?.trim() ? cols[isrcIdx].trim() : null;
+		const rawVis = visibilityIdx >= 0 ? (cols[visibilityIdx]?.trim().toLowerCase() ?? '') : '';
+		const visibility: 'public' | 'unlisted' | 'followers' | null =
+			rawVis === 'public' || rawVis === 'unlisted' || rawVis === 'followers' ? rawVis : null;
 
 		listens.push({
 			artistName,
 			albumName,
 			trackName,
 			listenedAt: listenedAt.toISOString(),
+			...(albumArtist ? { albumArtist } : {}),
+			...(durationMs !== null ? { durationMs } : {}),
 			releaseMbid,
-			recordingMbid
+			recordingMbid,
+			...(trackMbId ? { trackMbId } : {}),
+			...(isrc ? { isrc } : {}),
+			...(visibility ? { visibility } : {})
 		});
 	}
 
@@ -404,14 +446,40 @@ export function parseListenBrainzArchive(text: string, fileName?: string): Parse
 			cleanOptionalString(additional?.recording_mbid) ??
 			cleanOptionalString(mbidMapping?.recording_mbid);
 
+		const rawArtistMbids = Array.isArray(additional?.artist_mbids)
+			? additional.artist_mbids
+			: Array.isArray(mbidMapping?.artist_mbids)
+				? mbidMapping.artist_mbids
+				: null;
+		const artistMbids = rawArtistMbids
+			? rawArtistMbids
+					.filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+					.map((v) => v.trim())
+					.slice(0, 20)
+			: null;
+		const albumArtist =
+			cleanOptionalString(meta.album_artist) ?? cleanOptionalString(additional?.album_artist);
+		const trackMbId = cleanOptionalString(additional?.track_mbid);
+		const isrc = cleanOptionalString(additional?.isrc);
+		const originUrl = cleanOptionalString(additional?.origin_url);
+		const mediaPlayer =
+			cleanOptionalString(additional?.media_player) ??
+			cleanOptionalString(additional?.music_service);
+
 		listens.push({
 			artistName,
 			trackName,
 			albumName,
 			listenedAt: listenedAt.toISOString(),
+			...(albumArtist ? { albumArtist } : {}),
 			durationMs,
 			releaseMbid,
-			recordingMbid
+			recordingMbid,
+			...(trackMbId ? { trackMbId } : {}),
+			...(artistMbids && artistMbids.length > 0 ? { artistMbids } : {}),
+			...(isrc ? { isrc } : {}),
+			...(originUrl ? { originUrl } : {}),
+			...(mediaPlayer ? { mediaPlayer } : {})
 		});
 	}
 
@@ -487,13 +555,21 @@ export function parseSpotifyArchive(text: string, fileName?: string): ParseArchi
 				continue;
 			}
 
-			const durationMs = cleanDurationMs(item.ms_played, false);
+			if (
+				typeof item.ms_played === 'number' &&
+				Number.isFinite(item.ms_played) &&
+				item.ms_played < 30_000
+			) {
+				skipped += 1;
+				recordIssue(issues, rowNum, 'Skipped short play (< 30s)', fileName);
+				continue;
+			}
 			listens.push({
 				artistName,
 				trackName,
 				albumName,
 				listenedAt: listenedAt.toISOString(),
-				durationMs,
+				durationMs: null,
 				releaseMbid: null,
 				recordingMbid: null
 			});
@@ -512,13 +588,21 @@ export function parseSpotifyArchive(text: string, fileName?: string): ParseArchi
 				recordIssue(issues, rowNum, 'Missing or invalid endTime timestamp', fileName);
 				continue;
 			}
-			const durationMs = cleanDurationMs(item.msPlayed, false);
+			if (
+				typeof item.msPlayed === 'number' &&
+				Number.isFinite(item.msPlayed) &&
+				item.msPlayed < 30_000
+			) {
+				skipped += 1;
+				recordIssue(issues, rowNum, 'Skipped short play (< 30s)', fileName);
+				continue;
+			}
 			listens.push({
 				artistName,
 				trackName,
 				albumName: '',
 				listenedAt: listenedAt.toISOString(),
-				durationMs,
+				durationMs: null,
 				releaseMbid: null,
 				recordingMbid: null
 			});
@@ -801,15 +885,37 @@ export function parseFediScrobblePortableArchive(
 				? (item.musicbrainz as Record<string, unknown>)
 				: null;
 
+		const artistMbids = Array.isArray(mb?.artist_mbids)
+			? mb.artist_mbids
+					.filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+					.map((v) => v.trim())
+					.slice(0, 20)
+			: null;
+		const albumArtist = cleanOptionalString(item.album_artist);
+		const trackMbId = cleanOptionalString(mb?.track_mbid) ?? cleanOptionalString(item.track_mbid);
+		const isrc = cleanOptionalString(item.isrc);
+		const originUrl = cleanOptionalString(item.origin_url);
+		const mediaPlayer = cleanOptionalString(item.media_player);
+		const rawVis = cleanOptionalString(item.visibility)?.toLowerCase() ?? '';
+		const visibility: 'public' | 'unlisted' | 'followers' | null =
+			rawVis === 'public' || rawVis === 'unlisted' || rawVis === 'followers' ? rawVis : null;
+
 		listens.push({
 			artistName,
 			trackName,
 			albumName,
 			listenedAt: listenedAt.toISOString(),
+			...(albumArtist ? { albumArtist } : {}),
 			durationMs: cleanDurationMs(item.duration_ms, false),
 			releaseMbid: cleanOptionalString(mb?.release_mbid) ?? cleanOptionalString(item.release_mbid),
 			recordingMbid:
-				cleanOptionalString(mb?.recording_mbid) ?? cleanOptionalString(item.recording_mbid)
+				cleanOptionalString(mb?.recording_mbid) ?? cleanOptionalString(item.recording_mbid),
+			...(trackMbId ? { trackMbId } : {}),
+			...(artistMbids && artistMbids.length > 0 ? { artistMbids } : {}),
+			...(isrc ? { isrc } : {}),
+			...(originUrl ? { originUrl } : {}),
+			...(mediaPlayer ? { mediaPlayer } : {}),
+			...(visibility ? { visibility } : {})
 		});
 	}
 

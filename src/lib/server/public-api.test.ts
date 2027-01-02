@@ -1,7 +1,9 @@
+import { inArray } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { db } from './db';
-import { actors, localAccounts } from './db/schema';
+import { actors, localAccounts, scrobbles } from './db/schema';
 import { recordScrobble, updateNowPlaying } from './scrobble';
+import { buildPublicReadCacheHeaders } from './public-api';
 import { closeAllPublicStreams, getStreamSubscriberCount } from './stream';
 import { stopWeeklyDigestScheduler } from './scheduler';
 import {
@@ -335,5 +337,154 @@ describe('CORS read API, discovery file, SVG badge, and SSE stream', () => {
 		const topInvalid = await fetchTop('bogus');
 		expect(topInvalid.period).toBe('7d');
 		expect(topInvalid.top_artists.map((a) => a.artist)).not.toContain('Quarter Artist');
+	});
+
+	it('includes Vary: Authorization, Cookie on both public and authenticated cache headers', () => {
+		const pub = buildPublicReadCacheHeaders(false, 60);
+		expect(pub['Cache-Control']).toBe('public, max-age=60');
+		expect(pub.Vary).toBe('Authorization, Cookie');
+
+		const priv = buildPublicReadCacheHeaders(true, 60);
+		expect(priv['Cache-Control']).toBe('private, no-store');
+		expect(priv.Vary).toBe('Authorization, Cookie');
+	});
+
+	it('matches completion-timestamp Spotify/Plex long tracks on /at and returns listen_url', async () => {
+		const { GET: getAt } = await import('../../routes/api/v1/actors/[handle]/at/+server');
+		const endTime = new Date('2026-08-01T15:12:00Z');
+		await recordScrobble(apiActorId, {
+			artistName: 'Godspeed You! Black Emperor',
+			trackName: 'Sleep',
+			albumName: 'Lift Your Skinny Fists',
+			durationMs: 12 * 60 * 1000,
+			listenedAt: endTime,
+			source: 'spotify',
+			visibility: 'public',
+			skipFederation: true,
+			skipStream: true
+		});
+
+		const duringRes = await getAt({
+			params: { handle: 'apiuser' },
+			url: new URL('https://fediscrobble.app/api/v1/actors/apiuser/at?ts=2026-08-01T15:03:00Z')
+		} as Parameters<typeof getAt>[0]);
+		expect(duringRes.status).toBe(200);
+		const duringJson = (await duringRes.json()) as {
+			matched: boolean;
+			track: string | null;
+			listen_url?: string | null;
+		};
+		expect(duringJson.matched).toBe(true);
+		expect(duringJson.track).toBe('Sleep');
+		expect(duringJson.listen_url).toContain('/users/apiuser/listens/');
+
+		const afterRes = await getAt({
+			params: { handle: 'apiuser' },
+			url: new URL('https://fediscrobble.app/api/v1/actors/apiuser/at?ts=2026-08-01T15:18:00Z')
+		} as Parameters<typeof getAt>[0]);
+		const afterJson = (await afterRes.json()) as { matched: boolean };
+		expect(afterJson.matched).toBe(false);
+	});
+
+	it('emits SSE event ids and gives Last-Event-ID precedence over ?replay=N including same-ms ties', async () => {
+		const baseTime = new Date(Date.now() + 60_000);
+		const laterTime = new Date(baseTime.getTime() + 1_000);
+		const insertedIds = [
+			'sse-a-tie-before',
+			'sse-b-anchor',
+			'sse-c-tie-after',
+			'sse-d-private',
+			'sse-e-later'
+		];
+
+		await db.insert(scrobbles).values([
+			{
+				id: 'sse-a-tie-before',
+				actorId: apiActorId,
+				trackName: 'Tie Before',
+				artistName: 'SSE Artist',
+				normalizedArtistKey: 'sse artist',
+				normalizedTrackKey: 'sse artist::tie before',
+				visibility: 'public',
+				listenedAt: baseTime
+			},
+			{
+				id: 'sse-b-anchor',
+				actorId: apiActorId,
+				trackName: 'Anchor Track',
+				artistName: 'SSE Artist',
+				normalizedArtistKey: 'sse artist',
+				normalizedTrackKey: 'sse artist::anchor track',
+				visibility: 'public',
+				listenedAt: baseTime
+			},
+			{
+				id: 'sse-c-tie-after',
+				actorId: apiActorId,
+				trackName: 'Tie After',
+				artistName: 'SSE Artist',
+				normalizedArtistKey: 'sse artist',
+				normalizedTrackKey: 'sse artist::tie after',
+				visibility: 'public',
+				listenedAt: baseTime
+			},
+			{
+				id: 'sse-d-private',
+				actorId: apiActorId,
+				trackName: 'Private Later',
+				artistName: 'SSE Artist',
+				normalizedArtistKey: 'sse artist',
+				normalizedTrackKey: 'sse artist::private later',
+				visibility: 'followers',
+				listenedAt: laterTime
+			},
+			{
+				id: 'sse-e-later',
+				actorId: apiActorId,
+				trackName: 'Public Later',
+				artistName: 'SSE Artist',
+				normalizedArtistKey: 'sse artist',
+				normalizedTrackKey: 'sse artist::public later',
+				visibility: 'public',
+				listenedAt: laterTime
+			}
+		]);
+
+		try {
+			const abort = new AbortController();
+			const req = new Request('https://fediscrobble.app/api/v1/stream/listens?replay=5', {
+				headers: { 'Last-Event-ID': 'sse-b-anchor' },
+				signal: abort.signal
+			});
+			const res = await getStream({
+				request: req,
+				url: new URL(req.url)
+			} as Parameters<typeof getStream>[0]);
+			expect(res.status).toBe(200);
+
+			const reader = res.body!.getReader();
+			const decoder = new TextDecoder();
+			let combined = '';
+			while (combined.split('event: listen').length - 1 < 2) {
+				const chunk = await reader.read();
+				if (chunk.done) break;
+				combined += decoder.decode(chunk.value);
+			}
+
+			expect(combined).toContain('id: sse-c-tie-after\nevent: listen');
+			expect(combined).toContain('Tie After');
+			expect(combined).toContain('id: sse-e-later\nevent: listen');
+			expect(combined).toContain('Public Later');
+			expect(combined).not.toContain('Tie Before');
+			expect(combined).not.toContain('Anchor Track');
+			expect(combined).not.toContain('Private Later');
+			expect(combined.indexOf('sse-c-tie-after')).toBeLessThan(combined.indexOf('sse-e-later'));
+
+			abort.abort();
+			await reader.cancel();
+		} finally {
+			closeAllPublicStreams();
+			await db.delete(scrobbles).where(inArray(scrobbles.id, insertedIds));
+		}
 	});
 });

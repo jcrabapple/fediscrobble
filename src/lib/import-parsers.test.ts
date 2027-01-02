@@ -126,12 +126,56 @@ describe('multi-format archive parsers', () => {
 			trackName: 'Weird Fishes/Arpeggi',
 			albumName: 'In Rainbows',
 			listenedAt: '2024-06-15T18:22:10.000Z',
-			durationMs: 214532,
+			durationMs: null,
 			releaseMbid: null,
 			recordingMbid: null
 		});
 		expect(parsed.skipped).toBe(1);
 		expect(parsed.issues[0]?.reason).toContain('podcast/audiobook');
+
+		const withShort = JSON.stringify([
+			{
+				ts: '2024-06-15T18:22:10Z',
+				ms_played: 12000,
+				master_metadata_track_name: 'Skipped Intro',
+				master_metadata_album_artist_name: 'Radiohead',
+				master_metadata_album_album_name: 'In Rainbows'
+			},
+			{
+				endTime: '2024-06-15 18:25',
+				msPlayed: 29999,
+				artistName: 'Radiohead',
+				trackName: 'Skipped Account Data'
+			},
+			{
+				endTime: '2024-06-15 18:30',
+				msPlayed: 30000,
+				artistName: 'Radiohead',
+				trackName: 'Kept Play'
+			}
+		]);
+		const parsedShort = parseSpotifyArchive(withShort, 'short.json');
+		expect(parsedShort.listens.map((l) => l.trackName)).toEqual(['Kept Play']);
+		expect(parsedShort.listens[0]?.durationMs).toBeNull();
+		expect(parsedShort.skipped).toBe(2);
+	});
+
+	it('prefers recording_mbid over track_mbid and parses extended CSV columns', () => {
+		const csv = [
+			'artist,album_artist,album,track,uts,duration,track_mbid,recording_mbid,isrc,visibility',
+			'Artist A,Various Artists,Comp,Song A,1796141400,195,11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222,USRC17607839,unlisted'
+		].join('\n');
+		const parsed = parseLastFmCsvDetailed(csv, 'extended.csv');
+		expect(parsed.listens).toHaveLength(1);
+		expect(parsed.listens[0]).toMatchObject({
+			artistName: 'Artist A',
+			albumArtist: 'Various Artists',
+			durationMs: 195000,
+			trackMbId: '11111111-1111-4111-8111-111111111111',
+			recordingMbid: '22222222-2222-4222-8222-222222222222',
+			isrc: 'USRC17607839',
+			visibility: 'unlisted'
+		});
 	});
 
 	it('auto-detects and parses PanoScrobbler JSONL exports', () => {

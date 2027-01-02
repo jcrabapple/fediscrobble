@@ -13,6 +13,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		size?: number;
 		showLabels?: boolean;
 		postToMastodon?: boolean;
+		mastodonMode?: string;
 		dayOfWeekUtc?: number;
 		hourUtc?: number;
 	} | null;
@@ -23,12 +24,15 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
 	const size: CollageGridSize | undefined =
 		body.size === 3 || body.size === 4 || body.size === 5 ? body.size : undefined;
+	const mastodonMode =
+		body.mastodonMode === 'boost' || body.mastodonMode === 'native' ? body.mastodonMode : undefined;
 
 	const updated = await updateWeeklyDigestPrefs(locals.user.actor.id, {
 		...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
 		...(size ? { size } : {}),
 		...(typeof body.showLabels === 'boolean' ? { showLabels: body.showLabels } : {}),
 		...(typeof body.postToMastodon === 'boolean' ? { postToMastodon: body.postToMastodon } : {}),
+		...(mastodonMode ? { mastodonMode } : {}),
 		...(typeof body.dayOfWeekUtc === 'number' && body.dayOfWeekUtc >= 0 && body.dayOfWeekUtc <= 6
 			? { dayOfWeekUtc: Math.floor(body.dayOfWeekUtc) }
 			: {}),

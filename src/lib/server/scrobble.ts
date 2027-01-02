@@ -16,11 +16,15 @@ import { db } from './db';
 import {
 	actors,
 	apiTokens,
+	entityMetadata,
 	localAccounts,
 	nowPlaying,
+	obsessions,
 	releases,
 	scrobbles,
-	trackFeedback
+	systemMeta,
+	trackFeedback,
+	userTags
 } from './db/schema';
 import { hashScrobbleToken } from './auth';
 import {
@@ -474,11 +478,9 @@ function buildNormalizedScrobbleInput(
 	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
 	const normalizedArtistKey = normalizeKeyPart(artistName);
 	const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
-	const cleanReleaseMbid = input.releaseMbid?.trim() || null;
-	const cleanRecordingMbid = input.recordingMbid?.trim() || null;
-	const cleanTrackMbId = input.trackMbId
-		? (normalizeMbid(input.trackMbId) ?? input.trackMbId.trim())
-		: null;
+	const cleanReleaseMbid = input.releaseMbid ? normalizeMbid(input.releaseMbid) : null;
+	const cleanRecordingMbid = input.recordingMbid ? normalizeMbid(input.recordingMbid) : null;
+	const cleanTrackMbId = input.trackMbId ? normalizeMbid(input.trackMbId) : null;
 	const { list: artistMbids, json: artistMbidsJson } = sanitizeArtistMbids(input.artistMbids);
 	const cleanIsrc = input.isrc ? normalizeIsrc(input.isrc) : null;
 	const cleanOriginUrl = sanitizeOptionalOriginUrl(input.originUrl);
@@ -490,7 +492,7 @@ function buildNormalizedScrobbleInput(
 		Number.isFinite(input.durationMs) &&
 		input.durationMs > 0 &&
 		input.durationMs < DEDUP_WINDOW_MS
-			? Math.max(20_000, Math.floor(input.durationMs * 0.8))
+			? Math.max(5_000, Math.floor(input.durationMs * 0.8))
 			: DEDUP_WINDOW_MS;
 
 	const windowStart = new Date(listenedAt.getTime() - dedupWindowMs);
@@ -558,6 +560,19 @@ function createScrobblePreparedStatements() {
 					eq(scrobbles.atprotoAlphaUri, sql.placeholder('atprotoUri'))
 				)
 			)
+			.limit(1)
+			.prepare(),
+		selectKnownDuration: db
+			.select({ durationMs: scrobbles.durationMs })
+			.from(scrobbles)
+			.where(
+				and(
+					eq(scrobbles.actorId, sql.placeholder('actorId')),
+					eq(scrobbles.normalizedTrackKey, sql.placeholder('normalizedTrackKey')),
+					isNotNull(scrobbles.durationMs)
+				)
+			)
+			.orderBy(desc(scrobbles.listenedAt))
 			.limit(1)
 			.prepare(),
 		selectDedup: db
@@ -762,11 +777,25 @@ function insertScrobbleInTx(
 		}
 	}
 
+	let windowStartMs = normalized.windowStart.getTime();
+	let windowEndMs = normalized.windowEnd.getTime();
+	if (normalized.durationMs === null) {
+		const knownDur = stmts.selectKnownDuration.get({
+			actorId,
+			normalizedTrackKey: normalized.normalizedTrackKey
+		})?.durationMs;
+		if (typeof knownDur === 'number' && knownDur > 0 && knownDur < DEDUP_WINDOW_MS) {
+			const narrowed = Math.max(5_000, Math.floor(knownDur * 0.8));
+			windowStartMs = normalized.listenedAt.getTime() - narrowed;
+			windowEndMs = normalized.listenedAt.getTime() + narrowed;
+		}
+	}
+
 	const duplicate = stmts.selectDedup.get({
 		actorId,
 		normalizedTrackKey: normalized.normalizedTrackKey,
-		windowStart: normalized.windowStart.getTime(),
-		windowEnd: normalized.windowEnd.getTime()
+		windowStart: windowStartMs,
+		windowEnd: windowEndMs
 	});
 
 	if (duplicate) {
@@ -790,7 +819,7 @@ function insertScrobbleInTx(
 	if (normalized.albumName) {
 		const release = upsertReleaseSync(
 			tx,
-			normalized.artistName,
+			normalized.albumArtist?.trim() || normalized.artistName,
 			normalized.albumName,
 			normalized.cleanReleaseMbid,
 			releaseCache
@@ -851,18 +880,43 @@ export async function updateNowPlaying(
 	actorId: string,
 	input: Pick<
 		ScrobbleInput,
-		'trackName' | 'artistName' | 'albumName' | 'durationMs' | 'releaseMbid' | 'visibility'
+		| 'trackName'
+		| 'artistName'
+		| 'albumName'
+		| 'albumArtist'
+		| 'durationMs'
+		| 'releaseMbid'
+		| 'visibility'
+		| 'skipEditRules'
 	>
 ) {
-	const trackName = input.trackName.trim().slice(0, 300);
-	const artistName = input.artistName.trim().slice(0, 300);
-	const albumName = (input.albumName ?? '').trim().slice(0, 300);
+	let trackName = input.trackName.trim().slice(0, 300);
+	let artistName = input.artistName.trim().slice(0, 300);
+	let albumName = (input.albumName ?? '').trim().slice(0, 300);
+	let albumArtist = input.albumArtist?.trim().slice(0, 300) || '';
+	if (!input.skipEditRules) {
+		const rules = getEnabledEditRulesForActor(actorId);
+		if (rules.length > 0) {
+			const evaluated = await evaluateEditRulesOnSample(rules, {
+				artist: artistName,
+				track: trackName,
+				album: albumName,
+				album_artist: albumArtist
+			});
+			if (evaluated.matched) {
+				artistName = evaluated.after.artist;
+				trackName = evaluated.after.track;
+				albumName = evaluated.after.album;
+				albumArtist = evaluated.after.album_artist;
+			}
+		}
+	}
 	const visibility: ScrobbleVisibility = input.visibility ?? 'public';
 
 	let releaseId: string | null = null;
 	let coverUrl: string | null = null;
 	if (albumName) {
-		const release = upsertReleaseSync(db, artistName, albumName, input.releaseMbid);
+		const release = upsertReleaseSync(db, albumArtist || artistName, albumName, input.releaseMbid);
 		releaseId = release.id;
 		coverUrl = release.coverUrl;
 		if (release.shouldResolveArtwork) {
@@ -1300,10 +1354,14 @@ export function updateScrobbleMetadata(
 				return { status: 'forbidden' };
 			}
 
+			const nextAlbumArtist =
+				extra.albumArtist !== undefined ? extra.albumArtist : (existing.albumArtist ?? null);
+			const releaseArtist = nextAlbumArtist?.trim() || artistName;
+
 			let releaseId: string | null = null;
 			let effectiveReleaseMbid: string | null = extra.releaseMbid ?? null;
 			if (albumName) {
-				const release = upsertReleaseSync(tx, artistName, albumName, extra.releaseMbid);
+				const release = upsertReleaseSync(tx, releaseArtist, albumName, extra.releaseMbid);
 				releaseId = release.id;
 				if (extra.releaseMbid !== undefined) {
 					tx.update(releases)
@@ -1318,14 +1376,33 @@ export function updateScrobbleMetadata(
 						.limit(1)
 						.get();
 					effectiveReleaseMbid = relRow?.mbid ?? null;
+					// Preserve prior release MBID when albumArtist changed on the same album and no MBID was supplied
+					if (
+						!effectiveReleaseMbid &&
+						existing.releaseId &&
+						existing.releaseId !== releaseId &&
+						normalizeKeyPart(existing.albumName) === normalizeKeyPart(albumName)
+					) {
+						const oldRel = tx
+							.select({ mbid: releases.mbid })
+							.from(releases)
+							.where(eq(releases.id, existing.releaseId))
+							.limit(1)
+							.get();
+						if (oldRel?.mbid) {
+							effectiveReleaseMbid = oldRel.mbid;
+							tx.update(releases)
+								.set({ mbid: oldRel.mbid })
+								.where(eq(releases.id, releaseId))
+								.run();
+						}
+					}
 				}
 				if (release.shouldResolveArtwork) {
 					pendingArtworkLookup = { id: release.id, force: release.forceArtwork };
 				}
 			}
 
-			const nextAlbumArtist =
-				extra.albumArtist !== undefined ? extra.albumArtist : (existing.albumArtist ?? null);
 			const nextRecordingMbid =
 				extra.recordingMbid !== undefined ? extra.recordingMbid : (existing.recordingMbid ?? null);
 			const nextTrackMbId =
@@ -1356,6 +1433,25 @@ export function updateScrobbleMetadata(
 				})
 				.where(and(eq(scrobbles.id, scrobbleId), eq(scrobbles.actorId, actorId)))
 				.run();
+
+			const oldAlbumArtist = existing.albumArtist?.trim() || existing.artistName;
+			migrateActorEntityReferencesInTx(tx, actorId, [
+				{
+					oldArtistKey: existing.normalizedArtistKey || normalizeKeyPart(existing.artistName),
+					oldTrackKey: existing.normalizedTrackKey,
+					oldAlbumKey: existing.albumName
+						? normalizeAlbumKey(oldAlbumArtist, existing.albumName)
+						: null,
+					oldReleaseId: existing.releaseId ?? null,
+					newArtistName: artistName,
+					newTrackName: trackName,
+					newAlbumName: albumName,
+					newArtistKey: normalizedArtistKey,
+					newTrackKey: normalizedTrackKey,
+					newAlbumKey: albumName ? normalizeAlbumKey(releaseArtist, albumName) : null,
+					newReleaseId: releaseId
+				}
+			]);
 
 			const parsedArtistMbids = parseStoredArtistMbids(nextArtistMbidsJson);
 			syncPayload = {
@@ -1566,6 +1662,7 @@ export function bulkEditScrobbles(
 			};
 
 			const releaseCache = new Map<string, CachedRelease>();
+			const entityChanges: EntityReferenceChange[] = [];
 			let count = 0;
 
 			for (const row of rows) {
@@ -1574,6 +1671,7 @@ export function bulkEditScrobbles(
 				const albumName = nextAlbumOpt !== undefined ? nextAlbumOpt : row.albumName;
 				const albumArtist =
 					extra.albumArtist !== undefined ? extra.albumArtist : (row.albumArtist ?? null);
+				const releaseArtist = albumArtist?.trim() || artistName;
 				const normalizedArtistKey = normalizeKeyPart(artistName);
 				const normalizedTrackKey = normalizeTrackKey(artistName, trackName);
 
@@ -1582,7 +1680,7 @@ export function bulkEditScrobbles(
 				if (albumName) {
 					const release = upsertReleaseSync(
 						tx,
-						artistName,
+						releaseArtist,
 						albumName,
 						extra.releaseMbid,
 						releaseCache
@@ -1633,6 +1731,21 @@ export function bulkEditScrobbles(
 					.run();
 				count += res.changes;
 
+				const oldAlbumArtist = row.albumArtist?.trim() || row.artistName;
+				entityChanges.push({
+					oldArtistKey: row.normalizedArtistKey || normalizeKeyPart(row.artistName),
+					oldTrackKey: row.normalizedTrackKey,
+					oldAlbumKey: row.albumName ? normalizeAlbumKey(oldAlbumArtist, row.albumName) : null,
+					oldReleaseId: row.releaseId ?? null,
+					newArtistName: artistName,
+					newTrackName: trackName,
+					newAlbumName: albumName,
+					newArtistKey: normalizedArtistKey,
+					newTrackKey: normalizedTrackKey,
+					newAlbumKey: albumName ? normalizeAlbumKey(releaseArtist, albumName) : null,
+					newReleaseId: releaseId
+				});
+
 				if (
 					syncPayloads.length < 50 &&
 					(row.apActivityUri || row.atprotoUri || row.atprotoAlphaUri)
@@ -1661,6 +1774,10 @@ export function bulkEditScrobbles(
 				}
 			}
 
+			if (entityChanges.length > 0) {
+				migrateActorEntityReferencesInTx(tx, actorId, entityChanges);
+			}
+
 			return count;
 		},
 		{ behavior: 'immediate' }
@@ -1674,7 +1791,7 @@ export function bulkEditScrobbles(
 	}
 
 	let ruleId: string | null = null;
-	if (input.rememberRule) {
+	if (input.rememberRule && (matchTrack || rawIds.length === 1)) {
 		const ruleMatchArtist = matchArtist || matchedSample.value?.artistName || '';
 		const ruleMatchTrack = matchTrack || matchedSample.value?.trackName || '';
 		if (ruleMatchArtist && ruleMatchTrack) {
@@ -2340,7 +2457,7 @@ export async function getProfileStats(
 				})
 				.from(scrobbles)
 				.where(periodFilter)
-				.groupBy(scrobbles.artistName)
+				.groupBy(scrobbles.normalizedArtistKey)
 				.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 				.limit(10),
 			db
@@ -2376,7 +2493,7 @@ export async function getProfileStats(
 				.then((rows) => rows[0]),
 			db
 				.select({
-					artists: sql<number>`count(distinct ${scrobbles.artistName})`,
+					artists: sql<number>`count(distinct ${scrobbles.normalizedArtistKey})`,
 					tracks: sql<number>`count(distinct ${scrobbles.normalizedTrackKey})`
 				})
 				.from(scrobbles)
@@ -2482,7 +2599,7 @@ export async function getProfileChartPage(
 	if (options.category === 'artists') {
 		const [totalRow, topOne] = await Promise.all([
 			db
-				.select({ total: sql<number>`count(distinct ${scrobbles.artistName})` })
+				.select({ total: sql<number>`count(distinct ${scrobbles.normalizedArtistKey})` })
 				.from(scrobbles)
 				.where(periodFilter)
 				.then((r) => r[0]),
@@ -2490,7 +2607,7 @@ export async function getProfileChartPage(
 				.select({ playCount: sql<number>`count(*)`.as('play_count') })
 				.from(scrobbles)
 				.where(periodFilter)
-				.groupBy(scrobbles.artistName)
+				.groupBy(scrobbles.normalizedArtistKey)
 				.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 				.limit(1)
 				.then((r) => r[0])
@@ -2512,7 +2629,7 @@ export async function getProfileChartPage(
 						})
 						.from(scrobbles)
 						.where(periodFilter)
-						.groupBy(scrobbles.artistName)
+						.groupBy(scrobbles.normalizedArtistKey)
 						.orderBy(desc(sql`count(*)`), asc(scrobbles.artistName))
 						.limit(limit)
 						.offset(offset)
@@ -2737,4 +2854,561 @@ export async function getActorCalendarMonths(
 		});
 	}
 	return entries;
+}
+
+export interface EntityReferenceChange {
+	oldArtistKey: string;
+	oldTrackKey: string;
+	oldAlbumKey: string | null;
+	oldReleaseId: string | null;
+	newArtistName: string;
+	newTrackName: string;
+	newAlbumName: string;
+	newArtistKey: string;
+	newTrackKey: string;
+	newAlbumKey: string | null;
+	newReleaseId: string | null;
+}
+
+export function migrateActorEntityReferencesInTx(
+	tx: ScrobbleTx,
+	actorId: string,
+	changes: EntityReferenceChange[]
+): void {
+	if (changes.length === 0) return;
+
+	const trackChanges = new Map<string, EntityReferenceChange>();
+	const artistChanges = new Map<string, EntityReferenceChange>();
+	const albumChanges = new Map<string, EntityReferenceChange>();
+
+	for (const ch of changes) {
+		if (ch.oldTrackKey && ch.oldTrackKey !== ch.newTrackKey) {
+			trackChanges.set(ch.oldTrackKey, ch);
+		}
+		if (ch.oldArtistKey && ch.oldArtistKey !== ch.newArtistKey) {
+			artistChanges.set(ch.oldArtistKey, ch);
+		}
+		if (
+			ch.oldAlbumKey &&
+			ch.newAlbumKey &&
+			ch.oldAlbumKey !== ch.newAlbumKey &&
+			ch.newAlbumName.trim()
+		) {
+			albumChanges.set(ch.oldAlbumKey, ch);
+		}
+	}
+
+	const migrateTagRows = (
+		entityType: 'artist' | 'album' | 'track',
+		oldKey: string,
+		newKey: string,
+		newEntityArtistName: string,
+		newEntityName: string
+	) => {
+		const rows = tx
+			.select()
+			.from(userTags)
+			.where(
+				and(
+					eq(userTags.actorId, actorId),
+					eq(userTags.entityType, entityType),
+					eq(userTags.normalizedEntityKey, oldKey)
+				)
+			)
+			.all();
+		for (const row of rows) {
+			const collision = tx
+				.select({ id: userTags.id })
+				.from(userTags)
+				.where(
+					and(
+						eq(userTags.actorId, actorId),
+						eq(userTags.entityType, entityType),
+						eq(userTags.normalizedEntityKey, newKey),
+						eq(userTags.normalizedTag, row.normalizedTag)
+					)
+				)
+				.limit(1)
+				.get();
+			if (collision) {
+				tx.delete(userTags).where(eq(userTags.id, row.id)).run();
+			} else {
+				tx.update(userTags)
+					.set({
+						normalizedEntityKey: newKey,
+						entityArtistName: newEntityArtistName,
+						entityName: newEntityName
+					})
+					.where(eq(userTags.id, row.id))
+					.run();
+			}
+		}
+	};
+
+	for (const [oldTrackKey, ch] of trackChanges) {
+		const remaining = tx
+			.select({ c: sql<number>`count(*)` })
+			.from(scrobbles)
+			.where(and(eq(scrobbles.actorId, actorId), eq(scrobbles.normalizedTrackKey, oldTrackKey)))
+			.get();
+		if (Number(remaining?.c ?? 0) > 0) continue;
+
+		tx.update(obsessions)
+			.set({
+				trackName: ch.newTrackName,
+				artistName: ch.newArtistName,
+				albumName: ch.newAlbumName,
+				normalizedTrackKey: ch.newTrackKey,
+				releaseId: ch.newReleaseId
+			})
+			.where(and(eq(obsessions.actorId, actorId), eq(obsessions.normalizedTrackKey, oldTrackKey)))
+			.run();
+
+		const oldFeedback = tx
+			.select()
+			.from(trackFeedback)
+			.where(
+				and(eq(trackFeedback.actorId, actorId), eq(trackFeedback.normalizedTrackKey, oldTrackKey))
+			)
+			.limit(1)
+			.get();
+		if (oldFeedback) {
+			const targetFeedback = tx
+				.select()
+				.from(trackFeedback)
+				.where(
+					and(
+						eq(trackFeedback.actorId, actorId),
+						eq(trackFeedback.normalizedTrackKey, ch.newTrackKey)
+					)
+				)
+				.limit(1)
+				.get();
+			if (targetFeedback) {
+				if (oldFeedback.createdAt.getTime() > targetFeedback.createdAt.getTime()) {
+					tx.update(trackFeedback)
+						.set({
+							score: oldFeedback.score,
+							visibility: oldFeedback.visibility,
+							createdAt: oldFeedback.createdAt
+						})
+						.where(eq(trackFeedback.id, targetFeedback.id))
+						.run();
+				}
+				tx.delete(trackFeedback).where(eq(trackFeedback.id, oldFeedback.id)).run();
+			} else {
+				tx.update(trackFeedback)
+					.set({
+						normalizedTrackKey: ch.newTrackKey,
+						trackName: ch.newTrackName,
+						artistName: ch.newArtistName,
+						albumName: ch.newAlbumName,
+						releaseId: ch.newReleaseId
+					})
+					.where(eq(trackFeedback.id, oldFeedback.id))
+					.run();
+			}
+		}
+
+		migrateTagRows('track', oldTrackKey, ch.newTrackKey, ch.newArtistName, ch.newTrackName);
+	}
+
+	for (const [oldArtistKey, ch] of artistChanges) {
+		const remaining = tx
+			.select({ c: sql<number>`count(*)` })
+			.from(scrobbles)
+			.where(and(eq(scrobbles.actorId, actorId), eq(scrobbles.normalizedArtistKey, oldArtistKey)))
+			.get();
+		if (Number(remaining?.c ?? 0) > 0) continue;
+
+		migrateTagRows('artist', oldArtistKey, ch.newArtistKey, ch.newArtistName, ch.newArtistName);
+	}
+
+	for (const [oldAlbumKey, ch] of albumChanges) {
+		if (!ch.newAlbumKey) continue;
+		const remaining = ch.oldReleaseId
+			? tx
+					.select({ c: sql<number>`count(*)` })
+					.from(scrobbles)
+					.where(and(eq(scrobbles.actorId, actorId), eq(scrobbles.releaseId, ch.oldReleaseId)))
+					.get()
+			: null;
+		if (Number(remaining?.c ?? 0) > 0) continue;
+
+		migrateTagRows('album', oldAlbumKey, ch.newAlbumKey, ch.newArtistName, ch.newAlbumName);
+	}
+
+	// Update actors.featuredItemJson if its entity matches a migrated change
+	const actorRow = tx
+		.select({ featuredItemJson: actors.featuredItemJson })
+		.from(actors)
+		.where(eq(actors.id, actorId))
+		.limit(1)
+		.get();
+	if (actorRow?.featuredItemJson) {
+		try {
+			const parsed = JSON.parse(actorRow.featuredItemJson) as Record<string, unknown>;
+			let dirty = false;
+			const featArtist = typeof parsed.artist === 'string' ? parsed.artist : '';
+			const featTrack = typeof parsed.track === 'string' ? parsed.track : '';
+			const featAlbum = typeof parsed.album === 'string' ? parsed.album : '';
+			if (featArtist && featTrack) {
+				const ch = trackChanges.get(normalizeTrackKey(featArtist, featTrack));
+				if (ch) {
+					parsed.artist = ch.newArtistName;
+					parsed.track = ch.newTrackName;
+					if (ch.newAlbumName) parsed.album = ch.newAlbumName;
+					dirty = true;
+				}
+			} else if (featArtist && featAlbum) {
+				const ch = albumChanges.get(normalizeAlbumKey(featArtist, featAlbum));
+				if (ch) {
+					parsed.artist = ch.newArtistName;
+					parsed.album = ch.newAlbumName;
+					dirty = true;
+				}
+			} else if (featArtist) {
+				const ch = artistChanges.get(normalizeKeyPart(featArtist));
+				if (ch) {
+					parsed.artist = ch.newArtistName;
+					dirty = true;
+				}
+			}
+			if (dirty) {
+				tx.update(actors)
+					.set({ featuredItemJson: JSON.stringify(parsed) })
+					.where(eq(actors.id, actorId))
+					.run();
+			}
+		} catch {
+			// ignore malformed featuredItemJson
+		}
+	}
+}
+
+export const NORM_KEY_V2_META_KEY = 'norm_key_v2_album_artist';
+
+export interface NormalizationV2BackfillResult {
+	ran: boolean;
+	releasesMerged: number;
+	scrobblesUpdated: number;
+	feedbackUpdated: number;
+	tagsUpdated: number;
+	obsessionsUpdated: number;
+}
+
+export function runNormalizationV2Backfill(): NormalizationV2BackfillResult {
+	const existingFlag = db
+		.select({ key: systemMeta.key })
+		.from(systemMeta)
+		.where(eq(systemMeta.key, NORM_KEY_V2_META_KEY))
+		.limit(1)
+		.get();
+	if (existingFlag) {
+		return {
+			ran: false,
+			releasesMerged: 0,
+			scrobblesUpdated: 0,
+			feedbackUpdated: 0,
+			tagsUpdated: 0,
+			obsessionsUpdated: 0
+		};
+	}
+
+	return db.transaction(
+		(tx): NormalizationV2BackfillResult => {
+			let releasesMerged = 0;
+			let scrobblesUpdated = 0;
+			let feedbackUpdated = 0;
+			let tagsUpdated = 0;
+			let obsessionsUpdated = 0;
+
+			// 1. Re-key and merge colliding releases
+			const allReleases = tx.select().from(releases).all();
+			const releaseGroups = new Map<string, Array<typeof releases.$inferSelect>>();
+			for (const rel of allReleases) {
+				const newKey = normalizeAlbumKey(rel.artistName, rel.albumName);
+				let list = releaseGroups.get(newKey);
+				if (!list) {
+					list = [];
+					releaseGroups.set(newKey, list);
+				}
+				list.push(rel);
+			}
+
+			const survivorUpdates: Array<{
+				id: string;
+				oldKey: string;
+				newKey: string;
+				coverUrl: string | null;
+				mbid: string | null;
+			}> = [];
+			for (const [newKey, group] of releaseGroups) {
+				group.sort((a, b) => {
+					const coverDiff = Number(Boolean(b.coverUrl)) - Number(Boolean(a.coverUrl));
+					if (coverDiff !== 0) return coverDiff;
+					const mbidDiff = Number(Boolean(b.mbid)) - Number(Boolean(a.mbid));
+					if (mbidDiff !== 0) return mbidDiff;
+					return a.id.localeCompare(b.id);
+				});
+				const survivor = group[0];
+				let mergedCover = survivor.coverUrl ?? null;
+				let mergedMbid = survivor.mbid ?? null;
+
+				for (let i = 1; i < group.length; i += 1) {
+					const loser = group[i];
+					if (!mergedCover && loser.coverUrl) mergedCover = loser.coverUrl;
+					if (!mergedMbid && loser.mbid) mergedMbid = loser.mbid;
+					tx.update(scrobbles)
+						.set({ releaseId: survivor.id })
+						.where(eq(scrobbles.releaseId, loser.id))
+						.run();
+					tx.update(nowPlaying)
+						.set({ releaseId: survivor.id })
+						.where(eq(nowPlaying.releaseId, loser.id))
+						.run();
+					tx.update(trackFeedback)
+						.set({ releaseId: survivor.id })
+						.where(eq(trackFeedback.releaseId, loser.id))
+						.run();
+					tx.update(obsessions)
+						.set({ releaseId: survivor.id })
+						.where(eq(obsessions.releaseId, loser.id))
+						.run();
+					tx.delete(releases).where(eq(releases.id, loser.id)).run();
+					releasesMerged += 1;
+				}
+
+				if (
+					survivor.normalizedKey !== newKey ||
+					mergedCover !== (survivor.coverUrl ?? null) ||
+					mergedMbid !== (survivor.mbid ?? null)
+				) {
+					survivorUpdates.push({
+						id: survivor.id,
+						oldKey: survivor.normalizedKey,
+						newKey,
+						coverUrl: mergedCover,
+						mbid: mergedMbid
+					});
+				}
+			}
+
+			// Two-phase key update avoids transient UNIQUE collisions during swaps
+			for (const u of survivorUpdates) {
+				if (u.oldKey !== u.newKey) {
+					tx.update(releases)
+						.set({ normalizedKey: `__v2tmp__${u.id}` })
+						.where(eq(releases.id, u.id))
+						.run();
+				}
+			}
+			for (const u of survivorUpdates) {
+				tx.update(releases)
+					.set({ normalizedKey: u.newKey, coverUrl: u.coverUrl, mbid: u.mbid })
+					.where(eq(releases.id, u.id))
+					.run();
+			}
+
+			// 2. Recompute scrobbles normalized keys & remap albumArtist releases
+			const releaseByKey = new Map<string, string>();
+			for (const rel of tx
+				.select({ id: releases.id, key: releases.normalizedKey })
+				.from(releases)
+				.all()) {
+				releaseByKey.set(rel.key, rel.id);
+			}
+			const allScrobbles = tx
+				.select({
+					id: scrobbles.id,
+					artistName: scrobbles.artistName,
+					trackName: scrobbles.trackName,
+					albumName: scrobbles.albumName,
+					albumArtist: scrobbles.albumArtist,
+					normalizedArtistKey: scrobbles.normalizedArtistKey,
+					normalizedTrackKey: scrobbles.normalizedTrackKey,
+					releaseId: scrobbles.releaseId
+				})
+				.from(scrobbles)
+				.all();
+
+			for (const s of allScrobbles) {
+				const nextArtistKey = normalizeKeyPart(s.artistName);
+				const nextTrackKey = normalizeTrackKey(s.artistName, s.trackName);
+				let nextReleaseId = s.releaseId ?? null;
+				const cleanAlbum = s.albumName.trim();
+				const cleanAlbumArtist = s.albumArtist?.trim() || '';
+				if (cleanAlbum && cleanAlbumArtist) {
+					const targetKey = normalizeAlbumKey(cleanAlbumArtist, cleanAlbum);
+					let targetReleaseId = releaseByKey.get(targetKey) ?? null;
+					if (!targetReleaseId) {
+						targetReleaseId = crypto.randomUUID();
+						tx.insert(releases)
+							.values({
+								id: targetReleaseId,
+								artistName: cleanAlbumArtist,
+								albumName: cleanAlbum,
+								normalizedKey: targetKey
+							})
+							.onConflictDoNothing({ target: releases.normalizedKey })
+							.run();
+						const found = tx
+							.select({ id: releases.id })
+							.from(releases)
+							.where(eq(releases.normalizedKey, targetKey))
+							.limit(1)
+							.get();
+						targetReleaseId = found?.id ?? targetReleaseId;
+						releaseByKey.set(targetKey, targetReleaseId);
+					}
+					nextReleaseId = targetReleaseId;
+				}
+				if (
+					nextArtistKey !== s.normalizedArtistKey ||
+					nextTrackKey !== s.normalizedTrackKey ||
+					nextReleaseId !== (s.releaseId ?? null)
+				) {
+					tx.update(scrobbles)
+						.set({
+							normalizedArtistKey: nextArtistKey,
+							normalizedTrackKey: nextTrackKey,
+							releaseId: nextReleaseId
+						})
+						.where(eq(scrobbles.id, s.id))
+						.run();
+					scrobblesUpdated += 1;
+				}
+			}
+
+			// 3. Recompute track_feedback normalizedTrackKey and merge collisions
+			const allFeedback = tx.select().from(trackFeedback).all();
+			const fbGroups = new Map<string, Array<typeof trackFeedback.$inferSelect>>();
+			for (const fb of allFeedback) {
+				const newKey = normalizeTrackKey(fb.artistName, fb.trackName);
+				const gk = `${fb.actorId}\0${newKey}`;
+				let list = fbGroups.get(gk);
+				if (!list) {
+					list = [];
+					fbGroups.set(gk, list);
+				}
+				list.push(fb);
+			}
+			const fbUpdates: Array<{ id: string; oldKey: string; newKey: string }> = [];
+			for (const [gk, group] of fbGroups) {
+				const newKey = gk.slice(gk.indexOf('\0') + 1);
+				group.sort((a, b) => {
+					const scoreDiff = b.score - a.score;
+					if (scoreDiff !== 0) return scoreDiff;
+					const timeDiff = b.createdAt.getTime() - a.createdAt.getTime();
+					if (timeDiff !== 0) return timeDiff;
+					return a.id.localeCompare(b.id);
+				});
+				const winner = group[0];
+				for (let i = 1; i < group.length; i += 1) {
+					tx.delete(trackFeedback).where(eq(trackFeedback.id, group[i].id)).run();
+					feedbackUpdated += 1;
+				}
+				if (winner.normalizedTrackKey !== newKey) {
+					fbUpdates.push({ id: winner.id, oldKey: winner.normalizedTrackKey, newKey });
+				}
+			}
+			for (const u of fbUpdates) {
+				tx.update(trackFeedback)
+					.set({ normalizedTrackKey: `__v2tmp__${u.id}` })
+					.where(eq(trackFeedback.id, u.id))
+					.run();
+			}
+			for (const u of fbUpdates) {
+				tx.update(trackFeedback)
+					.set({ normalizedTrackKey: u.newKey })
+					.where(eq(trackFeedback.id, u.id))
+					.run();
+				feedbackUpdated += 1;
+			}
+
+			// 4. Recompute user_tags normalizedEntityKey and merge collisions
+			const allTags = tx.select().from(userTags).all();
+			const tagGroups = new Map<string, Array<typeof userTags.$inferSelect>>();
+			for (const tag of allTags) {
+				const newKey =
+					tag.entityType === 'artist'
+						? normalizeKeyPart(tag.entityArtistName)
+						: tag.entityType === 'album'
+							? normalizeAlbumKey(tag.entityArtistName, tag.entityName)
+							: normalizeTrackKey(tag.entityArtistName, tag.entityName);
+				const gk = `${tag.actorId}\0${tag.entityType}\0${tag.normalizedTag}\0${newKey}`;
+				let list = tagGroups.get(gk);
+				if (!list) {
+					list = [];
+					tagGroups.set(gk, list);
+				}
+				list.push(tag);
+			}
+			const tagUpdates: Array<{ id: string; newKey: string }> = [];
+			for (const [gk, group] of tagGroups) {
+				const newKey = gk.slice(gk.lastIndexOf('\0') + 1);
+				group.sort((a, b) => {
+					const timeDiff = b.createdAt.getTime() - a.createdAt.getTime();
+					if (timeDiff !== 0) return timeDiff;
+					return a.id.localeCompare(b.id);
+				});
+				const winner = group[0];
+				for (let i = 1; i < group.length; i += 1) {
+					tx.delete(userTags).where(eq(userTags.id, group[i].id)).run();
+					tagsUpdated += 1;
+				}
+				if (winner.normalizedEntityKey !== newKey) {
+					tagUpdates.push({ id: winner.id, newKey });
+				}
+			}
+			for (const u of tagUpdates) {
+				tx.update(userTags)
+					.set({ normalizedEntityKey: `__v2tmp__${u.id}` })
+					.where(eq(userTags.id, u.id))
+					.run();
+			}
+			for (const u of tagUpdates) {
+				tx.update(userTags)
+					.set({ normalizedEntityKey: u.newKey })
+					.where(eq(userTags.id, u.id))
+					.run();
+				tagsUpdated += 1;
+			}
+
+			// 5. Recompute obsessions normalizedTrackKey
+			const allObsessions = tx.select().from(obsessions).all();
+			for (const obs of allObsessions) {
+				const nextKey = normalizeTrackKey(obs.artistName, obs.trackName);
+				if (obs.normalizedTrackKey !== nextKey) {
+					tx.update(obsessions)
+						.set({ normalizedTrackKey: nextKey })
+						.where(eq(obsessions.id, obs.id))
+						.run();
+					obsessionsUpdated += 1;
+				}
+			}
+
+			// 6. Clear entity_metadata cache so stale keys refresh cleanly
+			tx.delete(entityMetadata).run();
+
+			// 7. Record completion flag
+			tx.insert(systemMeta)
+				.values({
+					key: NORM_KEY_V2_META_KEY,
+					value: '1',
+					updatedAt: new Date()
+				})
+				.run();
+
+			return {
+				ran: true,
+				releasesMerged,
+				scrobblesUpdated,
+				feedbackUpdated,
+				tagsUpdated,
+				obsessionsUpdated
+			};
+		},
+		{ behavior: 'immediate' }
+	);
 }

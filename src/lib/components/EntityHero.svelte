@@ -63,6 +63,9 @@
 			{seed}
 			sizeClass="h-24 w-24 sm:h-[11.5rem] sm:w-[11.5rem]"
 			roundedClass="rounded-xl"
+			priority={true}
+			width={184}
+			height={184}
 		/>
 
 		<div class="min-w-0 flex-1">

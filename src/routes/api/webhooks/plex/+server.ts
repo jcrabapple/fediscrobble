@@ -82,8 +82,13 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	}
 
 	const trackName = payload.Metadata.title?.trim();
-	const artistName =
-		payload.Metadata.originalTitle?.trim() || payload.Metadata.grandparentTitle?.trim() || '';
+	const originalTitle = payload.Metadata.originalTitle?.trim() || '';
+	const grandparentTitle = payload.Metadata.grandparentTitle?.trim() || '';
+	const artistName = originalTitle || grandparentTitle || '';
+	const albumArtist =
+		originalTitle && grandparentTitle && originalTitle !== grandparentTitle
+			? grandparentTitle
+			: null;
 	const albumName = payload.Metadata.parentTitle?.trim() || '';
 	const durationMs =
 		typeof payload.Metadata.duration === 'number' &&
@@ -101,6 +106,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName,
 			artistName,
 			albumName,
+			...(albumArtist ? { albumArtist } : {}),
 			durationMs,
 			visibility: (match.account.defaultVisibility || 'public') as
 				'public' | 'unlisted' | 'followers'
@@ -113,6 +119,7 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			trackName,
 			artistName,
 			albumName,
+			...(albumArtist ? { albumArtist } : {}),
 			durationMs,
 			source: 'plex',
 			visibility: (match.account.defaultVisibility || 'public') as

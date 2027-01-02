@@ -432,12 +432,18 @@ describe('prepareMastodonOAuthLogin & web/mobile OAuth login adapters', () => {
 	});
 
 	it('resolves dev-loopback origin, sets state cookie options, and persists mobile PKCE state', async () => {
-		const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-			new Response(JSON.stringify({ client_id: 'cid_mobile_dev', client_secret: 'csec_dev' }), {
-				status: 200,
-				headers: { 'Content-Type': 'application/json' }
-			})
-		);
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+			const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (u.includes('/.well-known/webfinger')) {
+				return Promise.resolve(new Response('not found', { status: 404 }));
+			}
+			return Promise.resolve(
+				new Response(JSON.stringify({ client_id: 'cid_mobile_dev', client_secret: 'csec_dev' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+		});
 		const setCookie = vi.fn();
 
 		try {

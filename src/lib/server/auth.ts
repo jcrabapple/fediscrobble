@@ -17,7 +17,7 @@ import { getPublicOrigin, isPrivateHost, safePublicFetch } from './url';
 export const SESSION_COOKIE_NAME = 'fs_session';
 export const OAUTH_STATE_COOKIE_NAME = 'fs_oauth_state';
 export const AUTH_ERROR_COOKIE_NAME = 'fs_auth_error';
-export const OAUTH_SCOPES = 'read:accounts read:follows write:statuses write:media';
+export const OAUTH_SCOPES = 'read:accounts read:search write:statuses write:media';
 export const MOBILE_CALLBACK_URI = 'fediscrobble://auth/callback';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -356,12 +356,66 @@ export type PrepareMastodonOAuthLoginResult =
 			error: string;
 	  };
 
+export async function resolveOAuthInstanceDomain(rawInput: string): Promise<string> {
+	const handleDomain = normalizeInstanceDomain(rawInput);
+	const stripped = rawInput
+		.trim()
+		.replace(/^https?:\/\//i, '')
+		.replace(/^@/, '')
+		.split('/')[0];
+	const atIdx = stripped.indexOf('@');
+	if (atIdx <= 0) return handleDomain;
+
+	const user = stripped.slice(0, atIdx).trim().toLowerCase();
+	if (!user || user.includes('@')) return handleDomain;
+
+	try {
+		const wfUrl = `https://${handleDomain}/.well-known/webfinger?resource=acct:${encodeURIComponent(user)}@${encodeURIComponent(handleDomain)}`;
+		const resp = await safePublicFetch(
+			wfUrl,
+			{
+				headers: { Accept: 'application/jrd+json, application/json' },
+				signal: AbortSignal.timeout(4000)
+			},
+			3
+		);
+		if (!resp.ok) {
+			await resp.body?.cancel().catch(() => {});
+			return handleDomain;
+		}
+		const jrd = (await resp.json()) as {
+			links?: Array<{ rel?: string; type?: string; href?: string }>;
+		};
+		const selfLink = jrd.links?.find(
+			(l) =>
+				l.rel === 'self' &&
+				typeof l.href === 'string' &&
+				(!l.type || l.type.includes('activity+json') || l.type.includes('ld+json'))
+		);
+		if (selfLink?.href) {
+			const parsed = new URL(selfLink.href);
+			const apiHost = parsed.host.toLowerCase().replace(/\.+$/, '');
+			if (
+				parsed.protocol === 'https:' &&
+				apiHost &&
+				!isPrivateHost(apiHost) &&
+				isInstanceAllowed(apiHost)
+			) {
+				return apiHost;
+			}
+		}
+	} catch {
+		// Fall back to the handle's domain when WebFinger is unavailable
+	}
+	return handleDomain;
+}
+
 export async function prepareMastodonOAuthLogin(
 	params: PrepareMastodonOAuthLoginParams
 ): Promise<PrepareMastodonOAuthLoginResult> {
 	let instanceDomain: string;
 	try {
-		instanceDomain = normalizeInstanceDomain(params.rawHandle);
+		instanceDomain = await resolveOAuthInstanceDomain(params.rawHandle);
 	} catch (err) {
 		return {
 			ok: false,
@@ -663,7 +717,7 @@ export async function isInstanceAdmin(
 		if (acct) {
 			try {
 				const parsedUri = new URL(acct.mastodonActorUri);
-				const m = parsedUri.pathname.match(/^\/(?:users\/|@)([^/?#]+)\/?$/);
+				const m = parsedUri.pathname.match(/^\/(?:users\/|@)?([^/?#]+)\/?$/);
 				if (m?.[1]) {
 					remoteFediverseHandle = `${decodeURIComponent(m[1]).toLowerCase()}@${acct.instanceDomain.toLowerCase()}`;
 				}

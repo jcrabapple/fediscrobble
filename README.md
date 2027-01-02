@@ -99,7 +99,7 @@ You do not need to install any new server software to use FediScrobble — you c
 
 1. Open **[fediscrobble.app](https://fediscrobble.app)**.
 2. Type your full Fediverse handle into the sign-in box (for example, `@alex@mastodon.social`) and click **Sign in with Fediverse**.
-3. Click **Authorize** on your home server when prompted (requests `read:accounts read:follows write:statuses write:media` so opt-in spin shares and album collages work without a second OAuth prompt). You will land back on FediScrobble signed in.
+3. Click **Authorize** on your home server when prompted (requests `read:accounts read:search write:statuses write:media` upfront so opt-in spin shares, album collages, and Boost-or-Native Mastodon cross-posting work without a second OAuth prompt). You will land back on FediScrobble signed in.
 4. _(Optional)_ Choose your **Default play scope** (`Public`, `Unlisted`, or `Followers only`) in the top card or under **Settings**.
 
 ### Step 2: Generate your personal Scrobble Token
@@ -322,7 +322,7 @@ FediScrobble is designed to be effortless to self-host:
    docker compose up -d --build
    ```
 
-The container automatically applies SQLite schema updates (`drizzle-kit push --force`) on startup, stores your SQLite database in `./data`, runs as an unprivileged user, and exposes port `3000` (mapped in `docker-compose.yml` behind your reverse proxy) with a healthcheck on `/.well-known/fediscrobble`.
+The container automatically applies SQLite schema updates (`drizzle-kit push --force`) on startup, stores your SQLite database in `./data`, runs as an unprivileged user, and exposes port `3042` (mapped in `docker-compose.yml` behind your reverse proxy) with a healthcheck on `/.well-known/fediscrobble`.
 
 ### Option B: Node.js 22+ & `systemd` + Caddy or Cloudflare Tunnel
 
@@ -351,17 +351,21 @@ The container automatically applies SQLite schema updates (`drizzle-kit push --f
 
 ### Environment Variables Explained
 
-| Variable            | Required?      | Plain-Language Purpose                                                                                                                                                                                                         |
-| :------------------ | :------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`      | **Yes**        | File path for the SQLite database (for example `./data/fediscrobble.db` or `/app/data/fediscrobble.db`).                                                                                                                       |
-| `PUBLIC_ORIGIN`     | **Yes**        | Your public HTTPS URL with no trailing slash (for example `https://fediscrobble.app`). Used to build ActivityPub actor IDs and OAuth callback URLs.                                                                            |
-| `ORIGIN`            | **Yes**        | Must match `PUBLIC_ORIGIN` in production so SvelteKit's Node server trusts incoming HTTPS requests behind your reverse proxy.                                                                                                  |
-| `ENCRYPTION_KEY`    | **Yes (prod)** | A 64-character hex secret (`openssl rand -hex 32`) used to encrypt stored OAuth tokens, OAuth client secrets, and ATProto app passwords (`AES-256-GCM`).                                                                       |
-| `ALLOWED_INSTANCES` | Optional       | Comma-separated list of Fediverse domains allowed to sign in (for example `dmv.community,*.example.org`). Leave empty to let any public Fediverse server sign in.                                                              |
-| `ADMIN_HANDLES`     | Optional       | Comma-separated Fediverse handles allowed to add or remove instance-wide ActivityPub Music Relays (for example `@you@dmv.community`). Alternatively set `ADMIN_USERNAMES` or `SINGLE_USER_MODE=1` on personal nodes.           |
-| `CRON_SECRET`       | Optional       | Secret bearer token if you want an external cron job or [`deploy/systemd/fediscrobble-digest.timer`](deploy/systemd/fediscrobble-digest.timer) to call `POST /api/cron/weekly-digest` (in addition to the built-in scheduler). |
-| `LASTFM_API_KEY`    | Optional       | Optional server-wide Last.fm API key so users can import Last.fm history by username without needing their own key.                                                                                                            |
-| `BODY_SIZE_LIMIT`   | Optional       | Max HTTP upload size for Last.fm CSV imports (`12M` recommended in production).                                                                                                                                                |
+| Variable                | Required?      | Plain-Language Purpose                                                                                                                                                                                                         |
+| :---------------------- | :------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`          | **Yes**        | File path for the SQLite database (for example `./data/fediscrobble.db` or `/app/data/fediscrobble.db`).                                                                                                                       |
+| `PUBLIC_ORIGIN`         | **Yes**        | Your public HTTPS URL with no trailing slash (for example `https://fediscrobble.app`). Used to build ActivityPub actor IDs and OAuth callback URLs.                                                                            |
+| `ORIGIN`                | **Yes**        | Must match `PUBLIC_ORIGIN` in production so SvelteKit's Node server trusts incoming HTTPS requests behind your reverse proxy.                                                                                                  |
+| `ENCRYPTION_KEY`        | **Yes (prod)** | A 64-character hex secret (`openssl rand -hex 32`) used to encrypt stored OAuth tokens, OAuth client secrets, and ATProto app passwords (`AES-256-GCM`).                                                                       |
+| `ALLOWED_INSTANCES`     | Optional       | Comma-separated list of Fediverse domains allowed to sign in (for example `dmv.community,*.example.org`). Leave empty to let any public Fediverse server sign in.                                                              |
+| `ADMIN_HANDLES`         | Optional       | Comma-separated Fediverse handles allowed to add or remove instance-wide ActivityPub Music Relays (for example `@you@dmv.community`). Alternatively set `ADMIN_USERNAMES` or `SINGLE_USER_MODE=1` on personal nodes.           |
+| `CRON_SECRET`           | Optional       | Secret bearer token if you want an external cron job or [`deploy/systemd/fediscrobble-digest.timer`](deploy/systemd/fediscrobble-digest.timer) to call `POST /api/cron/weekly-digest` (in addition to the built-in scheduler). |
+| `LASTFM_API_KEY`        | Optional       | Optional server-wide Last.fm API key so users can import Last.fm history by username without needing their own key.                                                                                                            |
+| `SPOTIFY_CLIENT_ID`     | Optional       | Spotify OAuth client ID (with `SPOTIFY_CLIENT_SECRET`) for continuous Spotify streaming sync.                                                                                                                                  |
+| `SPOTIFY_CLIENT_SECRET` | Optional       | Spotify OAuth client secret for continuous Spotify streaming sync.                                                                                                                                                             |
+| `ADDRESS_HEADER`        | Optional       | Reverse-proxy client-IP header (for example `X-Forwarded-For` or `CF-Connecting-IP`) so SSE rate limiting tracks real clients behind Docker/Caddy/Nginx.                                                                       |
+| `XFF_DEPTH`             | Optional       | Trusted proxy hop count for `ADDRESS_HEADER` (defaults to `1`).                                                                                                                                                                |
+| `BODY_SIZE_LIMIT`       | Optional       | Max HTTP upload size for Last.fm CSV imports (`12M` recommended in production).                                                                                                                                                |
 
 ### Backups
 
@@ -425,7 +429,8 @@ Authenticate write (and owner-scoped read) calls with `Authorization: Token <scr
 - **ActivityPub**: Fedify 2.x (`@fedify/fedify`, `@fedify/vocab`, `@fedify/sveltekit`, `@fedify/sqlite`)
 - **Database**: SQLite (`WAL` mode, `busy_timeout = 5000`) shared by Drizzle ORM (`better-sqlite3`) and Fedify's `SqliteKvStore` / `SqliteMessageQueue` (`node:sqlite`)
 - **Collages**: Satori + `@resvg/resvg-js` + bundled `@fontsource/inter`
-- **Testing & Quality**: Vitest (13 suites, 65 tests against isolated `./data/test.db`), `svelte-check`, ESLint, Prettier
+- **Additional Web & Mobile features**: Self-service account deletion (`Delete(Person)`), **Boost vs. Native** Mastodon cross-posting choices, continuous **Streaming Sync** (Last.fm, ListenBrainz, Spotify), **ATProto OAuth 2.1 + DPoP** two-way `teal.fm` sync, regex/exact **Edit Rules** (with import toggle & cursor pagination), **Duplicate Cleanup**, personal/community **Tags**, **Obsessions**, annual/monthly/weekly **Listening Reports**, and full **Mobile API** parity (`/api/v1/mobile/*`).
+- **Testing & Quality**: Vitest (67 suites, 537 tests against isolated `./data/test.db` with `fileParallelism: false`), `svelte-check`, ESLint, Prettier
 
 ```bash
 cp .env.example .env

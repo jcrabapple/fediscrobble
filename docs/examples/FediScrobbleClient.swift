@@ -101,9 +101,60 @@ public enum FediScrobbleDiscovery {
         pattern: #"href=["'](https?://[^"']+)["']"#,
         options: [.caseInsensitive]
     )
+    private static let plainURLRegex = try! NSRegularExpression(
+        pattern: #"(https?://[^\s<"']+)"#,
+        options: [.caseInsensitive]
+    )
     private static let userPathRegex = try! NSRegularExpression(
         pattern: #"^/(?:users/|@)([^/?#]+)/?$"#
     )
+
+    private static func ipv4ToUInt32(_ ip: String) -> UInt32? {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var out: UInt32 = 0
+        for p in parts {
+            guard !p.isEmpty && p.count <= 3 && p.allSatisfy({ $0.isNumber }),
+                  let n = UInt32(p), n <= 255 else { return nil }
+            out = (out << 8) | n
+        }
+        return out
+    }
+
+    private static func isPrivateIPv4(_ num: UInt32) -> Bool {
+        func inCIDR(_ base: String, _ bits: Int) -> Bool {
+            guard let b = ipv4ToUInt32(base) else { return false }
+            let mask: UInt32 = bits == 0 ? 0 : (~0 << (32 - bits))
+            return (num & mask) == (b & mask)
+        }
+        return inCIDR("0.0.0.0", 8) || inCIDR("10.0.0.0", 8) || inCIDR("100.64.0.0", 10)
+            || inCIDR("127.0.0.0", 8) || inCIDR("169.254.0.0", 16) || inCIDR("172.16.0.0", 12)
+            || inCIDR("192.168.0.0", 16) || inCIDR("224.0.0.0", 4) || inCIDR("240.0.0.0", 4)
+    }
+
+    fileprivate static func isBlockedOriginHost(_ rawHost: String) -> Bool {
+        var h = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if h.hasPrefix("[") && h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        while h.hasSuffix(".") { h.removeLast() }
+        if h.isEmpty || h.hasPrefix(".") || h.contains("..") { return true }
+        if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local")
+            || h.hasSuffix(".internal") || h.hasSuffix(".home.arpa") { return true }
+        if let v4 = ipv4ToUInt32(h) { return isPrivateIPv4(v4) }
+        if h.contains(":") {
+            let clean = String(h.split(separator: "%", maxSplits: 1)[0])
+            if clean == "::" || clean == "::1" { return true }
+            if clean.hasPrefix("::ffff:") || clean.hasPrefix("::") {
+                let tail = String(clean.split(separator: ":").last ?? "")
+                if let mapped = ipv4ToUInt32(tail) { return isPrivateIPv4(mapped) }
+                if clean.hasPrefix("::ffff:") { return true }
+            }
+            let firstHex = String(clean.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? "0")
+            guard let w0 = UInt16(firstHex.isEmpty ? "0" : firstHex, radix: 16) else { return true }
+            if (w0 & 0xFE00) == 0xFC00 || (w0 & 0xFFC0) == 0xFE80 || (w0 & 0xFF00) == 0xFF00 { return true }
+            return false
+        }
+        return !h.contains(".") || h.range(of: #"^(?:0x[0-9a-f]+|\d+)$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
 
     public static func shouldShowPostPill(
         visibility: String,
@@ -121,7 +172,8 @@ public enum FediScrobbleDiscovery {
         fields: [FediScrobbleField],
         bioHTML: String? = nil,
         requireVerified: Bool = false,
-        knownHosts: Set<String> = []
+        knownHosts: Set<String> = [],
+        allowInsecureHttp: Bool = false
     ) -> FediScrobbleProfile? {
         let normalizedKnown = Set(knownHosts.map { $0.lowercased() })
 
@@ -129,7 +181,7 @@ public enum FediScrobbleDiscovery {
             let verified = (field.verifiedAt?.isEmpty == false)
             if requireVerified && !verified { continue }
             guard let rawURL = firstURL(in: field.value),
-                  let comps = parseProfileURL(rawURL) else { continue }
+                  let comps = parseProfileURL(rawURL, allowInsecureHttp: allowInsecureHttp) else { continue }
 
             let matches = matches(fieldHintRegex, in: field.name)
                 || matches(hostHintRegex, in: comps.host)
@@ -147,11 +199,14 @@ public enum FediScrobbleDiscovery {
 
         if !requireVerified, let bio = bioHTML, !bio.isEmpty {
             let nsBio = bio as NSString
-            let allMatches = hrefRegex.matches(in: bio, range: NSRange(location: 0, length: nsBio.length))
+            let hrefMatches = hrefRegex.matches(in: bio, range: NSRange(location: 0, length: nsBio.length))
+            let allMatches = hrefMatches.isEmpty
+                ? plainURLRegex.matches(in: bio, range: NSRange(location: 0, length: nsBio.length))
+                : hrefMatches
             for match in allMatches {
                 guard match.numberOfRanges > 1 else { continue }
                 let rawURL = nsBio.substring(with: match.range(at: 1))
-                guard let comps = parseProfileURL(rawURL) else { continue }
+                guard let comps = parseProfileURL(rawURL, allowInsecureHttp: allowInsecureHttp) else { continue }
 
                 let prefixStart = max(0, match.range.location - 160)
                 let prefixRaw = nsBio.substring(with: NSRange(location: prefixStart, length: match.range.location - prefixStart))
@@ -200,10 +255,15 @@ public enum FediScrobbleDiscovery {
             : nil
     }
 
-    private static func parseProfileURL(_ raw: String) -> (origin: URL, host: String, handle: String, profileURL: URL)? {
+    private static func parseProfileURL(_ raw: String, allowInsecureHttp: Bool) -> (origin: URL, host: String, handle: String, profileURL: URL)? {
         guard let url = URL(string: raw),
-              let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+              let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased() else { return nil }
+        if scheme == "https" {
+            guard allowInsecureHttp || !isBlockedOriginHost(host) else { return nil }
+        } else if !(allowInsecureHttp && scheme == "http") {
+            return nil
+        }
 
         let path = url.path
         let nsPath = path as NSString

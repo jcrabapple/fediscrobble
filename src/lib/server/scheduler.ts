@@ -3,7 +3,7 @@ import { db } from './db';
 import { actors, localAccounts } from './db/schema';
 import { runAtProtoInboundSyncPass } from './atproto';
 import { generateAlbumCollage, type CollageGridSize } from './collage';
-import { publishCollageToFediverse } from './federation';
+import { publishCollageToFediverse, type MastodonCrossPostMode } from './federation';
 import { runArtworkBackfillPass } from './metadata';
 import { invalidateNeighborCache } from './reports';
 import { runStreamingPollPass } from './streaming';
@@ -13,6 +13,7 @@ export interface WeeklyDigestPrefs {
 	size: CollageGridSize;
 	showLabels: boolean;
 	postToMastodon: boolean;
+	mastodonMode: MastodonCrossPostMode;
 	dayOfWeekUtc: number; // 0 = Sunday .. 6 = Saturday
 	hourUtc: number; // 0..23
 	lastDigestIsoWeek?: string | null;
@@ -29,6 +30,7 @@ export const DEFAULT_WEEKLY_DIGEST_PREFS: WeeklyDigestPrefs = {
 	size: 3,
 	showLabels: true,
 	postToMastodon: false,
+	mastodonMode: 'native',
 	dayOfWeekUtc: 0, // Sunday
 	hourUtc: 18,
 	lastDigestIsoWeek: null
@@ -60,6 +62,7 @@ export function parseAccountPrefs(prefsJson: string | null | undefined): Account
 			size,
 			showLabels: wd?.showLabels ?? true,
 			postToMastodon: Boolean(wd?.postToMastodon),
+			mastodonMode: wd?.mastodonMode === 'boost' ? 'boost' : 'native',
 			dayOfWeekUtc: day,
 			hourUtc: hour,
 			lastDigestIsoWeek: wd?.lastDigestIsoWeek ?? null
@@ -254,7 +257,11 @@ async function executeWeeklyDigestPass(options?: {
 
 	const summary: DigestPassSummary = { checked: rows.length, published: 0, skipped: 0, errors: 0 };
 
-	for (const { account } of rows) {
+	for (const { account, actor } of rows) {
+		if (actor.movedToUri) {
+			summary.skipped += 1;
+			continue;
+		}
 		const prefs = parseAccountPrefs(account.prefsJson);
 		const wd = prefs.weeklyDigest;
 
@@ -298,7 +305,8 @@ async function executeWeeklyDigestPass(options?: {
 				period: '7d',
 				png: collage.png,
 				altText: collage.altText,
-				postToMastodon: wd.postToMastodon
+				postToMastodon: wd.postToMastodon,
+				mastodonMode: wd.mastodonMode
 			});
 
 			await updateWeeklyDigestPrefs(account.actorId, {

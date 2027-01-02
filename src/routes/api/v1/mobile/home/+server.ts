@@ -7,6 +7,7 @@ import { getPublicOrigin } from '#lib/server/federation';
 import { normalizeTrackKey } from '#lib/server/metadata';
 import { PRIVATE_NO_STORE, authenticateMobile } from '#lib/server/mobile';
 import { resolvePublicProfileWebUrl } from '#lib/server/public-api';
+import { getActiveObsessionForViewer } from '#lib/server/reports';
 
 export const GET: RequestHandler = async ({ request, url }) => {
 	const auth = await authenticateMobile(request, url);
@@ -46,6 +47,8 @@ export const GET: RequestHandler = async ({ request, url }) => {
 				trackName: scrobbles.trackName,
 				artistName: scrobbles.artistName,
 				albumName: scrobbles.albumName,
+				albumArtist: scrobbles.albumArtist,
+				mediaPlayer: scrobbles.mediaPlayer,
 				normalizedTrackKey: scrobbles.normalizedTrackKey,
 				durationMs: scrobbles.durationMs,
 				visibility: scrobbles.visibility,
@@ -83,6 +86,7 @@ export const GET: RequestHandler = async ({ request, url }) => {
 	}
 
 	const origin = getPublicOrigin(url.origin);
+	const activeObsession = getActiveObsessionForViewer(match.actor.id, true);
 
 	return json(
 		{
@@ -108,11 +112,14 @@ export const GET: RequestHandler = async ({ request, url }) => {
 						loved: npKey ? lovedKeys.has(npKey) : false
 					}
 				: null,
+			active_obsession: activeObsession,
 			recent_spins: recentRows.map((row) => ({
 				id: row.id,
 				track: row.trackName,
 				artist: row.artistName,
 				album: row.albumName || null,
+				album_artist: row.albumArtist ?? null,
+				media_player: row.mediaPlayer ?? null,
 				cover_url: row.coverUrl ?? null,
 				duration_ms: row.durationMs ?? null,
 				visibility: row.visibility,

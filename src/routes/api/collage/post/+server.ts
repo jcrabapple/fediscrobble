@@ -15,7 +15,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		showLabels?: boolean;
 		caption?: string;
 		postToMastodon?: boolean;
+		mastodonMode?: string;
 	} | null;
+
+	const mastodonMode =
+		body?.mastodonMode === 'boost' || body?.mastodonMode === 'native'
+			? body.mastodonMode
+			: undefined;
 
 	const size: CollageGridSize = body?.size === 4 || body?.size === 5 ? body.size : 3;
 	const period = parseStatsPeriod(body?.period);
@@ -43,7 +49,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 		png: collage.png,
 		altText: collage.altText,
 		caption: body?.caption,
-		postToMastodon: Boolean(body?.postToMastodon)
+		postToMastodon: Boolean(body?.postToMastodon),
+		mastodonMode
 	});
 
 	return json({

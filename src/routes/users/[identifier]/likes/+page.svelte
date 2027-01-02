@@ -35,6 +35,10 @@
 
 <svelte:head>
 	<title>Likes — {data.profile.displayName || data.profile.username} — FediScrobble</title>
+	<link
+		rel="canonical"
+		href={`${data.publicOrigin}/users/${encodeURIComponent(data.profile.username)}/likes`}
+	/>
 </svelte:head>
 
 <main class="mx-auto max-w-4xl px-4 pt-6 pb-14 sm:px-6">

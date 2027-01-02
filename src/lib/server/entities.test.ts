@@ -479,7 +479,7 @@ describe('Global /listens, /leaderboard, /search, and calendar months', () => {
 		const filteredByActor = await getGlobalListensPage({ actor: 'entbob' });
 		expect(filteredByActor.items.every((i) => i.actor.username === 'entbob')).toBe(true);
 
-		const filteredByLike = await getGlobalListensPage({ q: '100%' });
+		const filteredByLike = await getGlobalListensPage({ q: '100% Real' });
 		expect(filteredByLike.items.map((i) => i.track)).toEqual(['Under_Score Track']);
 
 		const apiRes = await getListensApi({
