@@ -1,6 +1,6 @@
 <script lang="ts">
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
-	import { artistHref } from '#lib/entity-urls';
+	import { artistHref, tagHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -16,7 +16,7 @@
 		const params: string[] = [];
 		if (entityType !== 'all') params.push(`entity_type=${entityType}`);
 		if (page > 1) params.push(`page=${page}`);
-		const base = `/tag/${encodeURIComponent(data.normalizedTag)}`;
+		const base = tagHref(data.normalizedTag);
 		return params.length > 0 ? `${base}?${params.join('&')}` : base;
 	}
 </script>
@@ -29,6 +29,12 @@
 
 <main class="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:px-6">
 	<section class="fs-panel-warm p-6 sm:p-8">
+		<div class="mb-4">
+			<a href="/tags" class="fs-meta fs-link">
+				<span aria-hidden="true">←</span>
+				All tags
+			</a>
+		</div>
 		<p class="fs-meta text-[var(--fs-muted)]">Tag</p>
 		<h1 class="fs-display">#{data.tag}</h1>
 		<p class="fs-body mt-2 text-[var(--fs-muted)]">

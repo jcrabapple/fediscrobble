@@ -1,9 +1,18 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
-import { releases, scrobbles, userTags } from './db/schema';
+import { localAccounts, releases, scrobbles, userTags } from './db/schema';
 import { normalizeAlbumKey, normalizeKeyPart, normalizeTrackKey } from './metadata';
 import type { ScrobbleVisibility } from './scrobble';
-import { albumHref, artistHref, trackHref } from '#lib/entity-urls';
+import {
+	albumHref,
+	artistHref,
+	normalizeTagName,
+	tagHref,
+	trackHref,
+	userTagHref
+} from '#lib/entity-urls';
+
+export { normalizeTagName };
 
 export type TagEntityType = 'artist' | 'album' | 'track';
 
@@ -26,14 +35,6 @@ export interface TaggedEntityItem {
 	cover_url: string | null;
 	tag_count: number;
 	url: string;
-}
-
-export function normalizeTagName(raw: string): string {
-	return raw
-		.trim()
-		.toLowerCase()
-		.replace(/[\s_-]+/g, '-')
-		.replace(/^-+|-+$/g, '');
 }
 
 export function cleanTagDisplay(raw: string): string | null {
@@ -642,6 +643,16 @@ export async function searchTags(options: {
 			? eq(userTags.actorId, options.viewerActorId)
 			: eq(userTags.visibility, 'public');
 
+	let viewerUsername: string | null = null;
+	if (options.scope === 'me' && options.viewerActorId) {
+		const [account] = await db
+			.select({ username: localAccounts.username })
+			.from(localAccounts)
+			.where(eq(localAccounts.actorId, options.viewerActorId))
+			.limit(1);
+		viewerUsername = account?.username ?? null;
+	}
+
 	const rows = await db
 		.select({
 			normalizedTag: userTags.normalizedTag,
@@ -662,7 +673,10 @@ export async function searchTags(options: {
 	return rows.map((r) => ({
 		tag: r.tag,
 		count: Number(r.count),
-		url: `/tag/${encodeURIComponent(r.normalizedTag)}`
+		url:
+			options.scope === 'me' && viewerUsername
+				? userTagHref(viewerUsername, r.normalizedTag)
+				: tagHref(r.normalizedTag)
 	}));
 }
 

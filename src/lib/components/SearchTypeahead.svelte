@@ -39,6 +39,12 @@
 		url: string;
 	}
 
+	interface SearchTagItem {
+		tag: string;
+		count: number;
+		url: string;
+	}
+
 	interface SearchResponse {
 		query: string;
 		scope: 'global' | 'me';
@@ -46,11 +52,12 @@
 		artists: SearchArtistItem[];
 		albums: SearchAlbumItem[];
 		tracks: SearchTrackItem[];
+		tags?: SearchTagItem[];
 	}
 
 	interface FlatOption {
 		id: string;
-		kind: 'actor' | 'artist' | 'album' | 'track' | 'all';
+		kind: 'actor' | 'artist' | 'album' | 'track' | 'tag' | 'all';
 		label: string;
 		sublabel: string;
 		typeLabel: string;
@@ -229,6 +236,16 @@
 				url: track.url
 			});
 		}
+		for (const tagItem of results.tags ?? []) {
+			opts.push({
+				id: `tag:${tagItem.url}`,
+				kind: 'tag',
+				label: `#${tagItem.tag}`,
+				sublabel: `${tagItem.count.toLocaleString()} ${tagItem.count === 1 ? 'tagged item' : 'tagged items'}`,
+				typeLabel: 'Tag',
+				url: tagItem.url
+			});
+		}
 
 		const searchParts = [`q=${encodeURIComponent(trimmed)}`];
 		if (scope === 'me') searchParts.push('scope=me');
@@ -255,6 +272,7 @@
 			artist: [],
 			album: [],
 			track: [],
+			tag: [],
 			all: []
 		};
 
@@ -273,6 +291,9 @@
 		}
 		if (byKind.track.length > 0) {
 			groups.push({ id: 'tracks', heading: 'Tracks', items: byKind.track });
+		}
+		if (byKind.tag.length > 0) {
+			groups.push({ id: 'tags', heading: 'Tags', items: byKind.tag });
 		}
 		if (byKind.all.length > 0) {
 			groups.push({ id: 'all', heading: 'All results', items: byKind.all });
@@ -422,14 +443,14 @@
 				bind:this={desktopInputEl}
 				type="search"
 				role="combobox"
-				aria-label="Search listeners, artists, albums, or tracks"
+				aria-label="Search listeners, artists, albums, tracks, or tags"
 				aria-autocomplete="list"
 				aria-expanded={showDesktopPopup}
 				aria-controls="desktop-search-listbox"
 				aria-activedescendant={desktopOpen ? activeOptionId : undefined}
 				value={query}
 				maxlength="100"
-				placeholder="Search music or listeners"
+				placeholder="Search music, tags, or listeners"
 				onfocus={() => {
 					desktopOpen = true;
 				}}
@@ -501,7 +522,7 @@
 						</div>
 					{:else}
 						<p class="fs-meta px-2 py-3 text-[var(--fs-muted)]">
-							Type to search listeners, artists, albums, or tracks.
+							Type to search listeners, artists, albums, tracks, or tags.
 						</p>
 					{/if}
 				{:else if loading && !hasResultsForCurrentQuery}
@@ -616,14 +637,14 @@
 						bind:this={mobileInputEl}
 						type="search"
 						role="combobox"
-						aria-label="Search listeners, artists, albums, or tracks"
+						aria-label="Search listeners, artists, albums, tracks, or tags"
 						aria-autocomplete="list"
 						aria-expanded={true}
 						aria-controls="mobile-search-listbox"
 						aria-activedescendant={activeOptionId}
 						value={query}
 						maxlength="100"
-						placeholder="Search music or listeners"
+						placeholder="Search music, tags, or listeners"
 						oninput={(e) => handleInput(e.currentTarget.value)}
 						onkeydown={(e) => handleKeydown(e, 'mobile')}
 						class="fs-input w-full !pl-9"
@@ -689,7 +710,7 @@
 						</ul>
 					{:else}
 						<p class="fs-body py-6 text-[var(--fs-muted)]">
-							Type an artist, album, track, or listener handle.
+							Type an artist, album, track, tag, or listener handle.
 						</p>
 					{/if}
 				{:else if loading && !hasResultsForCurrentQuery}

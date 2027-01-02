@@ -1,5 +1,6 @@
 <script lang="ts">
 	import FormField from '#lib/components/FormField.svelte';
+	import { tagHref } from '#lib/entity-urls';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -59,7 +60,7 @@
 				{#each data.tags as item (item.normalized_tag)}
 					<li>
 						<a
-							href={`/tag/${encodeURIComponent(item.normalized_tag)}`}
+							href={tagHref(item.normalized_tag)}
 							class="fs-link inline-flex items-baseline gap-1.5"
 							style={`font-size: ${fontSize(item.weight)}`}
 						>

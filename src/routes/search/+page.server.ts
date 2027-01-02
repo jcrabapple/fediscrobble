@@ -6,7 +6,7 @@ import {
 	type SearchType
 } from '#lib/server/entities';
 
-const VALID_TYPES = new Set<SearchType>(['all', 'actors', 'artists', 'albums', 'tracks']);
+const VALID_TYPES = new Set<SearchType>(['all', 'actors', 'artists', 'albums', 'tracks', 'tags']);
 
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const q = (url.searchParams.get('q') ?? '').trim().slice(0, 100);

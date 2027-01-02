@@ -12,8 +12,11 @@ import {
 	getGlobalTagCloud,
 	getTagDetail,
 	normalizeTagName,
-	removeActorEntityTag
+	removeActorEntityTag,
+	searchTags
 } from './tags';
+import { tagHref, userTagHref } from '#lib/entity-urls';
+import { load as loadSearchPage } from '../../routes/search/+page.server';
 import {
 	DELETE as deleteTagApi,
 	GET as getTagApi,
@@ -349,5 +352,67 @@ describe('personal tags, tag clouds and visibility (PC-3)', () => {
 		expect(actorTagsAnon.status).toBe(200);
 		const anonBody = (await actorTagsAnon.json()) as { tags: Array<{ normalized_tag: string }> };
 		expect(anonBody.tags.some((t) => t.normalized_tag === 'followers-tag')).toBe(false);
+	});
+
+	it('normalizes tag URLs via shared helpers and routes scope=me search tags to profile filter', async () => {
+		expect(tagHref('  Dream_Pop  ')).toBe('/tag/dream-pop');
+		expect(tagHref('Post Rock')).toBe('/tag/post-rock');
+		expect(tagHref('---')).toBe('/tags');
+		expect(userTagHref('tagsalice', 'Followers_Tag')).toBe(
+			'/users/tagsalice/tags?tag=followers-tag'
+		);
+
+		const globalMatches = await searchTags({ query: 'visible-tag', scope: 'global' });
+		expect(globalMatches).toEqual([{ tag: 'visible-tag', count: 1, url: '/tag/visible-tag' }]);
+
+		// Global search never exposes unlisted or followers-only tags
+		expect(await searchTags({ query: 'unlisted-tag', scope: 'global' })).toEqual([]);
+		expect(await searchTags({ query: 'followers-tag', scope: 'global' })).toEqual([]);
+
+		// scope=me links to signed-in listener's profile tag filter so unlisted/followers tags open cleanly
+		const meUnlisted = await searchTags({
+			query: 'unlisted-tag',
+			scope: 'me',
+			viewerActorId: aliceId
+		});
+		expect(meUnlisted).toEqual([
+			{ tag: 'unlisted-tag', count: 1, url: '/users/tagsalice/tags?tag=unlisted-tag' }
+		]);
+
+		const meFollowers = await searchTags({
+			query: 'followers-tag',
+			scope: 'me',
+			viewerActorId: aliceId
+		});
+		expect(meFollowers).toEqual([
+			{ tag: 'followers-tag', count: 1, url: '/users/tagsalice/tags?tag=followers-tag' }
+		]);
+
+		// /search page load supports type=tags in both global and me scopes
+		const globalSearchData = (await loadSearchPage({
+			url: new URL('https://fediscrobble.app/search?q=visible-tag&type=tags'),
+			locals: { user: null }
+		} as Parameters<typeof loadSearchPage>[0])) as {
+			type: string;
+			results: { tags: Array<{ tag: string; url: string }> } | null;
+		};
+		expect(globalSearchData.type).toBe('tags');
+		expect(globalSearchData.results?.tags).toEqual([
+			{ tag: 'visible-tag', count: 1, url: '/tag/visible-tag' }
+		]);
+
+		const meSearchData = (await loadSearchPage({
+			url: new URL('https://fediscrobble.app/search?q=followers-tag&type=tags&scope=me'),
+			locals: aliceLocals
+		} as Parameters<typeof loadSearchPage>[0])) as {
+			type: string;
+			scope: string;
+			results: { tags: Array<{ tag: string; url: string }> } | null;
+		};
+		expect(meSearchData.type).toBe('tags');
+		expect(meSearchData.scope).toBe('me');
+		expect(meSearchData.results?.tags).toEqual([
+			{ tag: 'followers-tag', count: 1, url: '/users/tagsalice/tags?tag=followers-tag' }
+		]);
 	});
 });
