@@ -165,6 +165,15 @@ async function findLocalUserByUsername(username: string) {
 	return row ?? null;
 }
 
+async function findRemoteActorByUri(actorUri: string) {
+	const [row] = await db
+		.select({ id: actors.id })
+		.from(actors)
+		.where(and(eq(actors.uri, actorUri), eq(actors.isLocal, false)))
+		.limit(1);
+	return row ?? null;
+}
+
 async function ensureInstanceActorRow(originFallback?: string) {
 	const origin = getPublicOrigin(originFallback);
 	const host = new URL(origin).host;
@@ -1469,11 +1478,18 @@ federation
 		const obj = await undo.getObject(ctx);
 
 		if (obj instanceof Listen) {
+			if (obj.actorId && obj.actorId.href !== undo.actorId.href) return;
 			const listenId = obj.id?.href ?? undo.objectId?.href;
 			if (listenId) {
 				try {
 					if (new URL(listenId).origin === undo.actorId.origin) {
-						await db.delete(scrobbles).where(eq(scrobbles.apActivityUri, listenId));
+						const sendingActor = await findRemoteActorByUri(undo.actorId.href);
+						if (!sendingActor) return;
+						await db
+							.delete(scrobbles)
+							.where(
+								and(eq(scrobbles.apActivityUri, listenId), eq(scrobbles.actorId, sendingActor.id))
+							);
 					}
 				} catch {
 					// ignore malformed URI
@@ -1516,9 +1532,18 @@ federation
 				.where(and(eq(actors.uri, del.objectId.href), eq(actors.isLocal, false)));
 			return;
 		}
-		// Remote Listen deletion (verify same origin with deleting actor)
+		// Remote Listen deletion (verify same origin and actor ownership)
 		if (del.objectId.origin === del.actorId.origin) {
-			await db.delete(scrobbles).where(eq(scrobbles.apActivityUri, del.objectId.href));
+			const sendingActor = await findRemoteActorByUri(del.actorId.href);
+			if (!sendingActor) return;
+			await db
+				.delete(scrobbles)
+				.where(
+					and(
+						eq(scrobbles.apActivityUri, del.objectId.href),
+						eq(scrobbles.actorId, sendingActor.id)
+					)
+				);
 		}
 	})
 	.on(Update, async (ctx, update) => {
